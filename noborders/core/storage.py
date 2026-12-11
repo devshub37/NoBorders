@@ -1,0 +1,583 @@
+"""Sandboxed multi-root storage provider with Finder-ready metadata, Trash, search & thumbnails."""
+
+from __future__ import annotations
+
+import base64
+import io
+import mimetypes
+import os
+import posixpath
+import shutil
+import stat
+import sys
+import zipfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Iterator, Optional
+
+from PIL import Image, ImageOps
+
+from .config import RootSpec
+
+mimetypes.add_type("image/webp", ".webp")
+mimetypes.add_type("image/heic", ".heic")
+mimetypes.add_type("image/heif", ".heif")
+mimetypes.add_type("video/mp4", ".mp4")
+mimetypes.add_type("video/quicktime", ".mov")
+mimetypes.add_type("video/webm", ".webm")
+mimetypes.add_type("video/x-matroska", ".mkv")
+mimetypes.add_type("audio/mpeg", ".mp3")
+mimetypes.add_type("audio/flac", ".flac")
+mimetypes.add_type("audio/mp4", ".m4a")
+mimetypes.add_type("application/pdf", ".pdf")
+mimetypes.add_type("text/markdown", ".md")
+mimetypes.add_type("application/json", ".json")
+mimetypes.add_type("text/typescript", ".ts")
+mimetypes.add_type("text/x-python", ".py")
+
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tiff"}
+TEXT_EXTS = {
+    ".txt", ".md", ".markdown", ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg",
+    ".conf", ".env", ".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".html",
+    ".css", ".scss", ".xml", ".svg", ".csv", ".tsv", ".sh", ".zsh", ".bash",
+    ".swift", ".kt", ".kts", ".java", ".c", ".h", ".cpp", ".hpp", ".rs", ".go",
+    ".sql", ".log", ".gitignore", ".dockerfile",
+}
+
+
+class StorageError(Exception):
+    code = "storage_error"
+    status = 400
+
+
+class NotFoundError(StorageError):
+    code = "not_found"
+    status = 404
+
+
+class PermissionDeniedError(StorageError):
+    code = "permission_denied"
+    status = 403
+
+
+class ConflictError(StorageError):
+    code = "conflict"
+    status = 409
+
+
+class BadRequestError(StorageError):
+    code = "bad_request"
+    status = 400
+
+
+def normalize_vpath(vpath: str) -> str:
+    """Normalize a virtual POSIX path, stripping leading/trailing slashes safely."""
+    raw = (vpath or "").replace("\\", "/").strip()
+    if not raw or raw == "/":
+        return ""
+    if "\x00" in raw:
+        raise BadRequestError("Invalid null byte in path")
+    parts: list[str] = []
+    for part in raw.split("/"):
+        if not part or part == ".":
+            continue
+        if part == "..":
+            raise PermissionDeniedError("Path traversal ('..') is not allowed")
+        parts.append(part)
+    return "/".join(parts)
+
+
+def guess_mime(path: Path, is_dir: bool) -> str:
+    if is_dir:
+        return "inode/directory"
+    mime, _ = mimetypes.guess_type(path.name)
+    if mime:
+        return mime
+    if path.suffix.lower() in TEXT_EXTS or path.name in {"Dockerfile", "Makefile", "README"}:
+        return "text/plain"
+    return "application/octet-stream"
+
+
+@dataclass
+class ResolvedPath:
+    root: RootSpec
+    rel_parts: tuple[str, ...]
+    real_path: Path
+    vpath: str
+
+
+class LocalStorageProvider:
+    """Safe multi-root filesystem provider for Mac or Phone agents."""
+
+    def __init__(
+        self,
+        roots: list[RootSpec],
+        trash_dir: Optional[Path] = None,
+    ) -> None:
+        self._roots: dict[str, RootSpec] = {}
+        self.set_roots(roots)
+        if trash_dir is not None:
+            self.trash_dir = trash_dir
+        elif sys.platform == "darwin":
+            self.trash_dir = Path.home() / ".Trash"
+        else:
+            self.trash_dir = None
+
+    def set_roots(self, roots: list[RootSpec]) -> None:
+        self._roots = {}
+        for root in roots:
+            resolved = root.path.expanduser().resolve()
+            self._roots[root.id] = RootSpec(
+                id=root.id,
+                name=root.name,
+                path=resolved,
+                readonly=root.readonly,
+            )
+
+    def get_roots(self) -> list[RootSpec]:
+        return list(self._roots.values())
+
+    def resolve(self, vpath: str, *, require_writable: bool = False) -> ResolvedPath:
+        norm = normalize_vpath(vpath)
+        if not norm:
+            raise BadRequestError("Root path cannot be resolved to a single filesystem directory")
+        parts = norm.split("/")
+        root_id = parts[0]
+        root = self._roots.get(root_id)
+        if root is None:
+            raise NotFoundError(f"Unknown storage root: {root_id}")
+        if require_writable and root.readonly:
+            raise PermissionDeniedError(f"Storage root '{root.name}' is read-only")
+
+        rel_parts = tuple(parts[1:])
+        candidate = root.path.joinpath(*rel_parts) if rel_parts else root.path
+
+        check_path = root.path
+        for part in rel_parts:
+            check_path = check_path / part
+            if check_path.exists() or check_path.is_symlink():
+                resolved_step = check_path.resolve()
+                if not resolved_step.is_relative_to(root.path):
+                    raise PermissionDeniedError("Symlink escapes allowed storage root")
+
+        resolved_target = candidate.resolve(strict=False)
+        if not resolved_target.is_relative_to(root.path):
+            raise PermissionDeniedError("Resolved path escapes allowed storage root")
+
+        return ResolvedPath(
+            root=root,
+            rel_parts=rel_parts,
+            real_path=resolved_target,
+            vpath=norm,
+        )
+
+    def _entry_dict(
+        self,
+        real_path: Path,
+        vpath: str,
+        name: str,
+        readonly: bool = False,
+    ) -> dict[str, Any]:
+        st = real_path.stat()
+        is_dir = stat.S_ISDIR(st.st_mode)
+        ext = real_path.suffix.lower() if not is_dir else ""
+        mime = guess_mime(real_path, is_dir)
+        is_editable = (
+            not is_dir
+            and st.st_size <= 5 * 1024 * 1024
+            and (mime.startswith("text/") or ext in TEXT_EXTS or mime == "application/json")
+        )
+        return {
+            "name": name,
+            "path": vpath,
+            "is_dir": is_dir,
+            "size": 0 if is_dir else st.st_size,
+            "mtime": st.st_mtime,
+            "ctime": st.st_ctime,
+            "mime": mime,
+            "ext": ext,
+            "has_thumb": (not is_dir) and (ext in IMAGE_EXTS),
+            "editable": is_editable,
+            "readonly": readonly,
+        }
+
+    def list_roots_entries(self) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = []
+        for root in self._roots.values():
+            if not root.path.exists():
+                continue
+            st = root.path.stat()
+            usage = None
+            try:
+                du = shutil.disk_usage(root.path)
+                usage = {"total": du.total, "used": du.used, "free": du.free}
+            except OSError:
+                pass
+            items.append(
+                {
+                    "name": root.name,
+                    "path": root.id,
+                    "root_id": root.id,
+                    "is_dir": True,
+                    "is_root": True,
+                    "size": 0,
+                    "mtime": st.st_mtime,
+                    "ctime": st.st_ctime,
+                    "mime": "inode/directory",
+                    "ext": "",
+                    "has_thumb": False,
+                    "editable": False,
+                    "readonly": root.readonly,
+                    "disk_usage": usage,
+                }
+            )
+        return items
+
+    def list_dir(self, vpath: str = "", include_hidden: bool = False) -> dict[str, Any]:
+        norm = normalize_vpath(vpath)
+        if not norm:
+            return {
+                "path": "",
+                "name": "Storage",
+                "entries": self.list_roots_entries(),
+            }
+
+        res = self.resolve(norm)
+        if not res.real_path.exists():
+            raise NotFoundError(f"Path does not exist: {norm}")
+        if not res.real_path.is_dir():
+            raise BadRequestError(f"Path is not a directory: {norm}")
+
+        entries: list[dict[str, Any]] = []
+        try:
+            with os.scandir(res.real_path) as it:
+                for de in it:
+                    if not include_hidden and de.name.startswith("."):
+                        continue
+                    child_vpath = f"{norm}/{de.name}"
+                    child_real = res.real_path / de.name
+                    try:
+                        resolved_child = child_real.resolve()
+                        if not resolved_child.is_relative_to(res.root.path):
+                            continue
+                        entries.append(
+                            self._entry_dict(
+                                resolved_child,
+                                child_vpath,
+                                de.name,
+                                readonly=res.root.readonly,
+                            )
+                        )
+                    except OSError:
+                        continue
+        except PermissionError as exc:
+            raise PermissionDeniedError(str(exc)) from exc
+
+        entries.sort(key=lambda e: (not e["is_dir"], e["name"].lower()))
+        display_name = res.root.name if not res.rel_parts else res.rel_parts[-1]
+        return {
+            "path": norm,
+            "name": display_name,
+            "root_id": res.root.id,
+            "readonly": res.root.readonly,
+            "entries": entries,
+        }
+
+    def stat(self, vpath: str) -> dict[str, Any]:
+        norm = normalize_vpath(vpath)
+        if not norm:
+            return {
+                "name": "Storage",
+                "path": "",
+                "is_dir": True,
+                "size": 0,
+                "mtime": 0.0,
+                "ctime": 0.0,
+                "mime": "inode/directory",
+                "ext": "",
+                "has_thumb": False,
+                "editable": False,
+                "readonly": False,
+            }
+        res = self.resolve(norm)
+        if not res.real_path.exists():
+            raise NotFoundError(f"Not found: {norm}")
+        name = res.root.name if not res.rel_parts else res.rel_parts[-1]
+        return self._entry_dict(res.real_path, norm, name, readonly=res.root.readonly)
+
+    def read_chunk(self, vpath: str, offset: int = 0, length: int = 262144) -> dict[str, Any]:
+        if offset < 0 or length <= 0 or length > 4 * 1024 * 1024:
+            raise BadRequestError("Invalid offset or chunk length")
+        res = self.resolve(vpath)
+        if not res.real_path.exists() or res.real_path.is_dir():
+            raise NotFoundError(f"File not found: {vpath}")
+        total = res.real_path.stat().st_size
+        with res.real_path.open("rb") as fh:
+            fh.seek(offset)
+            chunk = fh.read(length)
+        eof = (offset + len(chunk)) >= total
+        return {
+            "path": res.vpath,
+            "offset": offset,
+            "length": len(chunk),
+            "total_size": total,
+            "eof": eof,
+            "data_b64": base64.b64encode(chunk).decode("ascii"),
+        }
+
+    def read_bytes(self, vpath: str, max_bytes: int = 20 * 1024 * 1024) -> bytes:
+        res = self.resolve(vpath)
+        if not res.real_path.exists() or res.real_path.is_dir():
+            raise NotFoundError(f"File not found: {vpath}")
+        size = res.real_path.stat().st_size
+        if size > max_bytes:
+            raise BadRequestError(f"File exceeds {max_bytes} byte inline limit")
+        return res.real_path.read_bytes()
+
+    def write_chunk(
+        self,
+        vpath: str,
+        data: bytes,
+        offset: int = 0,
+        truncate: bool = False,
+        create_parents: bool = True,
+    ) -> dict[str, Any]:
+        if offset < 0:
+            raise BadRequestError("Offset must be non-negative")
+        res = self.resolve(vpath, require_writable=True)
+        if not res.rel_parts:
+            raise BadRequestError("Cannot overwrite a root directory as a file")
+        if res.real_path.exists() and res.real_path.is_dir():
+            raise ConflictError("Target path is a directory")
+        if create_parents:
+            res.real_path.parent.mkdir(parents=True, exist_ok=True)
+        elif not res.real_path.parent.exists():
+            raise NotFoundError("Parent directory does not exist")
+
+        mode = "wb" if (truncate or not res.real_path.exists()) else "r+b"
+        with res.real_path.open(mode) as fh:
+            fh.seek(offset)
+            fh.write(data)
+        return self.stat(res.vpath)
+
+    def write_bytes_atomic(self, vpath: str, data: bytes, create_parents: bool = True) -> dict[str, Any]:
+        res = self.resolve(vpath, require_writable=True)
+        if not res.rel_parts:
+            raise BadRequestError("Cannot overwrite a root directory as a file")
+        if res.real_path.exists() and res.real_path.is_dir():
+            raise ConflictError("Target path is a directory")
+        if create_parents:
+            res.real_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = res.real_path.parent / f".{res.real_path.name}.noborders.tmp.{os.getpid()}"
+        try:
+            tmp_path.write_bytes(data)
+            os.replace(tmp_path, res.real_path)
+        finally:
+            if tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
+        return self.stat(res.vpath)
+
+    def mkdir(self, vpath: str, exist_ok: bool = False) -> dict[str, Any]:
+        res = self.resolve(vpath, require_writable=True)
+        if not res.rel_parts:
+            raise BadRequestError("Root already exists")
+        if res.real_path.exists():
+            if res.real_path.is_dir() and exist_ok:
+                return self.stat(res.vpath)
+            raise ConflictError(f"Already exists: {res.vpath}")
+        res.real_path.mkdir(parents=True, exist_ok=exist_ok)
+        return self.stat(res.vpath)
+
+    def rename(self, src_vpath: str, new_name: str, overwrite: bool = False) -> dict[str, Any]:
+        if not new_name or "/" in new_name or "\\" in new_name or new_name in {".", ".."}:
+            raise BadRequestError("Invalid target filename")
+        src = self.resolve(src_vpath, require_writable=True)
+        if not src.rel_parts:
+            raise PermissionDeniedError("Cannot rename a top-level storage root")
+        if not src.real_path.exists():
+            raise NotFoundError(f"Source does not exist: {src.vpath}")
+        parent_vpath = posixpath.dirname(src.vpath)
+        dst_vpath = f"{parent_vpath}/{new_name}" if parent_vpath else new_name
+        return self.move(src.vpath, dst_vpath, overwrite=overwrite)
+
+    def move(self, src_vpath: str, dst_vpath: str, overwrite: bool = False) -> dict[str, Any]:
+        src = self.resolve(src_vpath, require_writable=True)
+        dst = self.resolve(dst_vpath, require_writable=True)
+        if not src.rel_parts or not dst.rel_parts:
+            raise PermissionDeniedError("Cannot move a top-level storage root")
+        if not src.real_path.exists():
+            raise NotFoundError(f"Source does not exist: {src.vpath}")
+        if src.real_path == dst.real_path:
+            return self.stat(dst.vpath)
+        if dst.real_path.is_relative_to(src.real_path):
+            raise BadRequestError("Cannot move a directory into itself")
+        if dst.real_path.exists():
+            if not overwrite:
+                raise ConflictError(f"Destination already exists: {dst.vpath}")
+            if dst.real_path.is_dir():
+                shutil.rmtree(dst.real_path)
+            else:
+                dst.real_path.unlink()
+        dst.real_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(src.real_path), str(dst.real_path))
+        return self.stat(dst.vpath)
+
+    def copy(self, src_vpath: str, dst_vpath: str, overwrite: bool = False) -> dict[str, Any]:
+        src = self.resolve(src_vpath)
+        dst = self.resolve(dst_vpath, require_writable=True)
+        if not src.rel_parts or not dst.rel_parts:
+            raise PermissionDeniedError("Cannot copy to/from a top-level root directly")
+        if not src.real_path.exists():
+            raise NotFoundError(f"Source does not exist: {src.vpath}")
+        if src.real_path.is_dir() and dst.real_path.is_relative_to(src.real_path):
+            raise BadRequestError("Cannot copy a directory into itself")
+        if dst.real_path.exists():
+            if not overwrite:
+                raise ConflictError(f"Destination already exists: {dst.vpath}")
+            if dst.real_path.is_dir():
+                shutil.rmtree(dst.real_path)
+            else:
+                dst.real_path.unlink()
+        dst.real_path.parent.mkdir(parents=True, exist_ok=True)
+        if src.real_path.is_dir():
+            shutil.copytree(src.real_path, dst.real_path)
+        else:
+            shutil.copy2(src.real_path, dst.real_path)
+        return self.stat(dst.vpath)
+
+    def delete(self, vpath: str, to_trash: bool = True) -> dict[str, Any]:
+        res = self.resolve(vpath, require_writable=True)
+        if not res.rel_parts:
+            raise PermissionDeniedError("Cannot delete a top-level storage root")
+        if not res.real_path.exists() and not res.real_path.is_symlink():
+            raise NotFoundError(f"Not found: {res.vpath}")
+
+        if to_trash and self.trash_dir is not None:
+            self.trash_dir.mkdir(parents=True, exist_ok=True)
+            base_name = res.real_path.name
+            candidate = self.trash_dir / base_name
+            counter = 2
+            while candidate.exists() or candidate.is_symlink():
+                stem = res.real_path.stem
+                suffix = res.real_path.suffix
+                candidate = self.trash_dir / f"{stem} ({counter}){suffix}"
+                counter += 1
+            try:
+                shutil.move(str(res.real_path), str(candidate))
+                return {"deleted": res.vpath, "trashed_to": candidate.name}
+            except OSError:
+                pass
+
+        if res.real_path.is_dir() and not res.real_path.is_symlink():
+            shutil.rmtree(res.real_path)
+        else:
+            res.real_path.unlink()
+        return {"deleted": res.vpath, "trashed_to": None}
+
+    def search(
+        self,
+        query: str,
+        root_vpath: str = "",
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        q = query.strip().lower()
+        if not q:
+            return []
+
+        norm = normalize_vpath(root_vpath)
+        roots_to_scan: list[tuple[RootSpec, Path, str]] = []
+        if not norm:
+            for r in self._roots.values():
+                if r.path.exists():
+                    roots_to_scan.append((r, r.path, r.id))
+        else:
+            res = self.resolve(norm)
+            if not res.real_path.is_dir():
+                raise BadRequestError("Search root must be a directory")
+            roots_to_scan.append((res.root, res.real_path, res.vpath))
+
+        matches: list[dict[str, Any]] = []
+        for root, start_path, start_vpath in roots_to_scan:
+            for dirpath, dirnames, filenames in os.walk(start_path, followlinks=False):
+                dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+                rel = Path(dirpath).relative_to(start_path)
+                rel_prefix = "" if str(rel) == "." else rel.as_posix()
+
+                for name in dirnames + filenames:
+                    if name.startswith("."):
+                        continue
+                    if q in name.lower():
+                        real = Path(dirpath) / name
+                        sub = f"{rel_prefix}/{name}" if rel_prefix else name
+                        vp = f"{start_vpath}/{sub}" if sub else start_vpath
+                        try:
+                            matches.append(
+                                self._entry_dict(real, vp, name, readonly=root.readonly)
+                            )
+                        except OSError:
+                            continue
+                        if len(matches) >= limit:
+                            return matches
+        return matches
+
+    def thumbnail(self, vpath: str, max_size: int = 320) -> bytes:
+        res = self.resolve(vpath)
+        if not res.real_path.exists() or res.real_path.is_dir():
+            raise NotFoundError(f"Image not found: {vpath}")
+        if res.real_path.suffix.lower() not in IMAGE_EXTS:
+            raise BadRequestError("Thumbnails are only supported for image files")
+        with Image.open(res.real_path) as img:
+            img = ImageOps.exif_transpose(img)
+            if img.mode not in ("RGB", "L"):
+                img = img.convert("RGB")
+            elif img.mode == "L":
+                img = img.convert("RGB")
+            img.thumbnail((max_size, max_size))
+            out = io.BytesIO()
+            img.save(out, format="JPEG", quality=82, optimize=True)
+            return out.getvalue()
+
+    def build_zip_bytes(self, vpaths: list[str]) -> bytes:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for vp in vpaths:
+                res = self.resolve(vp)
+                if not res.real_path.exists():
+                    raise NotFoundError(f"Not found: {vp}")
+                base_name = res.real_path.name
+                if res.real_path.is_file():
+                    zf.write(res.real_path, arcname=base_name)
+                else:
+                    for dirpath, dirnames, filenames in os.walk(res.real_path):
+                        dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+                        rel = Path(dirpath).relative_to(res.real_path)
+                        arc_dir = base_name if str(rel) == "." else f"{base_name}/{rel.as_posix()}"
+                        if not dirnames and not filenames:
+                            zf.writestr(arc_dir + "/", b"")
+                        for fn in filenames:
+                            if fn.startswith("."):
+                                continue
+                            fp = Path(dirpath) / fn
+                            zf.write(fp, arcname=f"{arc_dir}/{fn}")
+        return buf.getvalue()
+
+    def iter_file_range(
+        self,
+        vpath: str,
+        start: int,
+        end: int,
+        chunk_size: int = 262144,
+    ) -> Iterator[bytes]:
+        res = self.resolve(vpath)
+        if not res.real_path.exists() or res.real_path.is_dir():
+            raise NotFoundError(f"Not found: {vpath}")
+        remaining = end - start + 1
+        with res.real_path.open("rb") as fh:
+            fh.seek(start)
+            while remaining > 0:
+                to_read = min(chunk_size, remaining)
+                data = fh.read(to_read)
+                if not data:
+                    break
+                remaining -= len(data)
+                yield data

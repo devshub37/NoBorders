@@ -1,0 +1,268 @@
+import Foundation
+import UniformTypeIdentifiers
+import UIKit
+
+struct SharedFolderBookmark: Codable, Identifiable {
+    let id: String
+    let name: String
+    let bookmarkData: Data
+}
+
+final class StorageRpcHandler {
+    private let bookmarksKey = "noborders.ios.folder_bookmarks"
+    private(set) var sharedFolders: [SharedFolderBookmark] = []
+    private var activeSecurityURLs: [String: URL] = [:]
+
+    init() {
+        loadBookmarks()
+    }
+
+    private func documentsRoot() -> URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+    }
+
+    private func loadBookmarks() {
+        guard let data = UserDefaults.standard.data(forKey: bookmarksKey),
+              let items = try? JSONDecoder().decode([SharedFolderBookmark].self, from: data) else {
+            return
+        }
+        sharedFolders = items
+        for item in items {
+            var stale = false
+            if let url = try? URL(resolvingBookmarkData: item.bookmarkData, options: [], relativeTo: nil, bookmarkDataIsStale: &stale) {
+                if url.startAccessingSecurityScopedResource() {
+                    activeSecurityURLs[item.id] = url
+                }
+            }
+        }
+    }
+
+    func addSharedFolder(url: URL) throws {
+        let didAccess = url.startAccessingSecurityScopedResource()
+        let bookmark = try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
+        let id = "folder_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8)
+        let entry = SharedFolderBookmark(id: String(id), name: url.lastPathComponent, bookmarkData: bookmark)
+        sharedFolders.append(entry)
+        if didAccess {
+            activeSecurityURLs[entry.id] = url
+        }
+        if let encoded = try? JSONEncoder().encode(sharedFolders) {
+            UserDefaults.standard.set(encoded, forKey: bookmarksKey)
+        }
+    }
+
+    private func roots() -> [(id: String, name: String, url: URL)] {
+        var list: [(String, String, URL)] = [
+            ("iphone_docs", "iPhone NoBorders Folder", documentsRoot())
+        ]
+        for folder in sharedFolders {
+            if let url = activeSecurityURLs[folder.id] {
+                list.append((folder.id, folder.name, url))
+            }
+        }
+        return list
+    }
+
+    private func normalizeVPath(_ raw: String) throws -> String {
+        let cleaned = raw.replacingOccurrences(of: "\\", with: "/").trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.isEmpty || cleaned == "/" { return "" }
+        var out: [String] = []
+        for p in cleaned.split(separator: "/") {
+            if p == "." { continue }
+            if p == ".." {
+                throw NSError(domain: "NoBordersStorage", code: 403, userInfo: [NSLocalizedDescriptionKey: "Path traversal denied"])
+            }
+            out.append(String(p))
+        }
+        return out.joined(separator: "/")
+    }
+
+    private func resolve(_ vpath: String) throws -> (norm: String, url: URL) {
+        let norm = try normalizeVPath(vpath)
+        guard !norm.isEmpty else {
+            throw NSError(domain: "NoBordersStorage", code: 400, userInfo: [NSLocalizedDescriptionKey: "Empty path"])
+        }
+        let parts = norm.split(separator: "/", maxSplits: 1).map(String.init)
+        guard let root = roots().first(where: { $0.id == parts[0] }) else {
+            throw NSError(domain: "NoBordersStorage", code: 404, userInfo: [NSLocalizedDescriptionKey: "Unknown root"])
+        }
+        let rootStd = root.url.standardizedFileURL
+        let target = parts.count > 1 ? rootStd.appendingPathComponent(parts[1]).standardizedFileURL : rootStd
+        if target.path != rootStd.path && !target.path.hasPrefix(rootStd.path + "/") {
+            throw NSError(domain: "NoBordersStorage", code: 403, userInfo: [NSLocalizedDescriptionKey: "Escapes root"])
+        }
+        return (norm, target)
+    }
+
+    private func guessMime(_ url: URL, isDir: Bool) -> String {
+        if isDir { return "inode/directory" }
+        if let ut = UTType(filenameExtension: url.pathExtension), let mime = ut.preferredMIMEType {
+            return mime
+        }
+        return "application/octet-stream"
+    }
+
+    private func entryDict(url: URL, vpath: String, displayName: String? = nil) -> [String: Any] {
+        let vals = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey, .creationDateKey])
+        let isDir = vals?.isDirectory ?? false
+        let size = isDir ? 0 : (vals?.fileSize ?? 0)
+        let mtime = vals?.contentModificationDate?.timeIntervalSince1970 ?? 0
+        let ctime = vals?.creationDate?.timeIntervalSince1970 ?? mtime
+        let ext = isDir || url.pathExtension.isEmpty ? "" : ".\(url.pathExtension.lowercased())"
+        let mime = guessMime(url, isDir: isDir)
+        let imageExts: Set<String> = [".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic"]
+        let textExts: Set<String> = [".txt", ".md", ".json", ".yaml", ".yml", ".py", ".js", ".ts", ".swift", ".kt", ".html", ".css", ".csv", ".log"]
+        let editable = !isDir && size <= 5 * 1024 * 1024 && (mime.hasPrefix("text/") || textExts.contains(ext) || mime == "application/json")
+        return [
+            "name": displayName ?? url.lastPathComponent,
+            "path": vpath,
+            "is_dir": isDir,
+            "size": size,
+            "mtime": mtime,
+            "ctime": ctime,
+            "mime": mime,
+            "ext": ext,
+            "has_thumb": !isDir && imageExts.contains(ext),
+            "editable": editable,
+            "readonly": false
+        ]
+    }
+
+    func listRootsEntries() -> [[String: Any]] {
+        roots().map { r in
+            var dict = entryDict(url: r.url, vpath: r.id, displayName: r.name)
+            dict["is_root"] = true
+            dict["root_id"] = r.id
+            return dict
+        }
+    }
+
+    func handle(method: String, params: [String: Any]) throws -> Any {
+        switch method {
+        case "fs.roots":
+            return ["roots": listRootsEntries()]
+
+        case "fs.list":
+            let path = try normalizeVPath(params["path"] as? String ?? "")
+            let includeHidden = (params["include_hidden"] as? Bool) ?? false
+            if path.isEmpty {
+                return ["path": "", "name": "iPhone Storage", "entries": listRootsEntries()]
+            }
+            let (norm, dir) = try resolve(path)
+            let contents = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey], options: includeHidden ? [] : [.skipsHiddenFiles])
+            let entries = contents.map { item -> [String: Any] in
+                entryDict(url: item, vpath: "\(norm)/\(item.lastPathComponent)")
+            }.sorted { a, b in
+                let ad = (a["is_dir"] as? Bool) ?? false
+                let bd = (b["is_dir"] as? Bool) ?? false
+                if ad != bd { return ad }
+                return ((a["name"] as? String) ?? "").lowercased() < ((b["name"] as? String) ?? "").lowercased()
+            }
+            return ["path": norm, "name": dir.lastPathComponent, "entries": entries]
+
+        case "fs.stat":
+            let path = try normalizeVPath(params["path"] as? String ?? "")
+            if path.isEmpty {
+                return ["name": "iPhone Storage", "path": "", "is_dir": true]
+            }
+            let (norm, url) = try resolve(path)
+            guard FileManager.default.fileExists(atPath: url.path) else {
+                throw NSError(domain: "NoBordersStorage", code: 404, userInfo: [NSLocalizedDescriptionKey: "Not found"])
+            }
+            return entryDict(url: url, vpath: norm)
+
+        case "fs.read_chunk":
+            let (norm, url) = try resolve(params["path"] as? String ?? "")
+            let offset = (params["offset"] as? NSNumber)?.uint64Value ?? 0
+            let length = min((params["length"] as? Int) ?? 262144, 2 * 1024 * 1024)
+            let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+            let total = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+            let fh = try FileHandle(forReadingFrom: url)
+            defer { try? fh.close() }
+            try fh.seek(toOffset: offset)
+            let data = fh.readData(ofLength: length)
+            return [
+                "path": norm,
+                "offset": offset,
+                "length": data.count,
+                "total_size": total,
+                "eof": offset + UInt64(data.count) >= total,
+                "data_b64": data.base64EncodedString()
+            ]
+
+        case "fs.write_chunk":
+            let (norm, url) = try resolve(params["path"] as? String ?? "")
+            let offset = (params["offset"] as? NSNumber)?.uint64Value ?? 0
+            let truncate = (params["truncate"] as? Bool) ?? false
+            let b64 = params["data_b64"] as? String ?? ""
+            let data = Data(base64Encoded: b64) ?? Data()
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if truncate || !FileManager.default.fileExists(atPath: url.path) {
+                FileManager.default.createFile(atPath: url.path, contents: nil)
+            }
+            let fh = try FileHandle(forWritingTo: url)
+            defer { try? fh.close() }
+            try fh.seek(toOffset: offset)
+            fh.write(data)
+            return entryDict(url: url, vpath: norm)
+
+        case "fs.read_text":
+            let (norm, url) = try resolve(params["path"] as? String ?? "")
+            let text = try String(contentsOf: url, encoding: .utf8)
+            return ["path": norm, "text": text]
+
+        case "fs.write_text":
+            let (norm, url) = try resolve(params["path"] as? String ?? "")
+            let text = params["text"] as? String ?? ""
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try text.write(to: url, atomically: true, encoding: .utf8)
+            return entryDict(url: url, vpath: norm)
+
+        case "fs.mkdir":
+            let (norm, url) = try resolve(params["path"] as? String ?? "")
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            return entryDict(url: url, vpath: norm)
+
+        case "fs.rename":
+            let (srcNorm, srcUrl) = try resolve(params["path"] as? String ?? "")
+            let newName = params["new_name"] as? String ?? ""
+            let dstUrl = srcUrl.deletingLastPathComponent().appendingPathComponent(newName)
+            try FileManager.default.moveItem(at: srcUrl, to: dstUrl)
+            let parent = (srcNorm as NSString).deletingLastPathComponent
+            let dstNorm = parent.isEmpty ? newName : "\(parent)/\(newName)"
+            return entryDict(url: dstUrl, vpath: dstNorm)
+
+        case "fs.move":
+            let (_, srcUrl) = try resolve(params["src"] as? String ?? "")
+            let (dstNorm, dstUrl) = try resolve(params["dst"] as? String ?? "")
+            try FileManager.default.createDirectory(at: dstUrl.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if FileManager.default.fileExists(atPath: dstUrl.path) {
+                try FileManager.default.removeItem(at: dstUrl)
+            }
+            try FileManager.default.moveItem(at: srcUrl, to: dstUrl)
+            return entryDict(url: dstUrl, vpath: dstNorm)
+
+        case "fs.copy":
+            let (_, srcUrl) = try resolve(params["src"] as? String ?? "")
+            let (dstNorm, dstUrl) = try resolve(params["dst"] as? String ?? "")
+            try FileManager.default.createDirectory(at: dstUrl.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: srcUrl, to: dstUrl)
+            return entryDict(url: dstUrl, vpath: dstNorm)
+
+        case "fs.delete":
+            let (norm, url) = try resolve(params["path"] as? String ?? "")
+            try FileManager.default.removeItem(at: url)
+            return ["deleted": norm]
+
+        case "device.info":
+            return [
+                "device_name": UIDevice.current.name,
+                "platform": "ios",
+                "roots": listRootsEntries()
+            ]
+
+        default:
+            throw NSError(domain: "NoBordersStorage", code: 404, userInfo: [NSLocalizedDescriptionKey: "Unknown method \(method)"])
+        }
+    }
+}

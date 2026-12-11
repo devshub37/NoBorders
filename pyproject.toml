@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "noborders"
+version = "0.1.0"
+description = "Cross-network bidirectional storage sharing, macOS Finder mount, and shared clipboard between Mac, Android, and iPhone"
+requires-python = ">=3.11"
+dependencies = [
+  "aiohttp>=3.10",
+  "cryptography>=42.0",
+  "qrcode>=7.4",
+  "pillow>=10.0",
+]
+
+[project.scripts]
+noborders-mac = "noborders.mac.cli:main"
+noborders-relay = "noborders.relay.cli:main"
+noborders-phone = "noborders.phone.agent:main"
+
+[tool.setuptools.packages.find]
+include = ["noborders*"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]

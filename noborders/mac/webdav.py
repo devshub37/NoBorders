@@ -1,0 +1,578 @@
+"""macOS Finder-compatible WebDAV server bridging connected Phone peers and Mac roots."""
+
+from __future__ import annotations
+
+import base64
+import email.utils
+import hashlib
+import posixpath
+import time
+import urllib.parse
+import uuid
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass
+from typing import Any, Callable, Optional
+
+from aiohttp import web
+
+from ..core.rpc import RpcError, RpcPeer, read_remote_file_bytes, write_remote_file_bytes
+from ..core.storage import LocalStorageProvider, StorageError, normalize_vpath
+
+DAV_METHODS = (
+    "OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, MKCOL, COPY, MOVE, LOCK, UNLOCK"
+)
+
+_APPLE_META_EXACT = {
+    ".DS_Store",
+    ".Spotlight-V100",
+    ".Trashes",
+    ".TemporaryItems",
+    ".VolumeIcon.icns",
+    ".metadata_never_index",
+    ".fseventsd",
+    ".ql_disablethumbnails",
+    ".ql_disablecache",
+    ".hidden",
+    ".localized",
+    "mach_kernel",
+    "Backups.backupdb",
+}
+
+
+def _is_apple_metadata(vpath: str) -> bool:
+    name = posixpath.basename(vpath.rstrip("/"))
+    if name in _APPLE_META_EXACT or name.startswith("._"):
+        return True
+    parts = [p for p in vpath.split("/") if p]
+    return any(p in _APPLE_META_EXACT or p.startswith("._") for p in parts)
+
+
+def _http_date(ts: float) -> str:
+    return email.utils.formatdate(ts or time.time(), usegmt=True)
+
+
+def _iso_date(ts: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts or time.time()))
+
+
+def _etag(vpath: str, size: int, mtime: float) -> str:
+    raw = f"{vpath}:{size}:{mtime}".encode("utf-8")
+    return f'"{hashlib.md5(raw).hexdigest()}"'
+
+
+@dataclass
+class _LockEntry:
+    token: str
+    path: str
+    owner: str
+    created_at: float
+
+
+class WebDAVBridge:
+    """Exposes connected phone peers (and optional Mac roots) as Class-2 WebDAV shares."""
+
+    def __init__(
+        self,
+        *,
+        mac_storage: LocalStorageProvider,
+        get_peer: Callable[[str], Optional[Any]],
+        list_peers: Callable[[], list[Any]],
+        prefix: str = "/webdav",
+    ) -> None:
+        self.mac_storage = mac_storage
+        self.get_peer = get_peer
+        self.list_peers = list_peers
+        self.prefix = prefix.rstrip("/")
+        self._locks: dict[str, _LockEntry] = {}
+        self._meta_files: dict[str, bytes] = {}
+        self._meta_mtimes: dict[str, float] = {}
+
+    def _split_target(self, url_path: str) -> tuple[str, str]:
+        decoded = urllib.parse.unquote(url_path)
+        if not decoded.startswith(self.prefix):
+            raise web.HTTPNotFound()
+        rel = decoded[len(self.prefix) :].lstrip("/")
+        if not rel:
+            return "", ""
+        parts = rel.split("/", 1)
+        device_id = parts[0]
+        vpath = normalize_vpath(parts[1]) if len(parts) > 1 else ""
+        return device_id, vpath
+
+    def _href(self, device_id: str, vpath: str, is_dir: bool) -> str:
+        segments = [self.prefix.lstrip("/")]
+        if device_id:
+            segments.append(urllib.parse.quote(device_id))
+        if vpath:
+            for p in vpath.split("/"):
+                if p:
+                    segments.append(urllib.parse.quote(p))
+        href = "/" + "/".join(segments)
+        if is_dir and not href.endswith("/"):
+            href += "/"
+        return href
+
+    async def _fs_call(self, device_id: str, method: str, params: dict[str, Any]) -> Any:
+        if device_id == "mac":
+            if method == "fs.list":
+                return self.mac_storage.list_dir(params.get("path", ""))
+            if method == "fs.stat":
+                return self.mac_storage.stat(params.get("path", ""))
+            if method == "fs.mkdir":
+                return self.mac_storage.mkdir(params["path"], exist_ok=True)
+            if method == "fs.delete":
+                return self.mac_storage.delete(params["path"], to_trash=False)
+            if method == "fs.move":
+                return self.mac_storage.move(
+                    params["src"], params["dst"], overwrite=bool(params.get("overwrite", False))
+                )
+            if method == "fs.copy":
+                return self.mac_storage.copy(
+                    params["src"], params["dst"], overwrite=bool(params.get("overwrite", False))
+                )
+            raise web.HTTPMethodNotAllowed(method, ["GET", "PUT", "PROPFIND"])
+
+        peer = self.get_peer(device_id)
+        if peer is None:
+            raise web.HTTPNotFound(text=f"Device '{device_id}' is not connected")
+        rpc: RpcPeer = peer.rpc
+        try:
+            return await rpc.call(method, params, timeout=45.0)
+        except RpcError as exc:
+            if exc.status == 404:
+                raise web.HTTPNotFound(text=exc.message)
+            if exc.status == 403:
+                raise web.HTTPForbidden(text=exc.message)
+            if exc.status == 409:
+                raise web.HTTPConflict(text=exc.message)
+            raise web.HTTPBadRequest(text=exc.message)
+        except TimeoutError:
+            raise web.HTTPGatewayTimeout(text="Device timed out")
+
+    async def _read_file_range(self, device_id: str, vpath: str, start: int, end: int) -> bytes:
+        if end < start:
+            return b""
+        if device_id == "mac":
+            buf = bytearray()
+            for chunk in self.mac_storage.iter_file_range(vpath, start, end):
+                buf.extend(chunk)
+            return bytes(buf)
+        peer = self.get_peer(device_id)
+        if peer is None:
+            raise web.HTTPNotFound(text=f"Device '{device_id}' is not connected")
+        out = bytearray()
+        offset = start
+        remaining = end - start + 1
+        while remaining > 0:
+            try:
+                res = await peer.rpc.call(
+                    "fs.read_chunk",
+                    {"path": vpath, "offset": offset, "length": min(262144, remaining)},
+                    timeout=45.0,
+                )
+            except RpcError as exc:
+                if exc.status == 404:
+                    raise web.HTTPNotFound(text=exc.message)
+                raise web.HTTPBadRequest(text=exc.message)
+            chunk = base64.b64decode(res["data_b64"].encode("ascii"))
+            if not chunk:
+                break
+            out.extend(chunk)
+            offset += len(chunk)
+            remaining -= len(chunk)
+            if res.get("eof"):
+                break
+        return bytes(out)
+
+    async def _read_file(self, device_id: str, vpath: str) -> bytes:
+        if device_id == "mac":
+            return self.mac_storage.read_bytes(vpath, max_bytes=512 * 1024 * 1024)
+        peer = self.get_peer(device_id)
+        if peer is None:
+            raise web.HTTPNotFound(text=f"Device '{device_id}' is not connected")
+        try:
+            return await read_remote_file_bytes(peer.rpc, vpath)
+        except RpcError as exc:
+            if exc.status == 404:
+                raise web.HTTPNotFound(text=exc.message)
+            raise web.HTTPBadRequest(text=exc.message)
+
+    async def _write_file(self, device_id: str, vpath: str, data: bytes) -> None:
+        if device_id == "mac":
+            self.mac_storage.write_bytes_atomic(vpath, data)
+            return
+        peer = self.get_peer(device_id)
+        if peer is None:
+            raise web.HTTPNotFound(text=f"Device '{device_id}' is not connected")
+        try:
+            await write_remote_file_bytes(peer.rpc, vpath, data)
+        except RpcError as exc:
+            if exc.status == 403:
+                raise web.HTTPForbidden(text=exc.message)
+            raise web.HTTPBadRequest(text=exc.message)
+
+    def _build_propfind_xml(self, responses: list[tuple[str, dict[str, Any]]]) -> bytes:
+        ET.register_namespace("D", "DAV:")
+        multistatus = ET.Element("{DAV:}multistatus")
+        for href, meta in responses:
+            resp_el = ET.SubElement(multistatus, "{DAV:}response")
+            ET.SubElement(resp_el, "{DAV:}href").text = href
+            propstat = ET.SubElement(resp_el, "{DAV:}propstat")
+            prop = ET.SubElement(propstat, "{DAV:}prop")
+
+            is_dir = bool(meta.get("is_dir"))
+            res_type = ET.SubElement(prop, "{DAV:}resourcetype")
+            if is_dir:
+                ET.SubElement(res_type, "{DAV:}collection")
+                du = meta.get("disk_usage")
+                if isinstance(du, dict):
+                    avail = max(0, int(du.get("free") or 0))
+                    used = max(0, int(du.get("used") or 0))
+                else:
+                    avail = 64 * 1024 * 1024 * 1024
+                    used = 1024 * 1024 * 1024
+                ET.SubElement(prop, "{DAV:}quota-available-bytes").text = str(avail)
+                ET.SubElement(prop, "{DAV:}quota-used-bytes").text = str(used)
+
+            ET.SubElement(prop, "{DAV:}displayname").text = meta.get("name", "")
+            mtime = float(meta.get("mtime") or time.time())
+            ctime = float(meta.get("ctime") or mtime)
+            ET.SubElement(prop, "{DAV:}getlastmodified").text = _http_date(mtime)
+            ET.SubElement(prop, "{DAV:}creationdate").text = _iso_date(ctime)
+
+            if not is_dir:
+                size = int(meta.get("size") or 0)
+                ET.SubElement(prop, "{DAV:}getcontentlength").text = str(size)
+                ET.SubElement(prop, "{DAV:}getcontenttype").text = meta.get(
+                    "mime", "application/octet-stream"
+                )
+                ET.SubElement(prop, "{DAV:}getetag").text = _etag(
+                    meta.get("path", href), size, mtime
+                )
+
+            supported_lock = ET.SubElement(prop, "{DAV:}supportedlock")
+            lock_entry = ET.SubElement(supported_lock, "{DAV:}lockentry")
+            ls = ET.SubElement(lock_entry, "{DAV:}lockscope")
+            ET.SubElement(ls, "{DAV:}exclusive")
+            lt = ET.SubElement(lock_entry, "{DAV:}locktype")
+            ET.SubElement(lt, "{DAV:}write")
+
+            ET.SubElement(propstat, "{DAV:}status").text = "HTTP/1.1 200 OK"
+
+        return b'<?xml version="1.0" encoding="utf-8"?>\n' + ET.tostring(
+            multistatus, encoding="utf-8"
+        )
+
+    async def handle(self, request: web.Request) -> web.StreamResponse:
+        method = request.method.upper()
+        if method == "OPTIONS":
+            return web.Response(
+                status=200,
+                headers={
+                    "DAV": "1, 2",
+                    "Allow": DAV_METHODS,
+                    "MS-Author-Via": "DAV",
+                    "Accept-Ranges": "bytes",
+                },
+            )
+
+        device_id, vpath = self._split_target(request.path)
+
+        if device_id and vpath and _is_apple_metadata(vpath):
+            key = f"{device_id}/{vpath}"
+            if method == "PROPFIND":
+                if key not in self._meta_files:
+                    raise web.HTTPNotFound()
+                meta = {
+                    "name": posixpath.basename(vpath),
+                    "path": vpath,
+                    "is_dir": False,
+                    "size": len(self._meta_files[key]),
+                    "mtime": self._meta_mtimes.get(key, time.time()),
+                    "mime": "application/octet-stream",
+                }
+                xml_bytes = self._build_propfind_xml([(self._href(device_id, vpath, False), meta)])
+                return web.Response(
+                    status=207,
+                    body=xml_bytes,
+                    content_type="application/xml",
+                    charset="utf-8",
+                )
+            if method in {"GET", "HEAD"}:
+                if key not in self._meta_files:
+                    raise web.HTTPNotFound()
+                blob = self._meta_files[key]
+                return web.Response(
+                    status=200,
+                    body=b"" if method == "HEAD" else blob,
+                    headers={"Content-Length": str(len(blob))},
+                )
+            if method == "PUT":
+                blob = await request.read()
+                existed = key in self._meta_files
+                self._meta_files[key] = blob
+                self._meta_mtimes[key] = time.time()
+                return web.Response(status=204 if existed else 201)
+            if method == "DELETE":
+                self._meta_files.pop(key, None)
+                self._meta_mtimes.pop(key, None)
+                return web.Response(status=204)
+            if method == "LOCK":
+                return self._handle_lock(request)
+            if method == "UNLOCK":
+                return self._handle_unlock(request)
+
+        try:
+            if method == "PROPFIND":
+                return await self._handle_propfind(request, device_id, vpath)
+            if method in {"GET", "HEAD"}:
+                return await self._handle_get(request, device_id, vpath, head_only=(method == "HEAD"))
+            if method == "PUT":
+                return await self._handle_put(request, device_id, vpath)
+            if method == "MKCOL":
+                if not device_id or not vpath:
+                    raise web.HTTPForbidden()
+                await self._fs_call(device_id, "fs.mkdir", {"path": vpath, "exist_ok": True})
+                return web.Response(status=201)
+            if method == "DELETE":
+                if not device_id or not vpath:
+                    raise web.HTTPForbidden()
+                await self._fs_call(device_id, "fs.delete", {"path": vpath, "to_trash": False})
+                return web.Response(status=204)
+            if method in {"MOVE", "COPY"}:
+                return await self._handle_move_or_copy(request, device_id, vpath, is_move=(method == "MOVE"))
+            if method == "PROPPATCH":
+                xml_bytes = self._build_propfind_xml(
+                    [(self._href(device_id, vpath, False), {"name": posixpath.basename(vpath), "is_dir": False, "size": 0})]
+                )
+                return web.Response(status=207, body=xml_bytes, content_type="application/xml", charset="utf-8")
+            if method == "LOCK":
+                return self._handle_lock(request)
+            if method == "UNLOCK":
+                return self._handle_unlock(request)
+        except StorageError as exc:
+            if exc.status == 404:
+                raise web.HTTPNotFound(text=str(exc))
+            if exc.status == 403:
+                raise web.HTTPForbidden(text=str(exc))
+            if exc.status == 409:
+                raise web.HTTPConflict(text=str(exc))
+            raise web.HTTPBadRequest(text=str(exc))
+
+        raise web.HTTPMethodNotAllowed(method, DAV_METHODS.split(", "))
+
+    async def _handle_propfind(
+        self,
+        request: web.Request,
+        device_id: str,
+        vpath: str,
+    ) -> web.Response:
+        depth = request.headers.get("Depth", "1").lower()
+        if depth == "infinity":
+            depth = "1"
+
+        responses: list[tuple[str, dict[str, Any]]] = []
+
+        if not device_id:
+            responses.append(
+                (
+                    self._href("", "", True),
+                    {"name": "NoBorders Devices", "is_dir": True, "mtime": time.time()},
+                )
+            )
+            if depth != "0":
+                for p in self.list_peers():
+                    responses.append(
+                        (
+                            self._href(p.peer_id, "", True),
+                            {"name": p.name, "is_dir": True, "mtime": p.connected_at},
+                        )
+                    )
+                responses.append(
+                    (
+                        self._href("mac", "", True),
+                        {"name": "Mac Storage", "is_dir": True, "mtime": time.time()},
+                    )
+                )
+            body = self._build_propfind_xml(responses)
+            return web.Response(status=207, body=body, content_type="application/xml", charset="utf-8")
+
+        if not vpath:
+            if device_id != "mac" and self.get_peer(device_id) is None:
+                raise web.HTTPNotFound(text=f"Device '{device_id}' is not connected")
+            dev_name = "Mac Storage" if device_id == "mac" else self.get_peer(device_id).name
+            listing = await self._fs_call(device_id, "fs.list", {"path": ""})
+            entries = listing.get("entries", [])
+            free_sum = sum(
+                int(e["disk_usage"].get("free") or 0)
+                for e in entries
+                if isinstance(e.get("disk_usage"), dict)
+            )
+            used_sum = sum(
+                int(e["disk_usage"].get("used") or 0)
+                for e in entries
+                if isinstance(e.get("disk_usage"), dict)
+            )
+            root_meta: dict[str, Any] = {"name": dev_name, "is_dir": True, "mtime": time.time()}
+            if free_sum > 0 or used_sum > 0:
+                root_meta["disk_usage"] = {"free": free_sum, "used": used_sum}
+            responses.append((self._href(device_id, "", True), root_meta))
+            if depth != "0":
+                for entry in entries:
+                    responses.append(
+                        (
+                            self._href(device_id, entry["path"], bool(entry.get("is_dir"))),
+                            entry,
+                        )
+                    )
+            body = self._build_propfind_xml(responses)
+            return web.Response(status=207, body=body, content_type="application/xml", charset="utf-8")
+
+        meta = await self._fs_call(device_id, "fs.stat", {"path": vpath})
+        is_dir = bool(meta.get("is_dir"))
+        responses.append((self._href(device_id, vpath, is_dir), meta))
+        if is_dir and depth != "0":
+            listing = await self._fs_call(device_id, "fs.list", {"path": vpath})
+            for entry in listing.get("entries", []):
+                responses.append(
+                    (
+                        self._href(device_id, entry["path"], bool(entry.get("is_dir"))),
+                        entry,
+                    )
+                )
+        body = self._build_propfind_xml(responses)
+        return web.Response(status=207, body=body, content_type="application/xml", charset="utf-8")
+
+    async def _handle_get(
+        self,
+        request: web.Request,
+        device_id: str,
+        vpath: str,
+        *,
+        head_only: bool,
+    ) -> web.Response:
+        if not device_id or not vpath:
+            return web.Response(status=200, text="NoBorders WebDAV Endpoint\n")
+        meta = await self._fs_call(device_id, "fs.stat", {"path": vpath})
+        if meta.get("is_dir"):
+            return web.Response(status=200, text=f"Collection: {meta.get('name')}\n")
+
+        size = int(meta.get("size") or 0)
+        mime = meta.get("mime") or "application/octet-stream"
+        headers = {
+            "Accept-Ranges": "bytes",
+            "Last-Modified": _http_date(float(meta.get("mtime") or time.time())),
+            "ETag": _etag(vpath, size, float(meta.get("mtime") or 0)),
+        }
+        if head_only:
+            headers["Content-Length"] = str(size)
+            return web.Response(status=200, headers=headers, content_type=mime)
+
+        range_hdr = request.headers.get("Range")
+        if range_hdr and range_hdr.startswith("bytes=") and size > 0:
+            spec = range_hdr[6:].split(",")[0].strip()
+            s_str, e_str = spec.split("-", 1)
+            start = int(s_str) if s_str else 0
+            end = int(e_str) if e_str else size - 1
+            if start >= size or start < 0 or end < start:
+                return web.Response(status=416, headers={"Content-Range": f"bytes */{size}"})
+            end = max(start, min(end, size - 1))
+            data = await self._read_file_range(device_id, vpath, start, end)
+            headers["Content-Range"] = f"bytes {start}-{start + max(0, len(data) - 1)}/{size}"
+            headers["Content-Length"] = str(len(data))
+            return web.Response(
+                status=206,
+                body=data,
+                headers=headers,
+                content_type=mime,
+            )
+
+        data = await self._read_file(device_id, vpath)
+        return web.Response(status=200, body=data, headers=headers, content_type=mime)
+
+    async def _handle_put(
+        self,
+        request: web.Request,
+        device_id: str,
+        vpath: str,
+    ) -> web.Response:
+        if not device_id or not vpath:
+            raise web.HTTPForbidden()
+        existed = False
+        try:
+            await self._fs_call(device_id, "fs.stat", {"path": vpath})
+            existed = True
+        except web.HTTPNotFound:
+            existed = False
+        data = await request.read()
+        await self._write_file(device_id, vpath, data)
+        return web.Response(status=204 if existed else 201)
+
+    async def _handle_move_or_copy(
+        self,
+        request: web.Request,
+        device_id: str,
+        src_vpath: str,
+        *,
+        is_move: bool,
+    ) -> web.Response:
+        dest_hdr = request.headers.get("Destination")
+        if not dest_hdr:
+            raise web.HTTPBadRequest(text="Missing Destination header")
+        dest_path = urllib.parse.urlparse(dest_hdr).path
+        dst_device_id, dst_vpath = self._split_target(dest_path)
+        if dst_device_id != device_id or not dst_vpath or not src_vpath:
+            raise web.HTTPForbidden(text="Cross-device MOVE/COPY via WebDAV is unsupported")
+        overwrite = request.headers.get("Overwrite", "T").upper() != "F"
+
+        existed = False
+        try:
+            await self._fs_call(device_id, "fs.stat", {"path": dst_vpath})
+            existed = True
+        except web.HTTPNotFound:
+            existed = False
+
+        if existed and not overwrite:
+            raise web.HTTPPreconditionFailed()
+
+        method = "fs.move" if is_move else "fs.copy"
+        await self._fs_call(
+            device_id,
+            method,
+            {"src": src_vpath, "dst": dst_vpath, "overwrite": overwrite},
+        )
+        return web.Response(status=204 if existed else 201)
+
+    def _handle_lock(self, request: web.Request) -> web.Response:
+        token = f"opaquelocktoken:{uuid.uuid4()}"
+        self._locks[token] = _LockEntry(
+            token=token,
+            path=request.path,
+            owner="Finder",
+            created_at=time.time(),
+        )
+        ET.register_namespace("D", "DAV:")
+        prop = ET.Element("{DAV:}prop")
+        ld = ET.SubElement(prop, "{DAV:}lockdiscovery")
+        al = ET.SubElement(ld, "{DAV:}activelock")
+        lt = ET.SubElement(al, "{DAV:}locktype")
+        ET.SubElement(lt, "{DAV:}write")
+        ls = ET.SubElement(al, "{DAV:}lockscope")
+        ET.SubElement(ls, "{DAV:}exclusive")
+        ET.SubElement(al, "{DAV:}depth").text = "infinity"
+        ET.SubElement(al, "{DAV:}timeout").text = "Second-3600"
+        lkt = ET.SubElement(al, "{DAV:}locktoken")
+        ET.SubElement(lkt, "{DAV:}href").text = token
+        xml_bytes = b'<?xml version="1.0" encoding="utf-8"?>\n' + ET.tostring(prop, encoding="utf-8")
+        return web.Response(
+            status=200,
+            body=xml_bytes,
+            content_type="application/xml",
+            charset="utf-8",
+            headers={"Lock-Token": f"<{token}>"},
+        )
+
+    def _handle_unlock(self, request: web.Request) -> web.Response:
+        tok = request.headers.get("Lock-Token", "").strip("<> ")
+        self._locks.pop(tok, None)
+        return web.Response(status=204)

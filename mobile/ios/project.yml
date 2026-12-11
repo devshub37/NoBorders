@@ -1,0 +1,17 @@
+name: NoBorders
+options:
+  bundleIdPrefix: com.noborders
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  NoBorders:
+    type: application
+    platform: iOS
+    sources:
+      - path: NoBorders
+    info:
+      path: NoBorders/Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.noborders.ios
+        SWIFT_VERSION: "5.9"

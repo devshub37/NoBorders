@@ -1,0 +1,1617 @@
+"""Unified NoBorders Mac Hub server (REST, WebSockets, TLS, Discovery, WebDAV, Relay)."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import io
+import json
+import mimetypes
+import secrets
+import ssl
+import subprocess
+import sys
+import tarfile
+import time
+import urllib.parse
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Optional
+
+import qrcode
+import qrcode.image.svg
+from aiohttp import web
+
+from ..core.config import MacConfig
+from ..core.crypto import ensure_local_tls_cert
+from ..core.discovery import BonjourAdvertiser, UdpDiscoveryResponder, get_local_ipv4_interfaces
+from ..core.identity import DeviceIdentity, PairedPeer, PairStore
+from ..core.rpc import (
+    RpcError,
+    RpcPeer,
+    register_storage_handlers,
+    write_remote_file_bytes,
+)
+from ..core.storage import LocalStorageProvider, StorageError, normalize_vpath
+from .clipboard import ClipboardEntry, ClipboardManager
+from .relay_client import RelayTunnelClient, RelayTunnelTransport
+from .webdav import WebDAVBridge
+
+WEB_STATIC_DIR = Path(__file__).resolve().parent.parent / "web"
+PRINCIPAL_KEY: web.RequestKey[dict[str, Any]] = web.RequestKey("principal", dict)
+
+
+@dataclass
+class ConnectedPhonePeer:
+    peer_id: str
+    name: str
+    platform: str
+    transport: str
+    rpc: RpcPeer
+    connected_at: float = field(default_factory=time.time)
+    device_info: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "peer_id": self.peer_id,
+            "name": self.name,
+            "platform": self.platform,
+            "transport": self.transport,
+            "connected": True,
+            "connected_at": self.connected_at,
+            "device_info": self.device_info,
+        }
+
+
+class MacHubServer:
+    """Central Mac Hub managing Mac storage, connected phone peers, clipboard, WebDAV & relay."""
+
+    def __init__(self, config: Optional[MacConfig] = None) -> None:
+        self.config = config or MacConfig()
+        self.config.state_dir.mkdir(parents=True, exist_ok=True)
+        self.identity = DeviceIdentity.load_or_create(
+            self.config.state_dir,
+            device_name=self.config.device_name,
+            platform="macos",
+        )
+        self.pair_store = PairStore(self.config.state_dir, self.identity)
+        self.storage = LocalStorageProvider(self.config.roots)
+        self.clipboard = ClipboardManager(
+            local_device_id=self.identity.device_id,
+            local_device_name=self.identity.device_name,
+            sync_system=self.config.enable_clipboard_sync,
+            on_change=self._on_clipboard_change,
+        )
+
+        self._local_admin_token = secrets.token_urlsafe(32)
+        self._internal_relay_secret = secrets.token_urlsafe(24)
+
+        self.connected_peers: dict[str, ConnectedPhonePeer] = {}
+        self._relay_sessions: dict[str, tuple[RelayTunnelTransport, RpcPeer, Optional[str]]] = {}
+        self._browser_clients: set[web.WebSocketResponse] = set()
+        self._active_challenge = self.pair_store.create_pairing_challenge(ttl_seconds=600)
+        self._mounted_finder_paths: dict[str, Path] = {}
+        self._finder_opened_once: set[str] = set()
+        self._finder_unmount_tasks: dict[str, asyncio.Task[None]] = {}
+        self._finder_mount_lock = asyncio.Lock()
+
+        self.webdav_bridge = WebDAVBridge(
+            mac_storage=self.storage,
+            get_peer=lambda pid: self.connected_peers.get(pid),
+            list_peers=lambda: list(self.connected_peers.values()),
+        )
+
+        self.app = self._build_app()
+        self.webdav_app = self._build_webdav_app()
+        self._runner: Optional[web.AppRunner] = None
+        self._tls_runner: Optional[web.AppRunner] = None
+        self._webdav_runner: Optional[web.AppRunner] = None
+        self._http_site: Optional[web.TCPSite] = None
+        self._tls_site: Optional[web.TCPSite] = None
+        self._webdav_site: Optional[web.TCPSite] = None
+        self._bonjour: Optional[BonjourAdvertiser] = None
+        self._udp_discovery: Optional[UdpDiscoveryResponder] = None
+        self.relay_client: Optional[RelayTunnelClient] = None
+
+        self.bound_port: int = self.config.port
+        self.bound_tls_port: Optional[int] = None
+        self.bound_webdav_port: Optional[int] = None
+
+    async def start(self) -> None:
+        await self.clipboard.start()
+
+        self._runner = web.AppRunner(self.app)
+        await self._runner.setup()
+        self._http_site = web.TCPSite(self._runner, self.config.host, self.config.port)
+        await self._http_site.start()
+        self.bound_port = self._site_port(self._http_site, self.config.port)
+
+        if self.config.enable_tls and self.config.tls_port >= 0:
+            try:
+                ips = [iface.ip for iface in get_local_ipv4_interfaces()]
+                cert_path, key_path = ensure_local_tls_cert(
+                    self.config.state_dir / "certs",
+                    extra_ips=ips,
+                    hostname=f"{self.identity.device_name}.local",
+                )
+                ssl_ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+                ssl_ctx.load_cert_chain(str(cert_path), str(key_path))
+                self._tls_runner = web.AppRunner(self.app)
+                await self._tls_runner.setup()
+                self._tls_site = web.TCPSite(
+                    self._tls_runner,
+                    self.config.host,
+                    self.config.tls_port,
+                    ssl_context=ssl_ctx,
+                )
+                await self._tls_site.start()
+                self.bound_tls_port = self._site_port(self._tls_site, self.config.tls_port)
+            except Exception:
+                self.bound_tls_port = None
+
+        if self.config.enable_webdav:
+            self._webdav_runner = web.AppRunner(self.webdav_app)
+            await self._webdav_runner.setup()
+            self._webdav_site = web.TCPSite(
+                self._webdav_runner,
+                self.config.webdav_host,
+                self.config.webdav_port,
+            )
+            await self._webdav_site.start()
+            self.bound_webdav_port = self._site_port(self._webdav_site, self.config.webdav_port)
+
+        if self.config.enable_bonjour:
+            self._bonjour = BonjourAdvertiser(
+                service_name=f"NoBorders-{self.identity.device_name}",
+                port=self.bound_port,
+                txt_records={
+                    "id": self.identity.device_id,
+                    "v": "1",
+                    "tls": str(self.bound_tls_port or 0),
+                },
+            )
+            self._bonjour.start()
+
+        if self.config.discovery_port > 0:
+            self._udp_discovery = UdpDiscoveryResponder(
+                self.config.discovery_port,
+                self._discovery_beacon_payload,
+            )
+            await self._udp_discovery.start()
+
+        if self.config.relay_url:
+            self.relay_client = RelayTunnelClient(
+                relay_url=self.config.relay_url,
+                identity=self.identity,
+                local_http_port=self.bound_port,
+                internal_relay_secret=self._internal_relay_secret,
+                on_peer_session_open=self._on_relay_peer_open,
+                on_peer_session_frame=self._on_relay_peer_frame,
+                on_peer_session_close=self._on_relay_peer_close,
+                on_pair_code_request=self._on_relay_pair_lookup,
+                on_status_change=self._on_relay_status_change,
+            )
+            await self.relay_client.start()
+
+    async def stop(self) -> None:
+        if self.relay_client is not None:
+            await self.relay_client.stop()
+        if self._udp_discovery is not None:
+            self._udp_discovery.stop()
+        if self._bonjour is not None:
+            self._bonjour.stop()
+
+        for bws in list(self._browser_clients):
+            await bws.close()
+        self._browser_clients.clear()
+
+        for task in list(self._finder_unmount_tasks.values()):
+            task.cancel()
+        self._finder_unmount_tasks.clear()
+        for pid in list(self._mounted_finder_paths.keys()):
+            await self.unmount_peer_from_finder(pid)
+
+        for peer in list(self.connected_peers.values()):
+            peer.rpc.close()
+        self.connected_peers.clear()
+
+        await self.clipboard.stop()
+
+        if self._webdav_runner is not None:
+            await self._webdav_runner.cleanup()
+        if self._tls_runner is not None:
+            await self._tls_runner.cleanup()
+        if self._runner is not None:
+            await self._runner.cleanup()
+
+    @staticmethod
+    def _site_port(site: web.TCPSite, fallback: int) -> int:
+        srv = getattr(site, "_server", None)
+        if srv and getattr(srv, "sockets", None):
+            return srv.sockets[0].getsockname()[1]
+        return fallback
+
+    def _build_webdav_app(self) -> web.Application:
+        app = web.Application(client_max_size=1024 * 1024 * 1024)
+        app.router.add_route("*", "/{tail:.*}", self.webdav_bridge.handle)
+        return app
+
+    def _build_app(self) -> web.Application:
+        app = web.Application(
+            middlewares=[self._auth_middleware],
+            client_max_size=1024 * 1024 * 1024,
+        )
+        app.router.add_get("/api/health", self.handle_health)
+        app.router.add_get("/api/local/bootstrap", self.handle_local_bootstrap)
+        app.router.add_post("/api/pair/create", self.handle_pair_create)
+        app.router.add_get("/api/pair/qr.svg", self.handle_pair_qr_svg)
+        app.router.add_post("/api/pair/complete", self.handle_pair_complete)
+
+        app.router.add_get("/api/network/status", self.handle_network_status)
+        app.router.add_post("/api/finder/mount", self.handle_finder_mount)
+
+        app.router.add_get("/api/mac/fs/roots", self.handle_mac_roots)
+        app.router.add_get("/api/mac/fs/list", self.handle_mac_list)
+        app.router.add_get("/api/mac/fs/stat", self.handle_mac_stat)
+        app.router.add_get("/api/mac/fs/search", self.handle_mac_search)
+        app.router.add_get("/api/mac/fs/download", self.handle_mac_download)
+        app.router.add_get("/api/mac/fs/thumbnail", self.handle_mac_thumbnail)
+        app.router.add_get("/api/mac/fs/text", self.handle_mac_read_text)
+        app.router.add_put("/api/mac/fs/text", self.handle_mac_write_text)
+        app.router.add_post("/api/mac/fs/upload", self.handle_mac_upload)
+        app.router.add_post("/api/mac/fs/mkdir", self.handle_mac_mkdir)
+        app.router.add_post("/api/mac/fs/rename", self.handle_mac_rename)
+        app.router.add_post("/api/mac/fs/move", self.handle_mac_move)
+        app.router.add_post("/api/mac/fs/copy", self.handle_mac_copy)
+        app.router.add_post("/api/mac/fs/delete", self.handle_mac_delete)
+        app.router.add_post("/api/mac/fs/zip", self.handle_mac_zip)
+
+        app.router.add_get("/api/peers", self.handle_peers_list)
+        app.router.add_delete("/api/peers/{peer_id}", self.handle_peer_revoke)
+        app.router.add_get("/api/peers/{peer_id}/fs/list", self.handle_peer_fs_list)
+        app.router.add_get("/api/peers/{peer_id}/fs/stat", self.handle_peer_fs_stat)
+        app.router.add_get("/api/peers/{peer_id}/fs/search", self.handle_peer_fs_search)
+        app.router.add_get("/api/peers/{peer_id}/fs/download", self.handle_peer_fs_download)
+        app.router.add_get("/api/peers/{peer_id}/fs/thumbnail", self.handle_peer_fs_thumbnail)
+        app.router.add_get("/api/peers/{peer_id}/fs/text", self.handle_peer_fs_text)
+        app.router.add_put("/api/peers/{peer_id}/fs/text", self.handle_peer_fs_write_text)
+        app.router.add_post("/api/peers/{peer_id}/fs/upload", self.handle_peer_fs_upload)
+        app.router.add_post("/api/peers/{peer_id}/fs/mkdir", self.handle_peer_fs_mkdir)
+        app.router.add_post("/api/peers/{peer_id}/fs/rename", self.handle_peer_fs_rename)
+        app.router.add_post("/api/peers/{peer_id}/fs/move", self.handle_peer_fs_move)
+        app.router.add_post("/api/peers/{peer_id}/fs/copy", self.handle_peer_fs_copy)
+        app.router.add_post("/api/peers/{peer_id}/fs/delete", self.handle_peer_fs_delete)
+
+        app.router.add_post("/api/transfer", self.handle_transfer)
+
+        app.router.add_get("/api/clipboard", self.handle_clipboard_get)
+        app.router.add_post("/api/clipboard", self.handle_clipboard_post)
+        app.router.add_post("/api/clipboard/settings", self.handle_clipboard_settings)
+
+        app.router.add_get("/ws/peer", self.handle_ws_peer)
+        app.router.add_get("/ws/client", self.handle_ws_client)
+
+        app.router.add_get("/download/NoBorders.apk", self.handle_download_apk)
+        app.router.add_get("/setup/termux.sh", self.handle_setup_termux_sh)
+        app.router.add_get("/setup/noborders.tar.gz", self.handle_setup_tarball)
+        app.router.add_get("/", self.handle_index)
+        app.router.add_get("/manifest.json", self.handle_manifest)
+        if WEB_STATIC_DIR.exists():
+            app.router.add_static("/static", WEB_STATIC_DIR, show_index=False)
+
+        return app
+
+    def _is_direct_loopback(self, request: web.Request) -> bool:
+        if request.headers.get("X-NoBorders-Via-Relay") == self._internal_relay_secret:
+            return False
+        if request.headers.get("X-NoBorders-Via-Relay"):
+            return False
+        remote = request.remote or ""
+        return remote in {"127.0.0.1", "::1"}
+
+    def _extract_token(self, request: web.Request) -> Optional[str]:
+        auth = request.headers.get("Authorization", "")
+        if auth.lower().startswith("bearer "):
+            return auth[7:].strip()
+        if hdr := request.headers.get("X-NoBorders-Token"):
+            return hdr.strip()
+        if qtok := request.query.get("token"):
+            return qtok.strip()
+        return None
+
+    def _authenticate(self, request: web.Request) -> Optional[dict[str, Any]]:
+        token = self._extract_token(request)
+        if token and secrets.compare_digest(token, self._local_admin_token):
+            return {"role": "mac_admin", "id": self.identity.device_id, "name": self.identity.device_name}
+        if token:
+            peer = self.pair_store.verify_token(token)
+            if peer is not None:
+                return {"role": "peer", "id": peer.peer_id, "name": peer.name, "peer": peer}
+        return None
+
+    @web.middleware
+    async def _auth_middleware(self, request: web.Request, handler):
+        path = request.path
+        public_paths = {
+            "/",
+            "/manifest.json",
+            "/api/health",
+            "/api/local/bootstrap",
+            "/api/pair/complete",
+            "/api/pair/qr.svg",
+            "/download/NoBorders.apk",
+            "/setup/termux.sh",
+            "/setup/noborders.tar.gz",
+            "/ws/peer",
+        }
+        if path in public_paths or path.startswith("/static/"):
+            return await handler(request)
+
+        principal = self._authenticate(request)
+        if principal is None:
+            return web.json_response({"error": "unauthorized", "message": "Pairing required"}, status=401)
+        request[PRINCIPAL_KEY] = principal
+        try:
+            return await handler(request)
+        except StorageError as exc:
+            return web.json_response({"error": exc.code, "message": str(exc)}, status=exc.status)
+        except RpcError as exc:
+            return web.json_response({"error": exc.code, "message": str(exc)}, status=exc.status)
+
+    def _apk_path(self) -> Optional[Path]:
+        project_root = Path(__file__).resolve().parent.parent.parent
+        candidates = [
+            WEB_STATIC_DIR / "downloads" / "NoBorders.apk",
+            project_root / "mobile" / "android" / "app" / "build" / "outputs" / "apk" / "debug" / "app-debug.apk",
+        ]
+        for p in candidates:
+            if p.exists() and p.is_file():
+                return p
+        return None
+
+    def get_lan_urls(self) -> list[str]:
+        if self.config.host == "127.0.0.1":
+            urls = [f"http://127.0.0.1:{self.bound_port}"]
+            if self.bound_tls_port:
+                urls.append(f"https://127.0.0.1:{self.bound_tls_port}")
+            return urls
+        urls: list[str] = []
+        for iface in get_local_ipv4_interfaces():
+            urls.append(f"http://{iface.ip}:{self.bound_port}")
+            if self.bound_tls_port:
+                urls.append(f"https://{iface.ip}:{self.bound_tls_port}")
+        return urls
+
+    def _effective_relay_url(self) -> Optional[str]:
+        return self.config.public_relay_url or self.config.relay_url
+
+    def _discovery_beacon_payload(self) -> dict[str, Any]:
+        return {
+            "service": "noborders",
+            "version": 1,
+            "device_id": self.identity.device_id,
+            "device_name": self.identity.device_name,
+            "port": self.bound_port,
+            "tls_port": self.bound_tls_port,
+            "lan_urls": self.get_lan_urls(),
+            "relay_url": self._effective_relay_url(),
+        }
+
+    def get_pairing_payload(self, challenge=None) -> dict[str, Any]:
+        ch = challenge or self._active_challenge
+        if ch.consumed or ch.expires_at < time.time():
+            ch = self.pair_store.create_pairing_challenge(ttl_seconds=600)
+            self._active_challenge = ch
+        lan_urls = self.get_lan_urls()
+        primary_http_lan = next((u for u in lan_urls if u.startswith("http://")), lan_urls[0] if lan_urls else None)
+        relay_base = self._effective_relay_url()
+        relay_web_url = f"{relay_base.rstrip('/')}/r/{self.identity.device_id}/" if relay_base else None
+        qr_lan_url = f"{primary_http_lan}/?pair_token={ch.pair_token}" if primary_http_lan else None
+        qr_relay_url = f"{relay_web_url}?pair_token={ch.pair_token}" if relay_web_url else None
+        return {
+            "v": 1,
+            "mac_id": self.identity.device_id,
+            "mac_name": self.identity.device_name,
+            "mac_pub_b64": self.identity.ecdh_public_b64,
+            "pin": ch.pin,
+            "pair_token": ch.pair_token,
+            "expires_at": ch.expires_at,
+            "lan_urls": lan_urls,
+            "relay_url": relay_base,
+            "relay_web_url": relay_web_url,
+            "qr_url": qr_lan_url or qr_relay_url,
+            "qr_lan_url": qr_lan_url,
+            "qr_relay_url": qr_relay_url,
+        }
+
+    async def handle_health(self, request: web.Request) -> web.Response:
+        return web.json_response(
+            {
+                "ok": True,
+                "service": "noborders-mac",
+                "device_id": self.identity.device_id,
+                "device_name": self.identity.device_name,
+                "relay_connected": bool(self.relay_client and self.relay_client.connected),
+                "apk_available": self._apk_path() is not None,
+            }
+        )
+
+    async def handle_local_bootstrap(self, request: web.Request) -> web.Response:
+        if not self._is_direct_loopback(request):
+            return web.json_response(
+                {"error": "forbidden", "message": "Local bootstrap is only allowed directly on the Mac"},
+                status=403,
+            )
+        return web.json_response(
+            {
+                "token": self._local_admin_token,
+                "device_id": self.identity.device_id,
+                "device_name": self.identity.device_name,
+                "role": "mac_admin",
+            }
+        )
+
+    async def handle_pair_create(self, request: web.Request) -> web.Response:
+        ch = self.pair_store.create_pairing_challenge(ttl_seconds=600)
+        self._active_challenge = ch
+        return web.json_response(self.get_pairing_payload(ch))
+
+    async def handle_pair_qr_svg(self, request: web.Request) -> web.Response:
+        principal = self._authenticate(request)
+        if principal is None and not self._is_direct_loopback(request):
+            return web.json_response({"error": "unauthorized"}, status=401)
+        payload = self.get_pairing_payload()
+        requested_base = request.query.get("base", "").strip().rstrip("/")
+        mode = request.query.get("mode", "lan").lower()
+
+        allowed_bases = set(u.rstrip("/") for u in payload.get("lan_urls") or [])
+        if payload.get("relay_web_url"):
+            allowed_bases.add(payload["relay_web_url"].rstrip("/"))
+
+        if requested_base and requested_base in allowed_bases:
+            qr_data = f"{requested_base}/?pair_token={payload['pair_token']}"
+        elif mode == "relay" and payload.get("qr_relay_url"):
+            qr_data = payload["qr_relay_url"]
+        elif payload.get("qr_lan_url"):
+            qr_data = payload["qr_lan_url"]
+        else:
+            qr_data = payload.get("qr_relay_url") or json.dumps(
+                {
+                    "v": 1,
+                    "mac_id": payload["mac_id"],
+                    "mac_name": payload["mac_name"],
+                    "pin": payload["pin"],
+                    "pair_token": payload["pair_token"],
+                },
+                separators=(",", ":"),
+            )
+        img = qrcode.make(qr_data, image_factory=qrcode.image.svg.SvgPathImage, box_size=8, border=2)
+        buf = io.BytesIO()
+        img.save(buf)
+        return web.Response(body=buf.getvalue(), content_type="image/svg+xml")
+
+    async def handle_pair_complete(self, request: web.Request) -> web.Response:
+        body = await request.json()
+        try:
+            peer, auth_token = self.pair_store.complete_pairing(
+                pin=body.get("pin"),
+                pair_token=body.get("pair_token"),
+                peer_id=body.get("device_id"),
+                peer_name=body.get("device_name", "Phone"),
+                peer_platform=body.get("platform", "unknown"),
+                peer_ecdh_public_b64=body.get("ecdh_public_b64"),
+            )
+        except ValueError as exc:
+            return web.json_response({"error": "invalid_pairing", "message": str(exc)}, status=403)
+
+        self._active_challenge = self.pair_store.create_pairing_challenge(ttl_seconds=600)
+        await self._broadcast_browser_event("peers.changed", {"peers": self._peers_payload()})
+
+        return web.json_response(
+            {
+                "role": "peer",
+                "peer": peer.public_dict(),
+                "auth_token": auth_token,
+                "mac_id": self.identity.device_id,
+                "mac_name": self.identity.device_name,
+                "mac_pub_b64": self.identity.ecdh_public_b64,
+                "lan_urls": self.get_lan_urls(),
+                "relay_url": self._effective_relay_url(),
+            }
+        )
+
+    async def handle_network_status(self, request: web.Request) -> web.Response:
+        ifaces = [
+            {"name": i.name, "ip": i.ip, "kind": i.kind}
+            for i in get_local_ipv4_interfaces()
+        ]
+        pairing = self.get_pairing_payload()
+        webdav_base = (
+            f"http://{self.config.webdav_host}:{self.bound_webdav_port}/webdav"
+            if self.bound_webdav_port
+            else None
+        )
+        return web.json_response(
+            {
+                "mac_id": self.identity.device_id,
+                "mac_name": self.identity.device_name,
+                "port": self.bound_port,
+                "tls_port": self.bound_tls_port,
+                "webdav_base": webdav_base,
+                "apk_available": self._apk_path() is not None,
+                "interfaces": ifaces,
+                "lan_urls": self.get_lan_urls(),
+                "relay_url": self._effective_relay_url(),
+                "relay_connected": bool(self.relay_client and self.relay_client.connected),
+                "pairing": pairing,
+            }
+        )
+
+    @staticmethod
+    def _parse_webdav_mounts() -> dict[str, str]:
+        if sys.platform != "darwin":
+            return {}
+        try:
+            res = subprocess.run(["mount"], capture_output=True, text=True, timeout=4, check=False)
+            out: dict[str, str] = {}
+            for line in res.stdout.splitlines():
+                if " on " not in line or "webdav" not in line:
+                    continue
+                src, rest = line.split(" on ", 1)
+                idx = rest.rfind(" (")
+                if idx <= 0:
+                    continue
+                mnt_path = rest[:idx].strip()
+                out[mnt_path] = src.strip()
+            return out
+        except Exception:
+            return {}
+
+    @staticmethod
+    def _unmount_path_sync(mount_point: Path) -> None:
+        if sys.platform != "darwin":
+            return
+        resolved = str(mount_point.resolve()) if mount_point.exists() else str(mount_point)
+        mounts = MacHubServer._parse_webdav_mounts()
+        if resolved in mounts or str(mount_point) in mounts:
+            subprocess.run(["umount", "-f", str(mount_point)], capture_output=True, text=True, timeout=5, check=False)
+            mounts_after = MacHubServer._parse_webdav_mounts()
+            if resolved in mounts_after or str(mount_point) in mounts_after:
+                subprocess.run(["diskutil", "unmount", "force", str(mount_point)], capture_output=True, text=True, timeout=5, check=False)
+        if mount_point.exists() and mount_point.is_dir():
+            try:
+                if not any(mount_point.iterdir()):
+                    mount_point.rmdir()
+            except OSError:
+                pass
+
+    def _finder_mount_name(self, device_id: str) -> str:
+        if not device_id:
+            return "NoBorders Devices"
+        if device_id == "mac":
+            return f"{self.identity.device_name} (Mac)"
+        peer = self.connected_peers.get(device_id)
+        if peer is None:
+            return device_id
+        raw = peer.name or device_id
+        if peer.device_info.get("browser_bridge") and "browser" not in raw.lower():
+            raw = f"{raw} (Browser)"
+        clean = "".join("_" if c in "/:\\" else c for c in raw).strip() or device_id
+        dup = any(
+            other.peer_id != device_id
+            and (other.name or other.peer_id) == (peer.name or peer.peer_id)
+            and bool(other.device_info.get("browser_bridge")) == bool(peer.device_info.get("browser_bridge"))
+            for other in self.connected_peers.values()
+        )
+        return f"{clean} ({device_id[:4]})" if dup else clean
+
+    async def unmount_peer_from_finder(self, device_id: str) -> None:
+        mount_point = self._mounted_finder_paths.pop(device_id, None)
+        if mount_point is None:
+            return
+        await asyncio.to_thread(self._unmount_path_sync, mount_point)
+
+    @staticmethod
+    def _mount_webdav_sync(folder_name: str, webdav_url: str, mount_point: Path, prev_path: Optional[Path]) -> tuple[bool, Optional[str]]:
+        mount_point.parent.mkdir(parents=True, exist_ok=True)
+        mounts = MacHubServer._parse_webdav_mounts()
+        target_str = str(mount_point)
+        resolved_str = ""
+        try:
+            resolved_str = str(mount_point.resolve())
+        except OSError:
+            resolved_str = target_str
+        existing_src = mounts.get(resolved_str) or mounts.get(target_str)
+        if existing_src == webdav_url:
+            return True, None
+        if existing_src is not None:
+            MacHubServer._unmount_path_sync(mount_point)
+        if prev_path and prev_path != mount_point:
+            MacHubServer._unmount_path_sync(prev_path)
+        mount_point.mkdir(parents=True, exist_ok=True)
+        try:
+            res = subprocess.run(
+                ["mount_webdav", "-S", "-v", folder_name, webdav_url, str(mount_point)],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if res.returncode == 0:
+                return True, None
+            err = (res.stderr or res.stdout or "").strip() or f"mount_webdav exited {res.returncode}"
+            return False, err
+        except Exception as exc:
+            return False, str(exc)
+
+    async def mount_peer_in_finder(self, device_id: str, *, open_window: bool = True) -> dict[str, Any]:
+        if not self.bound_webdav_port:
+            raise RpcError("webdav_disabled", "WebDAV is disabled", status=400)
+        if device_id and device_id != "mac" and device_id not in self.connected_peers:
+            raise RpcError("peer_offline", "Phone is not connected", status=404)
+
+        suffix = f"{device_id}/" if device_id else ""
+        webdav_url = f"http://{self.config.webdav_host}:{self.bound_webdav_port}/webdav/{suffix}"
+        mounted_path: Optional[str] = None
+        mount_error: Optional[str] = None
+
+        if sys.platform == "darwin":
+            async with self._finder_mount_lock:
+                folder_name = self._finder_mount_name(device_id)
+                mount_point = self.config.finder_drives_dir / folder_name
+                prev_path = self._mounted_finder_paths.get(device_id)
+                ok, mount_error = await asyncio.to_thread(
+                    self._mount_webdav_sync,
+                    folder_name,
+                    webdav_url,
+                    mount_point,
+                    prev_path,
+                )
+                if ok:
+                    self._mounted_finder_paths[device_id] = mount_point
+                    mounted_path = str(mount_point)
+                    if open_window:
+                        await asyncio.to_thread(subprocess.run, ["open", str(mount_point)], check=False)
+
+        return {
+            "webdav_url": webdav_url,
+            "mounted_path": mounted_path,
+            "error": mount_error,
+            "instructions": (
+                f"Opened in Finder at {mounted_path}"
+                if mounted_path
+                else f"In macOS Finder press Cmd+K and connect to: {webdav_url}"
+            ),
+        }
+
+    async def _auto_mount_peer_task(self, peer_id: str) -> None:
+        await asyncio.sleep(0.25)
+        if peer_id not in self.connected_peers or not self.config.auto_mount_finder or not self.bound_webdav_port:
+            return
+        try:
+            should_open = peer_id not in self._finder_opened_once
+            res = await self.mount_peer_in_finder(peer_id, open_window=should_open)
+            if res.get("mounted_path"):
+                self._finder_opened_once.add(peer_id)
+                await self._broadcast_browser_event("peers.changed", {"peers": self._peers_payload()})
+        except Exception:
+            pass
+
+    def _schedule_finder_unmount(self, peer_id: str) -> None:
+        prev = self._finder_unmount_tasks.pop(peer_id, None)
+        if prev:
+            prev.cancel()
+
+        async def _delayed():
+            try:
+                await asyncio.sleep(3.5)
+                if peer_id not in self.connected_peers:
+                    await self.unmount_peer_from_finder(peer_id)
+                    await self._broadcast_browser_event("peers.changed", {"peers": self._peers_payload()})
+            except asyncio.CancelledError:
+                pass
+
+        self._finder_unmount_tasks[peer_id] = asyncio.create_task(_delayed())
+
+    async def handle_finder_mount(self, request: web.Request) -> web.Response:
+        if not self.bound_webdav_port:
+            return web.json_response({"error": "webdav_disabled"}, status=400)
+        body = await request.json() if request.can_read_body else {}
+        device_id = body.get("device_id", "")
+        open_window = bool(body.get("open", True)) and self._is_direct_loopback(request)
+        if sys.platform != "darwin" or not self._is_direct_loopback(request):
+            if device_id and device_id != "mac" and device_id not in self.connected_peers:
+                return web.json_response({"error": "peer_offline", "message": "Phone is not connected"}, status=404)
+            suffix = f"{device_id}/" if device_id else ""
+            webdav_url = f"http://{self.config.webdav_host}:{self.bound_webdav_port}/webdav/{suffix}"
+            return web.json_response(
+                {
+                    "webdav_url": webdav_url,
+                    "mounted_path": str(self._mounted_finder_paths[device_id]) if device_id in self._mounted_finder_paths else None,
+                    "instructions": f"In macOS Finder press Cmd+K and connect to: {webdav_url}",
+                }
+            )
+        res = await self.mount_peer_in_finder(device_id, open_window=open_window)
+        await self._broadcast_browser_event("peers.changed", {"peers": self._peers_payload()})
+        return web.json_response(res)
+
+    async def handle_mac_roots(self, request: web.Request) -> web.Response:
+        roots = await asyncio.to_thread(self.storage.list_roots_entries)
+        return web.json_response({"roots": roots})
+
+    async def handle_mac_list(self, request: web.Request) -> web.Response:
+        vpath = request.query.get("path", "")
+        hidden = request.query.get("hidden", "0") in {"1", "true", "yes"}
+        data = await asyncio.to_thread(self.storage.list_dir, vpath, hidden)
+        return web.json_response(data)
+
+    async def handle_mac_stat(self, request: web.Request) -> web.Response:
+        vpath = request.query.get("path", "")
+        data = await asyncio.to_thread(self.storage.stat, vpath)
+        return web.json_response(data)
+
+    async def handle_mac_search(self, request: web.Request) -> web.Response:
+        q = request.query.get("q", "")
+        root = request.query.get("root", "")
+        entries = await asyncio.to_thread(self.storage.search, q, root, 120)
+        return web.json_response({"entries": entries})
+
+    async def handle_mac_download(self, request: web.Request) -> web.StreamResponse:
+        vpath = request.query.get("path", "")
+        res = await asyncio.to_thread(self.storage.resolve, vpath)
+        if not res.real_path.exists() or res.real_path.is_dir():
+            return web.json_response({"error": "not_found"}, status=404)
+
+        total = res.real_path.stat().st_size
+        mime, _ = mimetypes.guess_type(res.real_path.name)
+        mime = mime or "application/octet-stream"
+        as_download = request.query.get("download", "0") in {"1", "true"}
+        disp = "attachment" if as_download else "inline"
+        filename_q = urllib.parse.quote(res.real_path.name)
+
+        start = 0
+        end = total - 1 if total > 0 else 0
+        status = 200
+        headers = {
+            "Accept-Ranges": "bytes",
+            "Content-Disposition": f"{disp}; filename*=UTF-8''{filename_q}",
+        }
+
+        range_hdr = request.headers.get("Range")
+        if range_hdr and range_hdr.startswith("bytes=") and total > 0:
+            spec = range_hdr[6:].split(",")[0].strip()
+            s_str, e_str = spec.split("-", 1)
+            start = int(s_str) if s_str else 0
+            end = int(e_str) if e_str else total - 1
+            if start >= total or start < 0 or end < start:
+                return web.Response(status=416, headers={"Content-Range": f"bytes */{total}"})
+            end = min(end, total - 1)
+            status = 206
+            headers["Content-Range"] = f"bytes {start}-{end}/{total}"
+
+        content_len = (end - start + 1) if total > 0 else 0
+        headers["Content-Length"] = str(content_len)
+        resp = web.StreamResponse(status=status, headers=headers)
+        resp.content_type = mime
+        await resp.prepare(request)
+
+        if total > 0:
+            for chunk in self.storage.iter_file_range(vpath, start, end):
+                await resp.write(chunk)
+        await resp.write_eof()
+        return resp
+
+    async def handle_mac_thumbnail(self, request: web.Request) -> web.Response:
+        vpath = request.query.get("path", "")
+        raw = await asyncio.to_thread(self.storage.thumbnail, vpath, 360)
+        return web.Response(body=raw, content_type="image/jpeg")
+
+    async def handle_mac_read_text(self, request: web.Request) -> web.Response:
+        vpath = request.query.get("path", "")
+        raw = await asyncio.to_thread(self.storage.read_bytes, vpath, 5 * 1024 * 1024)
+        return web.json_response({"path": vpath, "text": raw.decode("utf-8", errors="replace")})
+
+    async def handle_mac_write_text(self, request: web.Request) -> web.Response:
+        body = await request.json()
+        meta = await asyncio.to_thread(
+            self.storage.write_bytes_atomic,
+            body["path"],
+            body["text"].encode("utf-8"),
+        )
+        return web.json_response(meta)
+
+    async def _iter_multipart_uploads(self, request: web.Request, target_dir: str):
+        reader = await request.multipart()
+        pending_relpath: Optional[str] = None
+        while True:
+            part = await reader.next()
+            if part is None:
+                break
+            if part.name == "relpath":
+                pending_relpath = (await part.text()).strip()
+                continue
+            if part.name not in {"file", "files"}:
+                pending_relpath = None
+                continue
+            raw_name = pending_relpath or part.filename or "upload.bin"
+            pending_relpath = None
+            if "%2F" in raw_name or "%2f" in raw_name or "%5C" in raw_name or "%5c" in raw_name:
+                raw_name = urllib.parse.unquote(raw_name)
+            rel_name = normalize_vpath(raw_name)
+            if not rel_name:
+                rel_name = "upload.bin"
+            dest_vpath = f"{target_dir}/{rel_name}"
+            data = await part.read(decode=False)
+            yield dest_vpath, data
+
+    async def handle_mac_upload(self, request: web.Request) -> web.Response:
+        target_dir = normalize_vpath(request.query.get("dir", ""))
+        if not target_dir:
+            return web.json_response({"error": "bad_request", "message": "Select a destination folder first"}, status=400)
+
+        uploaded: list[dict[str, Any]] = []
+        async for dest_vpath, data in self._iter_multipart_uploads(request, target_dir):
+            meta = await asyncio.to_thread(self.storage.write_bytes_atomic, dest_vpath, data, True)
+            uploaded.append(meta)
+        return web.json_response({"uploaded": uploaded})
+
+    async def handle_mac_mkdir(self, request: web.Request) -> web.Response:
+        body = await request.json()
+        meta = await asyncio.to_thread(
+            self.storage.mkdir,
+            body["path"],
+            bool(body.get("exist_ok", False)),
+        )
+        return web.json_response(meta)
+
+    async def handle_mac_rename(self, request: web.Request) -> web.Response:
+        body = await request.json()
+        meta = await asyncio.to_thread(
+            self.storage.rename,
+            body["path"],
+            body["new_name"],
+            bool(body.get("overwrite", False)),
+        )
+        return web.json_response(meta)
+
+    async def handle_mac_move(self, request: web.Request) -> web.Response:
+        body = await request.json()
+        meta = await asyncio.to_thread(
+            self.storage.move,
+            body["src"],
+            body["dst"],
+            bool(body.get("overwrite", False)),
+        )
+        return web.json_response(meta)
+
+    async def handle_mac_copy(self, request: web.Request) -> web.Response:
+        body = await request.json()
+        meta = await asyncio.to_thread(
+            self.storage.copy,
+            body["src"],
+            body["dst"],
+            bool(body.get("overwrite", False)),
+        )
+        return web.json_response(meta)
+
+    async def handle_mac_delete(self, request: web.Request) -> web.Response:
+        body = await request.json()
+        to_trash = bool(body.get("to_trash", True))
+        if not to_trash and not self.config.allow_permanent_delete:
+            to_trash = True
+        res = await asyncio.to_thread(self.storage.delete, body["path"], to_trash)
+        return web.json_response(res)
+
+    async def handle_mac_zip(self, request: web.Request) -> web.Response:
+        body = await request.json()
+        paths = body.get("paths") or []
+        if not paths:
+            return web.json_response({"error": "bad_request", "message": "No paths selected"}, status=400)
+        zip_bytes = await asyncio.to_thread(self.storage.build_zip_bytes, paths)
+        return web.Response(
+            body=zip_bytes,
+            content_type="application/zip",
+            headers={"Content-Disposition": 'attachment; filename="noborders-bundle.zip"'},
+        )
+
+    def _require_connected_peer(self, peer_id: str) -> ConnectedPhonePeer:
+        peer = self.connected_peers.get(peer_id)
+        if peer is None:
+            raise RpcError("peer_offline", f"Phone '{peer_id}' is not connected", status=404)
+        return peer
+
+    def _peers_payload(self) -> list[dict[str, Any]]:
+        live = self.connected_peers
+        out: list[dict[str, Any]] = []
+        for p in self.pair_store.peers.values():
+            if p.revoked:
+                continue
+            item = p.public_dict()
+            conn = live.get(p.peer_id)
+            item["connected"] = conn is not None
+            item["transport"] = conn.transport if conn else p.last_transport
+            item["device_info"] = conn.device_info if conn else {}
+            mnt_path = self._mounted_finder_paths.get(p.peer_id)
+            item["finder_mounted"] = bool(conn is not None and mnt_path is not None)
+            item["mounted_path"] = str(mnt_path) if (conn is not None and mnt_path is not None) else None
+            out.append(item)
+        return out
+
+    async def handle_peers_list(self, request: web.Request) -> web.Response:
+        return web.json_response({"peers": self._peers_payload()})
+
+    async def handle_peer_revoke(self, request: web.Request) -> web.Response:
+        peer_id = request.match_info["peer_id"]
+        ok = self.pair_store.revoke_peer(peer_id)
+        conn = self.connected_peers.pop(peer_id, None)
+        if conn is not None:
+            conn.rpc.close()
+        self._finder_opened_once.discard(peer_id)
+        await self.unmount_peer_from_finder(peer_id)
+        await self._broadcast_browser_event("peers.changed", {"peers": self._peers_payload()})
+        return web.json_response({"revoked": ok, "peer_id": peer_id})
+
+    async def handle_peer_fs_list(self, request: web.Request) -> web.Response:
+        peer = self._require_connected_peer(request.match_info["peer_id"])
+        data = await peer.rpc.call(
+            "fs.list",
+            {
+                "path": request.query.get("path", ""),
+                "include_hidden": request.query.get("hidden", "0") in {"1", "true"},
+            },
+        )
+        return web.json_response(data)
+
+    async def handle_peer_fs_stat(self, request: web.Request) -> web.Response:
+        peer = self._require_connected_peer(request.match_info["peer_id"])
+        data = await peer.rpc.call("fs.stat", {"path": request.query.get("path", "")})
+        return web.json_response(data)
+
+    async def handle_peer_fs_search(self, request: web.Request) -> web.Response:
+        peer = self._require_connected_peer(request.match_info["peer_id"])
+        data = await peer.rpc.call(
+            "fs.search",
+            {"query": request.query.get("q", ""), "root": request.query.get("root", "")},
+        )
+        return web.json_response(data)
+
+    async def handle_peer_fs_download(self, request: web.Request) -> web.StreamResponse:
+        peer = self._require_connected_peer(request.match_info["peer_id"])
+        vpath = request.query.get("path", "")
+        meta = await peer.rpc.call("fs.stat", {"path": vpath})
+        if meta.get("is_dir"):
+            return web.json_response({"error": "bad_request", "message": "Cannot download a directory directly"}, status=400)
+        total = int(meta.get("size") or 0)
+        mime = meta.get("mime") or "application/octet-stream"
+        as_download = request.query.get("download", "0") in {"1", "true"}
+        disp = "attachment" if as_download else "inline"
+        filename_q = urllib.parse.quote(meta.get("name", "file"))
+
+        start = 0
+        end = total - 1 if total > 0 else 0
+        status = 200
+        headers = {
+            "Accept-Ranges": "bytes",
+            "Content-Disposition": f"{disp}; filename*=UTF-8''{filename_q}",
+        }
+        range_hdr = request.headers.get("Range")
+        if range_hdr and range_hdr.startswith("bytes=") and total > 0:
+            spec = range_hdr[6:].split(",")[0].strip()
+            s_str, e_str = spec.split("-", 1)
+            start = int(s_str) if s_str else 0
+            end = int(e_str) if e_str else total - 1
+            if start >= total or start < 0 or end < start:
+                return web.Response(status=416, headers={"Content-Range": f"bytes */{total}"})
+            end = min(end, total - 1)
+            status = 206
+            headers["Content-Range"] = f"bytes {start}-{end}/{total}"
+
+        headers["Content-Length"] = str((end - start + 1) if total > 0 else 0)
+        resp = web.StreamResponse(status=status, headers=headers)
+        resp.content_type = mime
+        await resp.prepare(request)
+
+        if total > 0:
+            offset = start
+            remaining = end - start + 1
+            while remaining > 0:
+                chunk_res = await peer.rpc.call(
+                    "fs.read_chunk",
+                    {"path": vpath, "offset": offset, "length": min(262144, remaining)},
+                )
+                chunk = base64.b64decode(chunk_res["data_b64"].encode("ascii"))
+                if not chunk:
+                    break
+                await resp.write(chunk)
+                offset += len(chunk)
+                remaining -= len(chunk)
+        await resp.write_eof()
+        return resp
+
+    async def handle_peer_fs_thumbnail(self, request: web.Request) -> web.Response:
+        peer = self._require_connected_peer(request.match_info["peer_id"])
+        res = await peer.rpc.call(
+            "fs.thumbnail",
+            {"path": request.query.get("path", ""), "max_size": 360},
+        )
+        raw = base64.b64decode(res["data_b64"].encode("ascii"))
+        return web.Response(body=raw, content_type=res.get("mime", "image/jpeg"))
+
+    async def handle_peer_fs_text(self, request: web.Request) -> web.Response:
+        peer = self._require_connected_peer(request.match_info["peer_id"])
+        data = await peer.rpc.call("fs.read_text", {"path": request.query.get("path", "")})
+        return web.json_response(data)
+
+    async def handle_peer_fs_write_text(self, request: web.Request) -> web.Response:
+        peer = self._require_connected_peer(request.match_info["peer_id"])
+        body = await request.json()
+        data = await peer.rpc.call("fs.write_text", {"path": body["path"], "text": body["text"]})
+        return web.json_response(data)
+
+    async def handle_peer_fs_upload(self, request: web.Request) -> web.Response:
+        peer = self._require_connected_peer(request.match_info["peer_id"])
+        target_dir = normalize_vpath(request.query.get("dir", ""))
+        if not target_dir:
+            return web.json_response({"error": "bad_request", "message": "Select destination folder first"}, status=400)
+        uploaded: list[dict[str, Any]] = []
+        async for dest_vpath, data in self._iter_multipart_uploads(request, target_dir):
+            meta = await write_remote_file_bytes(peer.rpc, dest_vpath, data)
+            uploaded.append(meta)
+        return web.json_response({"uploaded": uploaded})
+
+    async def handle_peer_fs_mkdir(self, request: web.Request) -> web.Response:
+        peer = self._require_connected_peer(request.match_info["peer_id"])
+        body = await request.json()
+        data = await peer.rpc.call("fs.mkdir", body)
+        return web.json_response(data)
+
+    async def handle_peer_fs_rename(self, request: web.Request) -> web.Response:
+        peer = self._require_connected_peer(request.match_info["peer_id"])
+        body = await request.json()
+        data = await peer.rpc.call("fs.rename", body)
+        return web.json_response(data)
+
+    async def handle_peer_fs_move(self, request: web.Request) -> web.Response:
+        peer = self._require_connected_peer(request.match_info["peer_id"])
+        body = await request.json()
+        data = await peer.rpc.call("fs.move", body)
+        return web.json_response(data)
+
+    async def handle_peer_fs_copy(self, request: web.Request) -> web.Response:
+        peer = self._require_connected_peer(request.match_info["peer_id"])
+        body = await request.json()
+        data = await peer.rpc.call("fs.copy", body)
+        return web.json_response(data)
+
+    async def handle_peer_fs_delete(self, request: web.Request) -> web.Response:
+        peer = self._require_connected_peer(request.match_info["peer_id"])
+        body = await request.json()
+        data = await peer.rpc.call("fs.delete", body)
+        return web.json_response(data)
+
+    async def _list_device_dir(self, device: str, vpath: str) -> dict[str, Any]:
+        if device == "mac":
+            return await asyncio.to_thread(self.storage.list_dir, vpath)
+        peer = self._require_connected_peer(device)
+        return await peer.rpc.call("fs.list", {"path": vpath})
+
+    async def _stat_device(self, device: str, vpath: str) -> dict[str, Any]:
+        if device == "mac":
+            return await asyncio.to_thread(self.storage.stat, vpath)
+        peer = self._require_connected_peer(device)
+        return await peer.rpc.call("fs.stat", {"path": vpath})
+
+    async def _mkdir_device(self, device: str, vpath: str) -> None:
+        if device == "mac":
+            await asyncio.to_thread(self.storage.mkdir, vpath, True)
+        else:
+            peer = self._require_connected_peer(device)
+            await peer.rpc.call("fs.mkdir", {"path": vpath, "exist_ok": True})
+
+    async def _delete_device(self, device: str, vpath: str) -> None:
+        if device == "mac":
+            await asyncio.to_thread(self.storage.delete, vpath, True)
+        else:
+            peer = self._require_connected_peer(device)
+            await peer.rpc.call("fs.delete", {"path": vpath, "to_trash": False})
+
+    async def _transfer_file(
+        self,
+        src_device: str,
+        src_path: str,
+        dst_device: str,
+        dst_path: str,
+        transfer_id: str,
+    ) -> None:
+        chunk_size = 262144
+        offset = 0
+        src_peer = None if src_device == "mac" else self._require_connected_peer(src_device)
+        dst_peer = None if dst_device == "mac" else self._require_connected_peer(dst_device)
+
+        while True:
+            if src_peer is None:
+                res = await asyncio.to_thread(self.storage.read_chunk, src_path, offset, chunk_size)
+                data = base64.b64decode(res["data_b64"].encode("ascii"))
+            else:
+                res = await src_peer.rpc.call(
+                    "fs.read_chunk",
+                    {"path": src_path, "offset": offset, "length": chunk_size},
+                )
+                data = base64.b64decode(res["data_b64"].encode("ascii"))
+
+            if dst_peer is None:
+                await asyncio.to_thread(
+                    self.storage.write_chunk, dst_path, data, offset, offset == 0, True
+                )
+            else:
+                await dst_peer.rpc.call(
+                    "fs.write_chunk",
+                    {
+                        "path": dst_path,
+                        "offset": offset,
+                        "truncate": offset == 0,
+                        "eof": bool(res.get("eof")),
+                        "total_size": int(res.get("total_size") or 0),
+                        "data_b64": base64.b64encode(data).decode("ascii"),
+                    },
+                )
+
+            offset += len(data)
+            total = int(res.get("total_size") or offset)
+            await self._broadcast_browser_event(
+                "transfer.progress",
+                {
+                    "transfer_id": transfer_id,
+                    "src": src_path,
+                    "dst": dst_path,
+                    "bytes": offset,
+                    "total": total,
+                    "done": bool(res.get("eof")),
+                },
+            )
+            if res.get("eof") or (offset > 0 and not data):
+                break
+            if total == 0:
+                break
+
+    async def _transfer_recursive(
+        self,
+        src_device: str,
+        src_path: str,
+        dst_device: str,
+        dst_dir: str,
+        transfer_id: str,
+    ) -> list[str]:
+        meta = await self._stat_device(src_device, src_path)
+        name = meta["name"]
+        dst_target = f"{normalize_vpath(dst_dir)}/{name}"
+        created: list[str] = []
+
+        if meta.get("is_dir"):
+            await self._mkdir_device(dst_device, dst_target)
+            created.append(dst_target)
+            listing = await self._list_device_dir(src_device, src_path)
+            for child in listing.get("entries", []):
+                sub = await self._transfer_recursive(
+                    src_device, child["path"], dst_device, dst_target, transfer_id
+                )
+                created.extend(sub)
+        else:
+            await self._transfer_file(src_device, src_path, dst_device, dst_target, transfer_id)
+            created.append(dst_target)
+        return created
+
+    async def handle_transfer(self, request: web.Request) -> web.Response:
+        body = await request.json()
+        src_device = body["src_device"]
+        src_paths = body.get("src_paths") or ([body["src_path"]] if body.get("src_path") else [])
+        dst_device = body["dst_device"]
+        dst_dir = normalize_vpath(body["dst_dir"])
+        move_mode = bool(body.get("move", False))
+
+        if not src_paths or not dst_dir:
+            return web.json_response({"error": "bad_request", "message": "Missing src_paths or dst_dir"}, status=400)
+
+        transfer_id = uuid.uuid4().hex[:10]
+        transferred: list[str] = []
+        for sp in src_paths:
+            created = await self._transfer_recursive(src_device, sp, dst_device, dst_dir, transfer_id)
+            transferred.extend(created)
+            if move_mode:
+                await self._delete_device(src_device, sp)
+
+        return web.json_response(
+            {"transfer_id": transfer_id, "transferred": transferred, "moved": move_mode}
+        )
+
+    async def _on_clipboard_change(self, entry: ClipboardEntry) -> None:
+        payload = {"entry": entry.to_dict(), "history": self.clipboard.list_history()[:15]}
+        await self._broadcast_browser_event("clipboard.changed", payload)
+        for peer in list(self.connected_peers.values()):
+            if peer.peer_id == entry.source_id:
+                continue
+            try:
+                await peer.rpc.notify("clipboard.changed", {"entry": entry.to_dict()})
+            except Exception:
+                pass
+
+    async def handle_clipboard_get(self, request: web.Request) -> web.Response:
+        latest = self.clipboard.latest()
+        return web.json_response(
+            {
+                "auto_sync": self.clipboard.auto_sync,
+                "latest": latest.to_dict() if latest else None,
+                "history": self.clipboard.list_history(),
+            }
+        )
+
+    async def handle_clipboard_post(self, request: web.Request) -> web.Response:
+        body = await request.json()
+        text = body.get("text")
+        if text is None:
+            return web.json_response({"error": "bad_request", "message": "Missing text"}, status=400)
+        principal = request[PRINCIPAL_KEY]
+        entry = await self.clipboard.set_clipboard(
+            str(text),
+            source_id=body.get("source_id") or principal["id"],
+            source_name=body.get("source_name") or principal["name"],
+            update_system=True,
+            broadcast=True,
+        )
+        return web.json_response({"entry": entry.to_dict()})
+
+    async def handle_clipboard_settings(self, request: web.Request) -> web.Response:
+        body = await request.json()
+        if "auto_sync" in body:
+            self.clipboard.auto_sync = bool(body["auto_sync"])
+        return web.json_response({"auto_sync": self.clipboard.auto_sync})
+
+    def _register_mac_rpc_handlers(self, rpc: RpcPeer, peer: PairedPeer) -> None:
+        register_storage_handlers(rpc, self.storage)
+
+        async def device_info(params: dict[str, Any]) -> Any:
+            return {
+                "device_id": self.identity.device_id,
+                "device_name": self.identity.device_name,
+                "platform": "macos",
+                "roots": self.storage.list_roots_entries(),
+            }
+
+        async def clip_get(params: dict[str, Any]) -> Any:
+            latest = self.clipboard.latest()
+            return {
+                "latest": latest.to_dict() if latest else None,
+                "history": self.clipboard.list_history()[:15],
+            }
+
+        async def clip_set(params: dict[str, Any]) -> Any:
+            entry = await self.clipboard.set_clipboard(
+                str(params.get("text", "")),
+                source_id=peer.peer_id,
+                source_name=peer.name,
+                update_system=True,
+                broadcast=True,
+            )
+            return {"entry": entry.to_dict()}
+
+        async def on_clip_notify(params: dict[str, Any]) -> None:
+            text = params.get("text")
+            if text is not None:
+                await self.clipboard.set_clipboard(
+                    str(text),
+                    source_id=peer.peer_id,
+                    source_name=peer.name,
+                    update_system=True,
+                    broadcast=True,
+                )
+
+        rpc.on_request("device.info", device_info)
+        rpc.on_request("clipboard.get", clip_get)
+        rpc.on_request("clipboard.set", clip_set)
+        rpc.on_notify("clipboard.changed", on_clip_notify)
+
+    async def _activate_peer_connection(
+        self,
+        peer: PairedPeer,
+        rpc: RpcPeer,
+        transport: str,
+        device_info: Optional[dict[str, Any]] = None,
+    ) -> ConnectedPhonePeer:
+        pending_unmount = self._finder_unmount_tasks.pop(peer.peer_id, None)
+        if pending_unmount:
+            pending_unmount.cancel()
+        old = self.connected_peers.pop(peer.peer_id, None)
+        if old is not None and old.rpc is not rpc:
+            old.rpc.close()
+        self.pair_store.touch_peer(peer.peer_id, transport)
+        self._register_mac_rpc_handlers(rpc, peer)
+
+        conn = ConnectedPhonePeer(
+            peer_id=peer.peer_id,
+            name=peer.name,
+            platform=peer.platform,
+            transport=transport,
+            rpc=rpc,
+            device_info=device_info or {},
+        )
+        self.connected_peers[peer.peer_id] = conn
+        await self._broadcast_browser_event("peers.changed", {"peers": self._peers_payload()})
+        if self.config.auto_mount_finder and self.bound_webdav_port and sys.platform == "darwin":
+            asyncio.create_task(self._auto_mount_peer_task(peer.peer_id))
+        return conn
+
+    async def handle_ws_peer(self, request: web.Request) -> web.WebSocketResponse:
+        ws = web.WebSocketResponse(max_msg_size=16 * 1024 * 1024, heartbeat=25.0)
+        await ws.prepare(request)
+
+        peer_obj: Optional[PairedPeer] = None
+        rpc: Optional[RpcPeer] = None
+
+        try:
+            first = await asyncio.wait_for(ws.receive(), timeout=15.0)
+            if first.type != web.WSMsgType.TEXT:
+                await ws.close(code=4001, message=b"Auth required")
+                return ws
+            auth_msg = json.loads(first.data)
+            if auth_msg.get("type") != "peer_auth":
+                await ws.close(code=4001, message=b"Expected peer_auth")
+                return ws
+
+            peer_obj = self.pair_store.verify_token(auth_msg.get("token"))
+            if peer_obj is None:
+                await ws.send_str(json.dumps({"type": "peer_auth_error", "error": "unauthorized"}))
+                await ws.close(code=4003, message=b"Invalid token")
+                return ws
+
+            e2ee_key = peer_obj.shared_key() if auth_msg.get("e2ee", True) else None
+            rpc = RpcPeer(ws.send_str, e2ee_key=e2ee_key, peer_id=peer_obj.peer_id)
+
+            await ws.send_str(
+                json.dumps(
+                    {
+                        "type": "peer_auth_ok",
+                        "mac_id": self.identity.device_id,
+                        "mac_name": self.identity.device_name,
+                        "e2ee": e2ee_key is not None,
+                    }
+                )
+            )
+            await self._activate_peer_connection(
+                peer_obj,
+                rpc,
+                transport="lan",
+                device_info=auth_msg.get("device_info") or {},
+            )
+
+            async for msg in ws:
+                if msg.type == web.WSMsgType.TEXT:
+                    await rpc.handle_raw(msg.data)
+                elif msg.type in (web.WSMsgType.CLOSE, web.WSMsgType.ERROR):
+                    break
+        except Exception:
+            pass
+        finally:
+            if rpc is not None:
+                rpc.close()
+            if peer_obj is not None:
+                cur = self.connected_peers.get(peer_obj.peer_id)
+                if cur is not None and cur.rpc is rpc:
+                    del self.connected_peers[peer_obj.peer_id]
+                    if self.config.auto_mount_finder:
+                        self._schedule_finder_unmount(peer_obj.peer_id)
+                    await self._broadcast_browser_event("peers.changed", {"peers": self._peers_payload()})
+        return ws
+
+    async def handle_ws_client(self, request: web.Request) -> web.WebSocketResponse:
+        ws = web.WebSocketResponse(max_msg_size=4 * 1024 * 1024, heartbeat=25.0)
+        await ws.prepare(request)
+        self._browser_clients.add(ws)
+        try:
+            latest = self.clipboard.latest()
+            await ws.send_str(
+                json.dumps(
+                    {
+                        "event": "init",
+                        "data": {
+                            "peers": self._peers_payload(),
+                            "clipboard": {
+                                "auto_sync": self.clipboard.auto_sync,
+                                "latest": latest.to_dict() if latest else None,
+                                "history": self.clipboard.list_history()[:15],
+                            },
+                            "relay_connected": bool(self.relay_client and self.relay_client.connected),
+                        },
+                    }
+                )
+            )
+            async for msg in ws:
+                if msg.type in (web.WSMsgType.CLOSE, web.WSMsgType.ERROR):
+                    break
+        finally:
+            self._browser_clients.discard(ws)
+        return ws
+
+    async def _broadcast_browser_event(self, event: str, data: dict[str, Any]) -> None:
+        if not self._browser_clients:
+            return
+        payload = json.dumps({"event": event, "data": data})
+        dead: list[web.WebSocketResponse] = []
+        for ws in list(self._browser_clients):
+            if ws.closed:
+                dead.append(ws)
+                continue
+            try:
+                await ws.send_str(payload)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self._browser_clients.discard(ws)
+
+    async def _on_relay_peer_open(self, session_id: str, transport: RelayTunnelTransport) -> None:
+        rpc = RpcPeer(transport.send_text, e2ee_key=None, peer_id="")
+        self._relay_sessions[session_id] = (transport, rpc, None)
+
+    async def _on_relay_peer_frame(self, session_id: str, raw_payload: str) -> None:
+        entry = self._relay_sessions.get(session_id)
+        if entry is None:
+            return
+        transport, rpc, active_peer_id = entry
+
+        if active_peer_id is None:
+            try:
+                auth_msg = json.loads(raw_payload)
+            except Exception:
+                return
+            if auth_msg.get("type") != "peer_auth":
+                await transport.send_text(json.dumps({"type": "peer_auth_error", "error": "expected_peer_auth"}))
+                return
+            peer = self.pair_store.verify_token(auth_msg.get("token"))
+            if peer is None:
+                await transport.send_text(json.dumps({"type": "peer_auth_error", "error": "unauthorized"}))
+                return
+            e2ee_key = peer.shared_key() if auth_msg.get("e2ee", True) else None
+            rpc.e2ee_key = e2ee_key
+            rpc.peer_id = peer.peer_id
+            self._relay_sessions[session_id] = (transport, rpc, peer.peer_id)
+
+            await transport.send_text(
+                json.dumps(
+                    {
+                        "type": "peer_auth_ok",
+                        "mac_id": self.identity.device_id,
+                        "mac_name": self.identity.device_name,
+                        "e2ee": e2ee_key is not None,
+                    }
+                )
+            )
+            await self._activate_peer_connection(
+                peer,
+                rpc,
+                transport="relay",
+                device_info=auth_msg.get("device_info") or {},
+            )
+            return
+
+        await rpc.handle_raw(raw_payload)
+
+    async def _on_relay_peer_close(self, session_id: str) -> None:
+        entry = self._relay_sessions.pop(session_id, None)
+        if entry is None:
+            return
+        _, rpc, peer_id = entry
+        rpc.close()
+        if peer_id:
+            cur = self.connected_peers.get(peer_id)
+            if cur is not None and cur.rpc is rpc:
+                del self.connected_peers[peer_id]
+                if self.config.auto_mount_finder:
+                    self._schedule_finder_unmount(peer_id)
+                await self._broadcast_browser_event("peers.changed", {"peers": self._peers_payload()})
+
+    async def _on_relay_pair_lookup(self, msg: dict[str, Any]) -> dict[str, Any]:
+        try:
+            peer, auth_token = self.pair_store.complete_pairing(
+                pin=msg.get("pin"),
+                pair_token=msg.get("pair_token"),
+                peer_id=msg.get("device_id"),
+                peer_name=msg.get("device_name", "Phone"),
+                peer_platform=msg.get("platform", "unknown"),
+                peer_ecdh_public_b64=msg.get("ecdh_public_b64"),
+            )
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        self._active_challenge = self.pair_store.create_pairing_challenge(ttl_seconds=600)
+        await self._broadcast_browser_event("peers.changed", {"peers": self._peers_payload()})
+        return {
+            "ok": True,
+            "role": "peer",
+            "peer": peer.public_dict(),
+            "auth_token": auth_token,
+            "mac_id": self.identity.device_id,
+            "mac_name": self.identity.device_name,
+            "mac_pub_b64": self.identity.ecdh_public_b64,
+            "lan_urls": self.get_lan_urls(),
+            "relay_url": self._effective_relay_url(),
+        }
+
+    async def _on_relay_status_change(self, connected: bool) -> None:
+        await self._broadcast_browser_event("relay.status", {"connected": connected})
+
+    async def handle_download_apk(self, request: web.Request) -> web.StreamResponse:
+        apk = self._apk_path()
+        if apk is None:
+            return web.json_response(
+                {"error": "apk_not_built", "message": "NoBorders.apk has not been built yet."},
+                status=404,
+            )
+        return web.FileResponse(
+            apk,
+            headers={
+                "Content-Type": "application/vnd.android.package-archive",
+                "Content-Disposition": 'attachment; filename="NoBorders.apk"',
+            },
+        )
+
+    async def handle_setup_tarball(self, request: web.Request) -> web.Response:
+        project_root = Path(__file__).resolve().parent.parent.parent
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            pyproject = project_root / "pyproject.toml"
+            if pyproject.exists():
+                tf.add(pyproject, arcname="pyproject.toml")
+            pkg_dir = project_root / "noborders"
+            for item in pkg_dir.rglob("*"):
+                rel = item.relative_to(project_root)
+                parts = rel.parts
+                if "__pycache__" in parts or item.suffix == ".pyc":
+                    continue
+                if rel.as_posix().endswith("menubar/NoBordersMenu"):
+                    continue
+                tf.add(item, arcname=rel.as_posix())
+        return web.Response(
+            body=buf.getvalue(),
+            content_type="application/gzip",
+            headers={"Content-Disposition": 'attachment; filename="noborders.tar.gz"'},
+        )
+
+    async def handle_setup_termux_sh(self, request: web.Request) -> web.Response:
+        scheme = "https" if request.secure else "http"
+        host = request.host or f"127.0.0.1:{self.bound_port}"
+        base_url = f"{scheme}://{host}"
+        pin = request.query.get("pin", "").strip()
+        relay_flag = f'--relay "{self._effective_relay_url()}" --mac-id "{self.identity.device_id}" ' if self._effective_relay_url() else ""
+        pin_line = f'PIN="{pin}"' if pin else 'read -rp "Enter 6-digit PIN shown on your Mac: " PIN'
+        script = f"""#!/data/data/com.termux/files/usr/bin/bash
+set -euo pipefail
+echo "=== NoBorders Android Storage Agent Setup ==="
+pkg update -y
+pkg install -y python libjpeg-turbo zlib openssl termux-api curl tar
+termux-setup-storage || true
+mkdir -p "$HOME/noborders-agent"
+cd "$HOME/noborders-agent"
+curl -fsSL "{base_url}/setup/noborders.tar.gz" -o noborders.tar.gz
+tar -xzf noborders.tar.gz
+python3 -m pip install --upgrade pip
+python3 -m pip install aiohttp cryptography pillow qrcode
+{pin_line}
+exec python3 -m noborders.phone.agent --name "$(getprop ro.product.model || echo Android)" --mac-url "{base_url}" {relay_flag}--pin "$PIN"
+"""
+        return web.Response(text=script, content_type="text/plain")
+
+    async def handle_index(self, request: web.Request) -> web.Response:
+        index_path = WEB_STATIC_DIR / "index.html"
+        if not index_path.exists():
+            return web.Response(text="NoBorders Web UI not built yet.", content_type="text/plain")
+        return web.FileResponse(index_path)
+
+    async def handle_manifest(self, request: web.Request) -> web.Response:
+        manifest = {
+            "name": f"NoBorders · {self.identity.device_name}",
+            "short_name": "NoBorders",
+            "start_url": ".",
+            "display": "standalone",
+            "background_color": "#12100E",
+            "theme_color": "#8B5A34",
+            "icons": [],
+        }
+        return web.json_response(manifest)

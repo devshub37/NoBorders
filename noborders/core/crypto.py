@@ -1,0 +1,191 @@
+"""Cross-platform E2EE (ECDH P-256 + HKDF-SHA256 + AES-256-GCM) and local TLS certs."""
+
+from __future__ import annotations
+
+import base64
+import datetime
+import ipaddress
+import json
+import os
+import secrets
+from pathlib import Path
+from typing import Any
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from cryptography.x509.oid import NameOID
+
+_HKDF_SALT = b"noborders-salt-v1"
+_HKDF_INFO = b"noborders-e2ee-v1"
+_P256_SPKI_PREFIX = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")
+
+
+def b64e(data: bytes) -> str:
+    return base64.b64encode(data).decode("ascii")
+
+
+def b64d(text: str) -> bytes:
+    return base64.b64decode(text.encode("ascii"))
+
+
+def generate_ecdh_keypair() -> tuple[ec.EllipticCurvePrivateKey, str]:
+    """Generate a P-256 keypair and return (private_key, spki_base64)."""
+    priv = ec.generate_private_key(ec.SECP256R1())
+    pub_der = priv.public_key().public_bytes(
+        encoding=serialization.Encoding.DER,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    return priv, b64e(pub_der)
+
+
+def serialize_private_key_pem(priv: ec.EllipticCurvePrivateKey) -> str:
+    return priv.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    ).decode("utf-8")
+
+
+def load_private_key_pem(pem_text: str) -> ec.EllipticCurvePrivateKey:
+    key = serialization.load_pem_private_key(pem_text.encode("utf-8"), password=None)
+    if not isinstance(key, ec.EllipticCurvePrivateKey):
+        raise ValueError("Expected EllipticCurvePrivateKey")
+    return key
+
+
+def load_peer_public_key(pub_b64: str) -> ec.EllipticCurvePublicKey:
+    """Load a P-256 public key from SPKI DER base64 or raw X9.63 (65-byte) base64."""
+    raw = b64d(pub_b64)
+    if len(raw) == 65 and raw[0] == 0x04:
+        raw = _P256_SPKI_PREFIX + raw
+    pub = serialization.load_der_public_key(raw)
+    if not isinstance(pub, ec.EllipticCurvePublicKey):
+        raise ValueError("Expected EC public key")
+    return pub
+
+
+def derive_shared_key(
+    priv: ec.EllipticCurvePrivateKey,
+    peer_pub_b64: str,
+    info: bytes = _HKDF_INFO,
+) -> bytes:
+    """Derive a 32-byte AES-256-GCM key via ECDH P-256 + HKDF-SHA256."""
+    peer_pub = load_peer_public_key(peer_pub_b64)
+    shared_secret = priv.exchange(ec.ECDH(), peer_pub)
+    return HKDF(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=_HKDF_SALT,
+        info=info,
+    ).derive(shared_secret)
+
+
+def encrypt_bytes(key: bytes, plaintext: bytes, aad: bytes = b"") -> bytes:
+    """Encrypt bytes returning nonce (12B) || ciphertext+tag."""
+    nonce = os.urandom(12)
+    ct = AESGCM(key).encrypt(nonce, plaintext, aad)
+    return nonce + ct
+
+
+def decrypt_bytes(key: bytes, blob: bytes, aad: bytes = b"") -> bytes:
+    """Decrypt nonce (12B) || ciphertext+tag."""
+    if len(blob) < 28:
+        raise ValueError("Encrypted payload too short")
+    nonce, ct = blob[:12], blob[12:]
+    return AESGCM(key).decrypt(nonce, ct, aad)
+
+
+def encrypt_envelope(key: bytes, payload: dict[str, Any], aad: bytes = b"") -> dict[str, Any]:
+    """Seal a JSON-serializable object into an E2EE envelope."""
+    nonce = os.urandom(12)
+    raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    ct = AESGCM(key).encrypt(nonce, raw, aad)
+    return {
+        "e2ee": 1,
+        "nonce": b64e(nonce),
+        "ct": b64e(ct),
+    }
+
+
+def decrypt_envelope(key: bytes, envelope: dict[str, Any], aad: bytes = b"") -> dict[str, Any]:
+    """Open an E2EE envelope back into a dict."""
+    if envelope.get("e2ee") != 1:
+        raise ValueError("Invalid E2EE envelope version")
+    nonce = b64d(envelope["nonce"])
+    ct = b64d(envelope["ct"])
+    raw = AESGCM(key).decrypt(nonce, ct, aad)
+    data = json.loads(raw.decode("utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("Envelope payload must be a JSON object")
+    return data
+
+
+def generate_token(nbytes: int = 32) -> str:
+    return secrets.token_urlsafe(nbytes)
+
+
+def ensure_local_tls_cert(
+    cert_dir: Path,
+    extra_ips: list[str] | None = None,
+    hostname: str = "noborders.local",
+) -> tuple[Path, Path]:
+    """Create or refresh a self-signed TLS certificate for LAN/Hotspot HTTPS."""
+    cert_dir.mkdir(parents=True, exist_ok=True)
+    cert_path = cert_dir / "lan-cert.pem"
+    key_path = cert_dir / "lan-key.pem"
+    san_meta = cert_dir / "lan-sans.json"
+
+    desired_ips = sorted(set(["127.0.0.1"] + [ip for ip in (extra_ips or []) if ip]))
+    desired_dns = sorted(set(["localhost", hostname, f"{hostname.split('.')[0]}.local"]))
+    desired_state = {"ips": desired_ips, "dns": desired_dns}
+
+    if cert_path.exists() and key_path.exists() and san_meta.exists():
+        try:
+            current = json.loads(san_meta.read_text(encoding="utf-8"))
+            if current == desired_state:
+                return cert_path, key_path
+        except Exception:
+            pass
+
+    priv = ec.generate_private_key(ec.SECP256R1())
+    subject = issuer = x509.Name(
+        [
+            x509.NameAttribute(NameOID.ORGANIZATION_NAME, "NoBorders Local Hub"),
+            x509.NameAttribute(NameOID.COMMON_NAME, hostname),
+        ]
+    )
+    san_entries: list[x509.GeneralName] = [x509.DNSName(name) for name in desired_dns]
+    for ip_str in desired_ips:
+        try:
+            san_entries.append(x509.IPAddress(ipaddress.ip_address(ip_str)))
+        except ValueError:
+            pass
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(issuer)
+        .public_key(priv.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(minutes=5))
+        .not_valid_after(now + datetime.timedelta(days=365))
+        .add_extension(x509.SubjectAlternativeName(san_entries), critical=False)
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .sign(priv, hashes.SHA256())
+    )
+
+    key_path.write_bytes(
+        priv.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        )
+    )
+    os.chmod(key_path, 0o600)
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    san_meta.write_text(json.dumps(desired_state), encoding="utf-8")
+    return cert_path, key_path

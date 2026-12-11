@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <meta name="theme-color" content="#110F0D" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>NoBorders — Mac &amp; Phone Storage</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="stylesheet" href="static/app.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="4" width="14" height="10" rx="2" stroke="#FFFFFF" />
+            <path d="M6 18h6" stroke="#C69A72" />
+            <rect x="15" y="9" width="7" height="12" rx="1.8" fill="#8B5A34" stroke="#FFFFFF" stroke-width="1.7" />
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">NoBorders</div>
+          <div class="brand-sub" id="macNameLabel">Connecting…</div>
+        </div>
+      </div>
+
+      <div class="topbar-status">
+        <span class="pill" id="transportPill">Checking link…</span>
+        <span class="pill pill-muted" id="peerCountPill">0 online</span>
+        <span class="pill pill-bridge hidden" id="bridgePill">Phone Linked</span>
+      </div>
+
+      <div class="topbar-actions">
+        <button class="btn btn-dark desktop-only" id="btnOpenClipboard" type="button">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>
+          <span>Clipboard</span>
+          <span class="badge hidden" id="clipBadge">New</span>
+        </button>
+        <button class="btn btn-light" id="btnOpenPair" type="button">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM18 18h3v3h-3zM14 20h2"/></svg>
+          <span>Connect / QR</span>
+        </button>
+        <button class="btn btn-dark hidden" id="btnSignOut" type="button">Unlink</button>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <main class="workspace" id="workspace">
+      <!-- Left Pane: Mac Storage -->
+      <section class="pane active-mobile" id="paneMac" data-pane="mac">
+        <div class="pane-header">
+          <div class="pane-title-row">
+            <div class="pane-heading">
+              <span class="pane-icon" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M2 20h20"/></svg>
+              </span>
+              <h2>Mac</h2>
+              <span class="pane-tag">Host</span>
+            </div>
+            <span class="sel-pill hidden" id="selCountMac">0 selected</span>
+          </div>
+          <div class="pane-controls">
+            <div class="search-wrap">
+              <svg class="search-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+              <input class="search-input" id="searchMac" type="search" placeholder="Search Mac files…" />
+            </div>
+            <label class="chk-inline"><input type="checkbox" id="hiddenMac" /> Hidden</label>
+          </div>
+        </div>
+
+        <div class="breadcrumbs" id="crumbMac"></div>
+
+        <div class="toolbar">
+          <div class="toolbar-group">
+            <button class="btn btn-sm" id="macBtnUp" type="button">↑ Up</button>
+            <button class="btn btn-sm" id="macBtnRefresh" type="button">Refresh</button>
+            <button class="btn btn-sm" id="macBtnMkdir" type="button">+ Folder</button>
+            <button class="btn btn-sm" id="macBtnNewFile" type="button">+ Note</button>
+            <label class="btn btn-sm btn-brown">
+              Upload <input type="file" id="macUploadFiles" multiple hidden />
+            </label>
+            <label class="btn btn-sm">
+              + Folder <input type="file" id="macUploadFolder" webkitdirectory multiple hidden />
+            </label>
+          </div>
+          <div class="toolbar-selection hidden" id="selActionsMac">
+            <button class="btn btn-sm btn-black" id="macToPhoneCopy" type="button">Copy → Phone</button>
+            <button class="btn btn-sm" id="macToPhoneMove" type="button">Move → Phone</button>
+            <button class="btn btn-sm" id="macBtnZip" type="button">ZIP</button>
+            <button class="btn btn-sm btn-danger" id="macBtnDelete" type="button">Delete</button>
+          </div>
+        </div>
+
+        <div class="dropzone" id="dropMac" data-drop="mac">
+          <div class="file-list" id="listMac"></div>
+        </div>
+      </section>
+
+      <!-- Right Pane: Connected Phone Storage (Desktop) -->
+      <section class="pane" id="panePhone" data-pane="phone">
+        <div class="pane-header">
+          <div class="pane-title-row">
+            <div class="pane-heading">
+              <span class="pane-icon" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M11 18h2"/></svg>
+              </span>
+              <h2>Phone</h2>
+            </div>
+            <div class="pane-heading">
+              <select class="peer-select" id="peerSelect"></select>
+              <button class="btn btn-sm btn-brown" id="btnMountFinder" type="button">Open in Finder</button>
+              <span class="sel-pill hidden" id="selCountPhone">0 selected</span>
+            </div>
+          </div>
+          <div class="pane-controls">
+            <div class="search-wrap">
+              <svg class="search-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+              <input class="search-input" id="searchPhone" type="search" placeholder="Search phone files…" />
+            </div>
+            <span class="finder-pill hidden" id="finderStatusPill">In Finder</span>
+            <label class="chk-inline"><input type="checkbox" id="hiddenPhone" /> Hidden</label>
+          </div>
+        </div>
+
+        <div class="breadcrumbs" id="crumbPhone"></div>
+
+        <div class="toolbar">
+          <div class="toolbar-group">
+            <button class="btn btn-sm" id="phoneBtnUp" type="button">↑ Up</button>
+            <button class="btn btn-sm" id="phoneBtnRefresh" type="button">Refresh</button>
+            <button class="btn btn-sm" id="phoneBtnMkdir" type="button">+ Folder</button>
+            <button class="btn btn-sm" id="phoneBtnNewFile" type="button">+ Note</button>
+            <label class="btn btn-sm btn-brown">
+              Upload <input type="file" id="phoneUploadFiles" multiple hidden />
+            </label>
+            <label class="btn btn-sm">
+              + Folder <input type="file" id="phoneUploadFolder" webkitdirectory multiple hidden />
+            </label>
+          </div>
+          <div class="toolbar-selection hidden" id="selActionsPhone">
+            <button class="btn btn-sm btn-black" id="phoneToMacCopy" type="button">← Copy to Mac</button>
+            <button class="btn btn-sm" id="phoneToMacMove" type="button">← Move to Mac</button>
+            <button class="btn btn-sm btn-danger" id="phoneBtnDelete" type="button">Delete</button>
+          </div>
+        </div>
+
+        <div class="dropzone" id="dropPhone" data-drop="phone">
+          <div class="file-list" id="listPhone"></div>
+        </div>
+      </section>
+
+      <!-- Mobile Dedicated Tab: Share This Phone's Files ↔ Mac -->
+      <section class="pane mobile-share-pane" id="paneShare" data-pane="share">
+        <div class="share-scroll">
+          <!-- Android App Card -->
+          <div class="apk-cta-card hidden" id="mobileApkCard">
+            <div class="apk-row">
+              <div>
+                <h3>Android App</h3>
+                <p class="muted small">Full phone storage &amp; Finder sync</p>
+              </div>
+              <a class="btn btn-black" id="btnDownloadApkMobile" href="download/NoBorders.apk" download="NoBorders.apk">
+                Get APK
+              </a>
+            </div>
+          </div>
+
+          <!-- Instant File Share Card -->
+          <div class="share-hero-card">
+            <div class="share-hero-head">
+              <div>
+                <h3>Share to Mac</h3>
+                <p class="muted small" id="bridgeStatusText">Send files from this device</p>
+              </div>
+              <span class="pill" id="mobileBridgeBadge">Connecting…</span>
+            </div>
+
+            <div class="share-btn-grid">
+              <label class="btn btn-brown share-big-btn">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                <span>Share Files</span>
+                <input type="file" id="inputSharePhoneFiles" multiple hidden />
+              </label>
+              <button class="btn btn-black share-big-btn" id="btnSharePhoneFolder" type="button">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>
+                <span>Share Folder</span>
+              </button>
+              <input type="file" id="inputSharePhoneDir" webkitdirectory multiple hidden />
+            </div>
+          </div>
+
+          <div class="share-section">
+            <div class="share-sec-head">
+              <h4>Shared (<span id="sharedCountLabel">0</span>)</h4>
+              <button class="btn btn-sm btn-ghost" id="btnClearShared" type="button">Clear</button>
+            </div>
+            <div class="share-list" id="localSharedList"></div>
+          </div>
+
+          <div class="share-section">
+            <div class="share-sec-head">
+              <h4>From Mac (<span id="inboxCountLabel">0</span>)</h4>
+            </div>
+            <div class="share-list" id="localInboxList"></div>
+          </div>
+
+          <details class="termux-box">
+            <summary>Termux CLI (optional)</summary>
+            <div class="cmd-row">
+              <code id="mobileTermuxCmd">curl -sL ... | bash</code>
+              <button class="btn btn-sm" id="btnCopyMobileTermux" type="button">Copy</button>
+            </div>
+          </details>
+        </div>
+      </section>
+
+      <!-- Clipboard Drawer / Mobile View -->
+      <aside class="clipboard-panel" id="clipboardPanel" data-pane="clipboard">
+        <div class="clip-header">
+          <div>
+            <h3>Clipboard</h3>
+            <label class="chk-inline">
+              <input type="checkbox" id="chkAutoClip" checked /> Auto-sync Mac
+            </label>
+          </div>
+          <button class="btn btn-sm btn-ghost desktop-only" id="btnCloseClip" type="button">✕</button>
+        </div>
+
+        <div class="clip-compose">
+          <textarea id="clipInput" rows="3" placeholder="Type or paste to sync across devices…"></textarea>
+          <div class="clip-compose-actions">
+            <button class="btn btn-sm" id="btnReadBrowserClip" type="button">Paste</button>
+            <button class="btn btn-sm btn-black" id="btnSendClip" type="button">Send</button>
+          </div>
+        </div>
+
+        <div class="clip-history" id="clipHistory"></div>
+      </aside>
+    </main>
+
+    <!-- Mobile Bottom Navigation -->
+    <nav class="mobile-bottom-nav" id="mobileTabs" aria-label="Workspace navigation">
+      <button class="m-tab active" data-tab="mac" type="button">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M2 20h20"/></svg>
+        <span>Mac</span>
+      </button>
+      <button class="m-tab" data-tab="share" type="button">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M11 18h2"/></svg>
+        <span>Phone</span>
+      </button>
+      <button class="m-tab" data-tab="clipboard" type="button">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>
+        <span>Clipboard</span>
+      </button>
+      <button class="m-tab" data-tab="connect" type="button" id="mTabConnect">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM18 18h3v3h-3z"/></svg>
+        <span>Connect</span>
+      </button>
+    </nav>
+
+    <div class="toast-stack" id="toastStack" aria-live="polite"></div>
+  </div>
+
+  <!-- Connect / QR / Pairing Modal -->
+  <div class="modal-backdrop hidden" id="pairOverlay">
+    <div class="modal modal-md">
+      <div class="modal-header">
+        <h3 id="pairModalTitle">Connect to Mac</h3>
+        <button class="btn btn-sm btn-ghost" id="btnClosePairModal" type="button">✕</button>
+      </div>
+      <div class="modal-body" id="pairModalBody">
+        <div id="unpairedBox">
+          <div class="scanner-wrap hidden" id="qrScannerBox">
+            <video id="qrVideo" autoplay playsinline muted></video>
+            <button class="btn btn-sm btn-danger" id="btnStopScan" type="button">Stop Camera</button>
+          </div>
+          <form id="pairForm" class="stack-form">
+            <label>6-Digit PIN
+              <input id="inputPairPin" type="text" inputmode="numeric" maxlength="6" placeholder="123456" required />
+            </label>
+            <label>Device Name
+              <input id="inputDeviceName" type="text" placeholder="My Phone" />
+            </label>
+            <div class="row-actions">
+              <button class="btn btn-black" type="submit">Connect</button>
+              <button class="btn btn-brown hidden" id="btnStartScan" type="button">Scan QR</button>
+            </div>
+            <div class="error-text" id="pairError"></div>
+          </form>
+        </div>
+
+        <div id="pairedInfoBox" class="hidden">
+          <div class="pair-grid">
+            <div class="qr-box">
+              <img id="pairQrImg" alt="QR code to link device" />
+              <div class="qr-caption">Scan to Link</div>
+              <select class="qr-mode-select" id="qrEndpointSelect"></select>
+              <div class="pin-display">
+                <span>PIN</span>
+                <strong id="activePinValue">------</strong>
+              </div>
+              <button class="btn btn-sm" id="btnRefreshPin" type="button">New QR / PIN</button>
+            </div>
+            <div class="net-box">
+              <div id="modalApkRow" class="hidden">
+                <h4>Android App</h4>
+                <div class="endpoint-list">
+                  <div class="endpoint-item">
+                    <span>NoBorders.apk</span>
+                    <a class="btn btn-sm btn-black" id="btnDownloadApkModal" href="download/NoBorders.apk" download="NoBorders.apk">Download APK</a>
+                  </div>
+                </div>
+              </div>
+              <h4>Network URLs</h4>
+              <div class="endpoint-list" id="endpointList"></div>
+              <h4>Linked Devices</h4>
+              <div class="paired-list" id="pairedDevicesList"></div>
+              <details class="termux-box">
+                <summary>Termux CLI (optional)</summary>
+                <div class="cmd-row">
+                  <code id="termuxCmdText">curl -sL ... | bash</code>
+                  <button class="icon-btn" id="btnCopyTermuxCmd" type="button">Copy</button>
+                </div>
+              </details>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Text / Code Editor Modal -->
+  <div class="modal-backdrop hidden" id="editorModal">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div>
+          <h3 id="editorTitle">Edit File</h3>
+          <div class="muted small" id="editorPath"></div>
+        </div>
+        <div class="modal-actions">
+          <button class="btn btn-sm btn-brown" id="btnSaveEditor" type="button">Save</button>
+          <button class="btn btn-sm btn-ghost" id="btnCloseEditor" type="button">Close</button>
+        </div>
+      </div>
+      <div class="modal-body">
+        <textarea id="editorTextarea" spellcheck="false"></textarea>
+      </div>
+    </div>
+  </div>
+
+  <!-- Media Preview Modal -->
+  <div class="modal-backdrop hidden" id="previewModal">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <h3 id="previewTitle">Preview</h3>
+        <div class="modal-actions">
+          <a class="btn btn-sm btn-black" id="previewDownloadLink" download>Download</a>
+          <button class="btn btn-sm btn-ghost" id="btnClosePreview" type="button">Close</button>
+        </div>
+      </div>
+      <div class="modal-body preview-stage" id="previewStage"></div>
+    </div>
+  </div>
+
+  <script src="static/app.js"></script>
+</body>
+</html>
