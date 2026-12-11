@@ -94,6 +94,7 @@ class MacHubServer:
         self._mounted_finder_paths: dict[str, Path] = {}
         self._finder_opened_once: set[str] = set()
         self._finder_unmount_tasks: dict[str, asyncio.Task[None]] = {}
+        self._last_mount_errors: dict[str, str] = {}
         self._finder_mount_lock = asyncio.Lock()
 
         self.webdav_bridge = WebDAVBridge(
@@ -160,6 +161,8 @@ class MacHubServer:
             )
             await self._webdav_site.start()
             self.bound_webdav_port = self._site_port(self._webdav_site, self.config.webdav_port)
+            if self.config.auto_mount_finder and self.bound_webdav_port and sys.platform == "darwin":
+                await asyncio.to_thread(self._cleanup_stale_finder_mounts_sync, self.config.finder_drives_dir)
 
         if self.config.enable_bonjour:
             self._bonjour = BonjourAdvertiser(
@@ -250,8 +253,11 @@ class MacHubServer:
 
         app.router.add_get("/api/network/status", self.handle_network_status)
         app.router.add_post("/api/finder/mount", self.handle_finder_mount)
+        app.router.add_post("/api/finder/unmount", self.handle_finder_unmount)
+        app.router.add_post("/api/finder/settings", self.handle_finder_settings)
 
         app.router.add_get("/api/mac/fs/roots", self.handle_mac_roots)
+        app.router.add_post("/api/mac/roots", self.handle_mac_roots_update)
         app.router.add_get("/api/mac/fs/list", self.handle_mac_list)
         app.router.add_get("/api/mac/fs/stat", self.handle_mac_stat)
         app.router.add_get("/api/mac/fs/search", self.handle_mac_search)
@@ -506,6 +512,8 @@ class MacHubServer:
             return web.json_response({"error": "invalid_pairing", "message": str(exc)}, status=403)
 
         self._active_challenge = self.pair_store.create_pairing_challenge(ttl_seconds=600)
+        self._finder_opened_once.discard(peer.peer_id)
+        self._last_mount_errors.pop(peer.peer_id, None)
         await self._broadcast_browser_event("peers.changed", {"peers": self._peers_payload()})
 
         return web.json_response(
@@ -544,6 +552,9 @@ class MacHubServer:
                 "lan_urls": self.get_lan_urls(),
                 "relay_url": self._effective_relay_url(),
                 "relay_connected": bool(self.relay_client and self.relay_client.connected),
+                "auto_mount_finder": self.config.auto_mount_finder,
+                "finder_drives_dir": str(self.config.finder_drives_dir),
+                "roots": self.storage.list_roots_entries(),
                 "pairing": pairing,
             }
         )
@@ -606,7 +617,34 @@ class MacHubServer:
         )
         return f"{clean} ({device_id[:4]})" if dup else clean
 
+    @staticmethod
+    def _is_path_webdav_mounted_sync(mount_point: Path) -> bool:
+        if sys.platform != "darwin":
+            return False
+        mounts = MacHubServer._parse_webdav_mounts()
+        target_str = str(mount_point)
+        try:
+            resolved_str = str(mount_point.resolve())
+        except OSError:
+            resolved_str = target_str
+        return resolved_str in mounts or target_str in mounts
+
+    @staticmethod
+    def _cleanup_stale_finder_mounts_sync(drives_dir: Path) -> None:
+        if sys.platform != "darwin":
+            return
+        prefixes = {str(drives_dir)}
+        try:
+            prefixes.add(str(drives_dir.resolve()))
+        except OSError:
+            pass
+        for mnt_path in list(MacHubServer._parse_webdav_mounts().keys()):
+            if any(mnt_path == p or mnt_path.startswith(p + "/") for p in prefixes):
+                MacHubServer._unmount_path_sync(Path(mnt_path))
+
     async def unmount_peer_from_finder(self, device_id: str) -> None:
+        self._finder_opened_once.discard(device_id)
+        self._last_mount_errors.pop(device_id, None)
         mount_point = self._mounted_finder_paths.pop(device_id, None)
         if mount_point is None:
             return
@@ -669,9 +707,16 @@ class MacHubServer:
                 )
                 if ok:
                     self._mounted_finder_paths[device_id] = mount_point
+                    self._last_mount_errors.pop(device_id, None)
                     mounted_path = str(mount_point)
                     if open_window:
-                        await asyncio.to_thread(subprocess.run, ["open", str(mount_point)], check=False)
+                        await asyncio.to_thread(
+                            subprocess.run,
+                            ["open", "-a", "Finder", str(mount_point)],
+                            check=False,
+                        )
+                elif mount_error:
+                    self._last_mount_errors[device_id] = mount_error
 
         return {
             "webdav_url": webdav_url,
@@ -685,17 +730,23 @@ class MacHubServer:
         }
 
     async def _auto_mount_peer_task(self, peer_id: str) -> None:
-        await asyncio.sleep(0.25)
+        await asyncio.sleep(0.15)
         if peer_id not in self.connected_peers or not self.config.auto_mount_finder or not self.bound_webdav_port:
             return
         try:
-            should_open = peer_id not in self._finder_opened_once
+            existing_path = self._mounted_finder_paths.get(peer_id)
+            still_mounted = bool(
+                existing_path is not None
+                and await asyncio.to_thread(self._is_path_webdav_mounted_sync, existing_path)
+            )
+            should_open = (peer_id not in self._finder_opened_once) or (not still_mounted)
             res = await self.mount_peer_in_finder(peer_id, open_window=should_open)
             if res.get("mounted_path"):
                 self._finder_opened_once.add(peer_id)
-                await self._broadcast_browser_event("peers.changed", {"peers": self._peers_payload()})
-        except Exception:
-            pass
+            await self._broadcast_browser_event("peers.changed", {"peers": self._peers_payload()})
+        except Exception as exc:
+            self._last_mount_errors[peer_id] = str(exc)
+            await self._broadcast_browser_event("peers.changed", {"peers": self._peers_payload()})
 
     def _schedule_finder_unmount(self, peer_id: str) -> None:
         prev = self._finder_unmount_tasks.pop(peer_id, None)
@@ -735,8 +786,74 @@ class MacHubServer:
         await self._broadcast_browser_event("peers.changed", {"peers": self._peers_payload()})
         return web.json_response(res)
 
+    async def handle_finder_unmount(self, request: web.Request) -> web.Response:
+        if not self._is_direct_loopback(request):
+            return web.json_response({"error": "forbidden"}, status=403)
+        body = await request.json() if request.can_read_body else {}
+        device_id = body.get("device_id", "")
+        if device_id:
+            await self.unmount_peer_from_finder(device_id)
+            await self._broadcast_browser_event("peers.changed", {"peers": self._peers_payload()})
+        return web.json_response({"unmounted": True, "device_id": device_id})
+
+    async def handle_finder_settings(self, request: web.Request) -> web.Response:
+        if not self._is_direct_loopback(request):
+            return web.json_response({"error": "forbidden"}, status=403)
+        body = await request.json() if request.can_read_body else {}
+        if "auto_mount_finder" in body:
+            self.config.auto_mount_finder = bool(body["auto_mount_finder"])
+            if self.config.auto_mount_finder and self.bound_webdav_port and sys.platform == "darwin":
+                for pid in list(self.connected_peers.keys()):
+                    asyncio.create_task(self._auto_mount_peer_task(pid))
+        await self._broadcast_browser_event(
+            "settings.changed",
+            {"auto_mount_finder": self.config.auto_mount_finder},
+        )
+        return web.json_response({"auto_mount_finder": self.config.auto_mount_finder})
+
     async def handle_mac_roots(self, request: web.Request) -> web.Response:
         roots = await asyncio.to_thread(self.storage.list_roots_entries)
+        return web.json_response({"roots": roots})
+
+    async def handle_mac_roots_update(self, request: web.Request) -> web.Response:
+        if not self._is_direct_loopback(request):
+            return web.json_response({"error": "forbidden"}, status=403)
+        from ..core.config import RootSpec
+
+        body = await request.json() if request.can_read_body else {}
+        action = str(body.get("action", "add")).lower()
+        if action == "add":
+            raw_path = str(body.get("path", "")).strip()
+            if not raw_path:
+                return web.json_response({"error": "bad_request", "message": "Missing folder path"}, status=400)
+            target = Path(raw_path).expanduser().resolve()
+            if not target.exists() or not target.is_dir():
+                return web.json_response({"error": "not_found", "message": "Folder does not exist"}, status=404)
+            existing = next((r for r in self.config.roots if r.path.resolve() == target), None)
+            if existing is None:
+                name = str(body.get("name") or target.name or "Shared").strip()
+                base_id = "custom_" + ("".join(c.lower() if c.isalnum() else "_" for c in name).strip("_") or "folder")
+                rid = base_id
+                idx = 2
+                used_ids = {r.id for r in self.config.roots}
+                while rid in used_ids:
+                    rid = f"{base_id}_{idx}"
+                    idx += 1
+                self.config.roots.append(RootSpec(id=rid, name=name, path=target))
+                self.storage.set_roots(self.config.roots)
+        elif action == "remove":
+            rid = str(body.get("id", "")).strip()
+            if not rid:
+                return web.json_response({"error": "bad_request", "message": "Missing root id"}, status=400)
+            if len(self.config.roots) <= 1:
+                return web.json_response({"error": "bad_request", "message": "At least one shared folder must remain"}, status=400)
+            self.config.roots = [r for r in self.config.roots if r.id != rid]
+            self.storage.set_roots(self.config.roots)
+        else:
+            return web.json_response({"error": "bad_request", "message": "Invalid action"}, status=400)
+
+        roots = await asyncio.to_thread(self.storage.list_roots_entries)
+        await self._broadcast_browser_event("roots.changed", {"roots": roots})
         return web.json_response({"roots": roots})
 
     async def handle_mac_list(self, request: web.Request) -> web.Response:
@@ -934,6 +1051,7 @@ class MacHubServer:
             mnt_path = self._mounted_finder_paths.get(p.peer_id)
             item["finder_mounted"] = bool(conn is not None and mnt_path is not None)
             item["mounted_path"] = str(mnt_path) if (conn is not None and mnt_path is not None) else None
+            item["mount_error"] = self._last_mount_errors.get(p.peer_id) if conn is not None else None
             out.append(item)
         return out
 
@@ -1420,6 +1538,8 @@ class MacHubServer:
                                 "history": self.clipboard.list_history()[:15],
                             },
                             "relay_connected": bool(self.relay_client and self.relay_client.connected),
+                            "auto_mount_finder": self.config.auto_mount_finder,
+                            "roots": self.storage.list_roots_entries(),
                         },
                     }
                 )
@@ -1521,6 +1641,8 @@ class MacHubServer:
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}
         self._active_challenge = self.pair_store.create_pairing_challenge(ttl_seconds=600)
+        self._finder_opened_once.discard(peer.peer_id)
+        self._last_mount_errors.pop(peer.peer_id, None)
         await self._broadcast_browser_event("peers.changed", {"peers": self._peers_payload()})
         return {
             "ok": True,
@@ -1560,14 +1682,17 @@ class MacHubServer:
             if pyproject.exists():
                 tf.add(pyproject, arcname="pyproject.toml")
             pkg_dir = project_root / "noborders"
-            for item in pkg_dir.rglob("*"):
+            for item in sorted(pkg_dir.rglob("*")):
+                if item.is_dir():
+                    continue
                 rel = item.relative_to(project_root)
                 parts = rel.parts
-                if "__pycache__" in parts or item.suffix == ".pyc":
+                if "__pycache__" in parts or item.suffix in {".pyc", ".apk"}:
                     continue
-                if rel.as_posix().endswith("menubar/NoBordersMenu"):
+                rel_pos = rel.as_posix()
+                if rel_pos.endswith("menubar/NoBordersMenu") or rel_pos.startswith("noborders/mac/app/"):
                     continue
-                tf.add(item, arcname=rel.as_posix())
+                tf.add(item, arcname=rel_pos)
         return web.Response(
             body=buf.getvalue(),
             content_type="application/gzip",

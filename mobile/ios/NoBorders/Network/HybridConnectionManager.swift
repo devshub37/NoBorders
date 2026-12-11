@@ -260,6 +260,34 @@ final class HybridConnectionManager: ObservableObject {
         return (msg["result"] as? [String: Any]) ?? [:]
     }
 
+    func downloadMacFileToTemp(vpath: String, fileName: String) async throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("noborders_preview", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let safe = fileName.replacingOccurrences(of: "/", with: "_")
+        let dest = dir.appendingPathComponent(safe.isEmpty ? "file.bin" : safe)
+        if FileManager.default.fileExists(atPath: dest.path) {
+            try? FileManager.default.removeItem(at: dest)
+        }
+        FileManager.default.createFile(atPath: dest.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: dest)
+        defer { try? handle.close() }
+        var offset = 0
+        while true {
+            let res = try await callMac(method: "fs.read_chunk", params: ["path": vpath, "offset": offset, "length": 262_144])
+            let b64 = (res["data_b64"] as? String) ?? ""
+            if let chunk = Data(base64Encoded: b64), !chunk.isEmpty {
+                try handle.write(contentsOf: chunk)
+                offset += chunk.count
+            } else if (res["eof"] as? Bool) ?? true {
+                break
+            }
+            if (res["eof"] as? Bool) ?? false {
+                break
+            }
+        }
+        return dest
+    }
+
     func pushClipboard(_ text: String) async {
         try? await sendRpcFrame([
             "type": "notify",

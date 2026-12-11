@@ -1,3 +1,4 @@
+import QuickLook
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -13,6 +14,8 @@ struct ContentView: View {
     @EnvironmentObject var manager: HybridConnectionManager
     @State private var macPath = ""
     @State private var macEntries: [[String: Any]] = []
+    @State private var previewURL: URL? = nil
+    @State private var isPreparingPreview = false
     @State private var showingFolderPicker = false
     @State private var clipDraft = ""
     @State private var pin = ""
@@ -41,6 +44,14 @@ struct ContentView: View {
                             if isDir {
                                 macPath = path
                                 Task { await reloadMac() }
+                            } else {
+                                Task {
+                                    isPreparingPreview = true
+                                    defer { isPreparingPreview = false }
+                                    if let url = try? await manager.downloadMacFileToTemp(vpath: path, fileName: name) {
+                                        previewURL = url
+                                    }
+                                }
                             }
                         } label: {
                             HStack(spacing: 12) {
@@ -63,8 +74,18 @@ struct ContentView: View {
                 .navigationTitle(macPath.isEmpty ? "Mac" : macPath)
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button("Refresh") { Task { await reloadMac() } }
-                            .foregroundStyle(Color.nbBrown)
+                        HStack {
+                            if isPreparingPreview {
+                                ProgressView()
+                            }
+                            Button("Refresh") { Task { await reloadMac() } }
+                                .foregroundStyle(Color.nbBrown)
+                        }
+                    }
+                }
+                .sheet(isPresented: Binding(get: { previewURL != nil }, set: { if !$0 { previewURL = nil } })) {
+                    if let url = previewURL {
+                        QuickLookPreview(url: url)
                     }
                 }
             }
@@ -180,6 +201,29 @@ struct ContentView: View {
         if let res = try? await manager.callMac(method: "fs.list", params: ["path": macPath]),
            let list = res["entries"] as? [[String: Any]] {
             macEntries = list
+        }
+    }
+}
+
+struct QuickLookPreview: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeCoordinator() -> Coordinator { Coordinator(url: url) }
+
+    func makeUIViewController(context: Context) -> UINavigationController {
+        let controller = QLPreviewController()
+        controller.dataSource = context.coordinator
+        return UINavigationController(rootViewController: controller)
+    }
+
+    func updateUIViewController(_ uiViewController: UINavigationController, context: Context) {}
+
+    final class Coordinator: NSObject, QLPreviewControllerDataSource {
+        let url: URL
+        init(url: URL) { self.url = url }
+        func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
+        func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem {
+            url as NSURL
         }
     }
 }

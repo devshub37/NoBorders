@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -19,6 +20,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -35,7 +37,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
@@ -172,6 +176,8 @@ fun NoBordersApp(
     var refreshTick by remember { mutableIntStateOf(0) }
     var editTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     var editText by remember { mutableStateOf("") }
+    var previewMedia by remember { mutableStateOf<PreviewMediaItem?>(null) }
+    var externalOpenTarget by remember { mutableStateOf<PreviewMediaItem?>(null) }
 
     val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
@@ -299,6 +305,60 @@ fun NoBordersApp(
                     colors = ButtonDefaults.textButtonColors(contentColor = NbMuted)
                 ) { Text("Close") }
             }
+        )
+    }
+
+    if (previewMedia != null) {
+        val current = previewMedia!!
+        val triggerSave = {
+            scope.launch {
+                val res = manager.downloadMacFileToPhone(current.vpath, current.name)
+                res.onSuccess {
+                    Toast.makeText(ctx, "Saved to Downloads/NoBorders/${current.name}", Toast.LENGTH_LONG).show()
+                }.onFailure {
+                    Toast.makeText(ctx, "Download failed: ${it.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+            Unit
+        }
+        when (current.kind) {
+            MediaKind.IMAGE -> PhotoPreviewDialog(
+                item = current,
+                manager = manager,
+                onSave = triggerSave,
+                onDismiss = { previewMedia = null }
+            )
+            MediaKind.VIDEO, MediaKind.AUDIO -> VideoAndAudioPreviewDialog(
+                item = current,
+                manager = manager,
+                onSave = triggerSave,
+                onDismiss = { previewMedia = null }
+            )
+            MediaKind.OTHER -> ExternalFileOpenDialog(
+                item = current,
+                manager = manager,
+                onSave = triggerSave,
+                onDismiss = { previewMedia = null }
+            )
+        }
+    }
+
+    if (externalOpenTarget != null) {
+        val target = externalOpenTarget!!
+        ExternalFileOpenDialog(
+            item = target,
+            manager = manager,
+            onSave = {
+                scope.launch {
+                    val res = manager.downloadMacFileToPhone(target.vpath, target.name)
+                    res.onSuccess {
+                        Toast.makeText(ctx, "Saved to Downloads/NoBorders/${target.name}", Toast.LENGTH_LONG).show()
+                    }.onFailure {
+                        Toast.makeText(ctx, "Download failed: ${it.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            },
+            onDismiss = { externalOpenTarget = null }
         )
     }
 
@@ -548,12 +608,26 @@ fun NoBordersApp(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            items(macEntries) { entry ->
+                            items(macEntries, key = { it.optString("path") }) { entry ->
                                 val isDir = entry.optBoolean("is_dir")
                                 val vp = entry.optString("path")
                                 val name = entry.optString("name")
                                 val editable = entry.optBoolean("editable", false)
                                 val size = entry.optLong("size", 0L)
+                                val mime = entry.optString("mime", "")
+                                val ext = entry.optString("ext", "")
+                                val hasThumb = entry.optBoolean("has_thumb", false)
+                                val mediaKind = remember(name, mime, ext) { classifyMedia(name, mime, ext) }
+                                val mediaItem = remember(vp, name, size, mime, ext, mediaKind) {
+                                    PreviewMediaItem(vp, name, size, mime, ext, mediaKind)
+                                }
+                                var thumbBmp by remember(vp) { mutableStateOf<Bitmap?>(null) }
+
+                                LaunchedEffect(vp, hasThumb) {
+                                    if (!isDir && (hasThumb || mediaKind == MediaKind.IMAGE)) {
+                                        thumbBmp = manager.fetchThumbnailBitmap(vp, maxSize = 180)
+                                    }
+                                }
 
                                 Surface(
                                     shape = RoundedCornerShape(11.dp),
@@ -565,6 +639,16 @@ fun NoBordersApp(
                                             if (isDir) {
                                                 searchQuery = ""
                                                 macPath = vp
+                                            } else if (mediaKind == MediaKind.IMAGE || mediaKind == MediaKind.VIDEO || mediaKind == MediaKind.AUDIO) {
+                                                previewMedia = mediaItem
+                                            } else if (editable) {
+                                                scope.launch {
+                                                    val r = manager.callMac("fs.read_text", JSONObject().put("path", vp))
+                                                    editText = r.optString("text", "")
+                                                    editTarget = vp to name
+                                                }
+                                            } else {
+                                                externalOpenTarget = mediaItem
                                             }
                                         }
                                 ) {
@@ -575,17 +659,42 @@ fun NoBordersApp(
                                     ) {
                                         Box(
                                             modifier = Modifier
-                                                .size(38.dp)
+                                                .size(40.dp)
                                                 .clip(RoundedCornerShape(9.dp))
-                                                .background(if (isDir) NbBrownSoft else NbIvory),
+                                                .background(
+                                                    when {
+                                                        isDir -> NbBrownSoft
+                                                        mediaKind == MediaKind.VIDEO || mediaKind == MediaKind.AUDIO -> NbObsidian
+                                                        else -> NbIvory
+                                                    }
+                                                ),
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            Icon(
-                                                painter = painterResource(if (isDir) R.drawable.ic_folder else R.drawable.ic_file),
-                                                contentDescription = null,
-                                                tint = if (isDir) NbBrown else NbInk,
-                                                modifier = Modifier.size(19.dp)
-                                            )
+                                            if (thumbBmp != null) {
+                                                Image(
+                                                    bitmap = thumbBmp!!.asImageBitmap(),
+                                                    contentDescription = null,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            } else {
+                                                Icon(
+                                                    painter = painterResource(
+                                                        when {
+                                                            isDir -> R.drawable.ic_folder
+                                                            mediaKind == MediaKind.VIDEO || mediaKind == MediaKind.AUDIO -> R.drawable.ic_play
+                                                            else -> R.drawable.ic_file
+                                                        }
+                                                    ),
+                                                    contentDescription = null,
+                                                    tint = when {
+                                                        isDir -> NbBrown
+                                                        mediaKind == MediaKind.VIDEO || mediaKind == MediaKind.AUDIO -> NbBrownLight
+                                                        else -> NbInk
+                                                    },
+                                                    modifier = Modifier.size(19.dp)
+                                                )
+                                            }
                                         }
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
@@ -597,13 +706,35 @@ fun NoBordersApp(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
-                                                if (isDir) "Folder" else formatFileSize(size),
+                                                when {
+                                                    isDir -> "Folder"
+                                                    mediaKind == MediaKind.IMAGE -> "${formatFileSize(size)} · Tap to preview"
+                                                    mediaKind == MediaKind.VIDEO -> "${formatFileSize(size)} · Tap to play"
+                                                    mediaKind == MediaKind.AUDIO -> "${formatFileSize(size)} · Tap to play"
+                                                    else -> formatFileSize(size)
+                                                },
                                                 fontSize = 12.sp,
                                                 color = NbMuted
                                             )
                                         }
                                         if (!isDir) {
-                                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                OutlinedButton(
+                                                    onClick = { externalOpenTarget = mediaItem },
+                                                    shape = RoundedCornerShape(7.dp),
+                                                    border = BorderStroke(1.dp, NbBorder),
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = NbBrown)
+                                                ) {
+                                                    Icon(
+                                                        painter = painterResource(R.drawable.ic_open_external),
+                                                        contentDescription = "Open in external viewer",
+                                                        modifier = Modifier.size(15.dp)
+                                                    )
+                                                }
                                                 if (editable) {
                                                     OutlinedButton(
                                                         onClick = {

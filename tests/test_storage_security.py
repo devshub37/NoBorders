@@ -70,6 +70,11 @@ def test_storage_crud_search_thumbnail_zip_and_trash(tmp_path: Path):
     with Image.open(io.BytesIO(thumb)) as t_img:
         assert max(t_img.size) <= 200
 
+    sp.write_bytes_atomic("docs/clip.mp4", b"\x00\x00\x00\x18ftypmp42")
+    sp.write_bytes_atomic("docs/movie.mkv", b"matroska")
+    assert sp.stat("docs/clip.mp4")["mime"] == "video/mp4"
+    assert sp.stat("docs/movie.mkv")["mime"] == "video/x-matroska"
+
     z_bytes = sp.build_zip_bytes(["docs/projects"])
     with zipfile.ZipFile(io.BytesIO(z_bytes), "r") as zf:
         names = set(zf.namelist())

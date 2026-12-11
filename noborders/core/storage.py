@@ -9,7 +9,9 @@ import os
 import posixpath
 import shutil
 import stat
+import subprocess
 import sys
+import tempfile
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,12 +25,20 @@ mimetypes.add_type("image/webp", ".webp")
 mimetypes.add_type("image/heic", ".heic")
 mimetypes.add_type("image/heif", ".heif")
 mimetypes.add_type("video/mp4", ".mp4")
+mimetypes.add_type("video/mp4", ".m4v")
 mimetypes.add_type("video/quicktime", ".mov")
 mimetypes.add_type("video/webm", ".webm")
 mimetypes.add_type("video/x-matroska", ".mkv")
+mimetypes.add_type("video/x-msvideo", ".avi")
+mimetypes.add_type("video/3gpp", ".3gp")
 mimetypes.add_type("audio/mpeg", ".mp3")
 mimetypes.add_type("audio/flac", ".flac")
 mimetypes.add_type("audio/mp4", ".m4a")
+mimetypes.add_type("audio/aac", ".aac")
+mimetypes.add_type("audio/ogg", ".ogg")
+mimetypes.add_type("audio/wav", ".wav")
+mimetypes.add_type("image/heic", ".heic")
+mimetypes.add_type("image/heif", ".heif")
 mimetypes.add_type("application/pdf", ".pdf")
 mimetypes.add_type("text/markdown", ".md")
 mimetypes.add_type("application/json", ".json")
@@ -36,6 +46,7 @@ mimetypes.add_type("text/typescript", ".ts")
 mimetypes.add_type("text/x-python", ".py")
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tiff"}
+HEIC_EXTS = {".heic", ".heif"}
 TEXT_EXTS = {
     ".txt", ".md", ".markdown", ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg",
     ".conf", ".env", ".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".html",
@@ -196,7 +207,9 @@ class LocalStorageProvider:
             "ctime": st.st_ctime,
             "mime": mime,
             "ext": ext,
-            "has_thumb": (not is_dir) and (ext in IMAGE_EXTS),
+            "has_thumb": (not is_dir) and (
+                ext in IMAGE_EXTS or (sys.platform == "darwin" and ext in HEIC_EXTS)
+            ),
             "editable": is_editable,
             "readonly": readonly,
         }
@@ -524,7 +537,35 @@ class LocalStorageProvider:
         res = self.resolve(vpath)
         if not res.real_path.exists() or res.real_path.is_dir():
             raise NotFoundError(f"Image not found: {vpath}")
-        if res.real_path.suffix.lower() not in IMAGE_EXTS:
+        suffix = res.real_path.suffix.lower()
+        if suffix in HEIC_EXTS and sys.platform == "darwin" and shutil.which("sips"):
+            with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp:
+                tmp_path = Path(tmp.name)
+            try:
+                proc = subprocess.run(
+                    [
+                        "sips",
+                        "-s",
+                        "format",
+                        "jpeg",
+                        "-s",
+                        "formatOptions",
+                        "82",
+                        "-Z",
+                        str(max_size),
+                        str(res.real_path),
+                        "--out",
+                        str(tmp_path),
+                    ],
+                    capture_output=True,
+                    timeout=10,
+                    check=False,
+                )
+                if proc.returncode == 0 and tmp_path.exists() and tmp_path.stat().st_size > 0:
+                    return tmp_path.read_bytes()
+            finally:
+                tmp_path.unlink(missing_ok=True)
+        if suffix not in IMAGE_EXTS:
             raise BadRequestError("Thumbnails are only supported for image files")
         with Image.open(res.real_path) as img:
             img = ImageOps.exif_transpose(img)

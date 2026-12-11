@@ -1,5 +1,6 @@
 """Tests for Web UI endpoints, multipart folder upload, ZIP downloads, QR SVG, QR auto-pairing, APK & local TLS."""
 
+import asyncio
 import io
 import json
 import tarfile
@@ -149,7 +150,44 @@ async def test_web_ui_upload_zip_qr_and_local_tls(tmp_path: Path):
                 assert r.status == 200
                 tar_bytes = await r.read()
             with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:gz") as tf:
-                assert "noborders/phone/agent.py" in tf.getnames()
+                names = tf.getnames()
+                assert "noborders/phone/agent.py" in names
+                assert not any(n.endswith(".apk") or "noborders/mac/app/" in n for n in names)
+
+            # Native Mac app endpoints: Finder settings + live Mac roots update
+            async with session.post(
+                f"{base}/api/finder/settings",
+                headers=hdrs,
+                json={"auto_mount_finder": False},
+            ) as r:
+                assert r.status == 200
+                assert (await r.json())["auto_mount_finder"] is False
+
+            extra_dir = tmp_path / "extra_share"
+            extra_dir.mkdir()
+            (extra_dir / "doc.txt").write_text("shared", encoding="utf-8")
+            async with session.post(
+                f"{base}/api/mac/roots",
+                headers=hdrs,
+                json={"action": "add", "path": str(extra_dir), "name": "ExtraShare"},
+            ) as r:
+                assert r.status == 200
+                roots_data = (await r.json())["roots"]
+                added = [item for item in roots_data if item["name"] == "ExtraShare"]
+                assert len(added) == 1
+                added_id = added[0]["root_id"]
+
+            async with session.get(f"{base}/api/mac/fs/list?path={added_id}", headers=hdrs) as r:
+                assert r.status == 200
+                assert any(e["name"] == "doc.txt" for e in (await r.json())["entries"])
+
+            async with session.post(
+                f"{base}/api/mac/roots",
+                headers=hdrs,
+                json={"action": "remove", "id": added_id},
+            ) as r:
+                assert r.status == 200
+                assert all(item["root_id"] != added_id for item in (await r.json())["roots"])
 
             async with session.get(f"{base}/api/health") as r:
                 assert r.status == 200
@@ -158,6 +196,97 @@ async def test_web_ui_upload_zip_qr_and_local_tls(tmp_path: Path):
                 assert r.status == 200
                 apk_head = await r.content.read(4)
                 assert apk_head[:2] == b"PK"
+    finally:
+        await agent.stop()
+        await hub.stop()
+
+
+@pytest.mark.asyncio
+async def test_finder_auto_open_on_connect_and_reconnect(tmp_path: Path, monkeypatch):
+    import subprocess
+    import sys
+
+    mac_root = tmp_path / "mac_home"
+    mac_root.mkdir()
+    phone_root = tmp_path / "phone_root"
+    phone_root.mkdir()
+
+    hub = MacHubServer(
+        MacConfig(
+            host="127.0.0.1",
+            port=0,
+            tls_port=-1,
+            enable_tls=False,
+            discovery_port=0,
+            webdav_port=0,
+            enable_webdav=True,
+            auto_mount_finder=True,
+            finder_drives_dir=tmp_path / "drives",
+            enable_bonjour=False,
+            enable_clipboard_sync=False,
+            device_name="FinderMac",
+            state_dir=tmp_path / "mac_state",
+            roots=[RootSpec(id="home", name="Home", path=mac_root)],
+        )
+    )
+    opened_cmds: list[list[str]] = []
+    mounted_paths: set[str] = set()
+
+    def fake_mount(folder_name, webdav_url, mount_point, prev_path):
+        mount_point.mkdir(parents=True, exist_ok=True)
+        mounted_paths.add(str(mount_point))
+        return True, None
+
+    def fake_unmount(mount_point):
+        mounted_paths.discard(str(mount_point))
+
+    def fake_is_mounted(mount_point):
+        return str(mount_point) in mounted_paths
+
+    def fake_run(cmd, *args, **kwargs):
+        if cmd[:3] == ["open", "-a", "Finder"]:
+            opened_cmds.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(MacHubServer, "_cleanup_stale_finder_mounts_sync", staticmethod(lambda d: None))
+    monkeypatch.setattr(MacHubServer, "_mount_webdav_sync", staticmethod(fake_mount))
+    monkeypatch.setattr(MacHubServer, "_unmount_path_sync", staticmethod(fake_unmount))
+    monkeypatch.setattr(MacHubServer, "_is_path_webdav_mounted_sync", staticmethod(fake_is_mounted))
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    await hub.start()
+    agent = PhonePeerAgent(
+        PhoneAgentConfig(
+            device_name="Pixel 9",
+            state_dir=tmp_path / "phone_state",
+            roots=[RootSpec(id="internal", name="Phone", path=phone_root)],
+            enable_clipboard_sync=False,
+        ),
+        prefer_lan=True,
+    )
+
+    try:
+        base = f"http://127.0.0.1:{hub.bound_port}"
+        pin = hub.get_pairing_payload()["pin"]
+        await agent.pair(pin=pin, mac_url=base)
+        await agent.start()
+        await agent.connected_event.wait()
+
+        for _ in range(40):
+            if opened_cmds:
+                break
+            await asyncio.sleep(0.05)
+        assert len(opened_cmds) == 1
+        assert opened_cmds[0][:3] == ["open", "-a", "Finder"]
+
+        # Unmounting clears opened-once marker so next reconnect opens Finder again
+        pid = agent.identity.device_id
+        await hub.unmount_peer_from_finder(pid)
+        assert pid not in hub._finder_opened_once
+
+        await hub._auto_mount_peer_task(pid)
+        assert len(opened_cmds) == 2
     finally:
         await agent.stop()
         await hub.stop()

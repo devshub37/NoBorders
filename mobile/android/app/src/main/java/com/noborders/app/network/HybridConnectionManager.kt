@@ -3,6 +3,9 @@ package com.noborders.app.network
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -10,6 +13,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
 import android.util.Base64
+import android.util.LruCache
 import com.noborders.app.crypto.CryptoManager
 import com.noborders.app.storage.StorageRpcException
 import com.noborders.app.storage.StorageRpcHandler
@@ -21,14 +25,19 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.NetworkInterface
+import java.net.ServerSocket
+import java.net.Socket
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 data class ConnectionState(
@@ -61,6 +70,11 @@ class HybridConnectionManager private constructor(private val context: Context) 
         .build()
 
     private val pendingRpc = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
+    private val thumbCache = LruCache<String, Bitmap>(64)
+    private var mediaProxyServer: ServerSocket? = null
+    private var mediaProxyPort: Int = 0
+    private val mediaProxyExecutor = Executors.newCachedThreadPool()
+    private val mediaProxyLock = Any()
     private var ws: WebSocket? = null
     private var loopJob: Job? = null
     private var sharedKey: ByteArray? = null
@@ -436,7 +450,258 @@ class HybridConnectionManager private constructor(private val context: Context) 
                     if (res.optBoolean("eof", true) || chunk.isEmpty()) break
                 }
             }
+            MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), null, null)
             outFile
+        }
+    }
+
+    suspend fun fetchThumbnailBitmap(vpath: String, maxSize: Int = 240): Bitmap? = withContext(Dispatchers.IO) {
+        val key = "$maxSize:$vpath"
+        thumbCache.get(key)?.let { return@withContext it }
+        try {
+            val res = callMac(
+                "fs.thumbnail",
+                JSONObject().put("path", vpath).put("max_size", maxSize)
+            )
+            val bytes = Base64.decode(res.getString("data_b64"), Base64.DEFAULT)
+            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            if (bmp != null) {
+                thumbCache.put(key, bmp)
+            }
+            bmp
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun cacheMacFileForPreview(
+        vpath: String,
+        fileName: String,
+        expectedSize: Long = -1L,
+        onProgress: (Long, Long) -> Unit = { _, _ -> }
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val previewRoot = File(context.cacheDir, "preview")
+            previewRoot.mkdirs()
+            prunePreviewCacheIfNeeded(previewRoot, maxBytes = 250L * 1024L * 1024L)
+
+            val hashBytes = MessageDigest.getInstance("SHA-256").digest(vpath.toByteArray(Charsets.UTF_8))
+            val folderKey = hashBytes.take(8).joinToString("") { "%02x".format(it) }
+            val safeName = fileName.replace('/', '_').replace('\\', '_').ifBlank { "file.bin" }
+            val itemDir = File(previewRoot, folderKey)
+            itemDir.mkdirs()
+            val target = File(itemDir, safeName)
+
+            if (target.exists() && expectedSize >= 0 && target.length() == expectedSize) {
+                onProgress(expectedSize, expectedSize)
+                return@runCatching target
+            }
+
+            val tmp = File(itemDir, ".tmp_$safeName")
+            var offset = 0L
+            var total = if (expectedSize > 0) expectedSize else 0L
+            try {
+                FileOutputStream(tmp).use { fos ->
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val res = callMac(
+                            "fs.read_chunk",
+                            JSONObject().put("path", vpath).put("offset", offset).put("length", 262144)
+                        )
+                        val chunk = Base64.decode(res.getString("data_b64"), Base64.DEFAULT)
+                        val reportedTotal = res.optLong("total_size", total)
+                        if (reportedTotal > 0) total = reportedTotal
+                        if (chunk.isNotEmpty()) {
+                            fos.write(chunk)
+                            offset += chunk.size
+                            onProgress(offset, total)
+                        }
+                        if (res.optBoolean("eof", true) || chunk.isEmpty()) break
+                    }
+                }
+                if (target.exists()) target.delete()
+                if (!tmp.renameTo(target)) {
+                    tmp.copyTo(target, overwrite = true)
+                    tmp.delete()
+                }
+                target
+            } catch (e: Throwable) {
+                tmp.delete()
+                throw e
+            }
+        }
+    }
+
+    private fun prunePreviewCacheIfNeeded(root: File, maxBytes: Long) {
+        try {
+            val files = root.walkTopDown().filter { it.isFile }.toList()
+            var total = files.sumOf { it.length() }
+            if (total <= maxBytes) return
+            for (f in files.sortedBy { it.lastModified() }) {
+                if (total <= maxBytes * 3 / 4) break
+                val sz = f.length()
+                if (f.delete()) total -= sz
+            }
+        } catch (_: Exception) {}
+    }
+
+    suspend fun getStreamingMediaUrl(vpath: String, fileName: String, size: Long, mime: String): String =
+        withContext(Dispatchers.IO) {
+            val port = ensureMediaProxyPort()
+            val safeName = Uri.encode(fileName.ifBlank { "media.bin" })
+            "http://127.0.0.1:$port/media/$safeName?path=${Uri.encode(vpath)}&size=$size&mime=${Uri.encode(mime)}"
+        }
+
+    private fun ensureMediaProxyPort(): Int {
+        synchronized(mediaProxyLock) {
+            val existing = mediaProxyServer
+            if (existing != null && !existing.isClosed && mediaProxyPort > 0) {
+                return mediaProxyPort
+            }
+            val server = ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"))
+            mediaProxyServer = server
+            mediaProxyPort = server.localPort
+            Thread({
+                while (!server.isClosed) {
+                    try {
+                        val clientSock = server.accept()
+                        mediaProxyExecutor.execute { handleMediaProxyClient(clientSock) }
+                    } catch (_: Exception) {
+                        if (server.isClosed) break
+                    }
+                }
+            }, "noborders-media-proxy").apply { isDaemon = true }.start()
+            return mediaProxyPort
+        }
+    }
+
+    private fun handleMediaProxyClient(socket: Socket) {
+        socket.use { sock ->
+            try {
+                sock.soTimeout = 15_000
+                val ins = BufferedInputStream(sock.getInputStream())
+                val headerBytes = ByteArray(16384)
+                var headerLen = 0
+                while (headerLen < headerBytes.size) {
+                    val b = ins.read()
+                    if (b == -1) break
+                    headerBytes[headerLen++] = b.toByte()
+                    if (headerLen >= 4 &&
+                        headerBytes[headerLen - 4] == '\r'.code.toByte() &&
+                        headerBytes[headerLen - 3] == '\n'.code.toByte() &&
+                        headerBytes[headerLen - 2] == '\r'.code.toByte() &&
+                        headerBytes[headerLen - 1] == '\n'.code.toByte()
+                    ) {
+                        break
+                    }
+                }
+                if (headerLen == 0) return
+
+                val headerText = String(headerBytes, 0, headerLen, Charsets.US_ASCII)
+                val lines = headerText.split("\r\n").filter { it.isNotEmpty() }
+                if (lines.isEmpty()) return
+
+                val reqParts = lines[0].split(' ')
+                if (reqParts.size < 2) return
+                val method = reqParts[0].uppercase()
+                val target = reqParts[1]
+
+                val parsedUri = Uri.parse("http://127.0.0.1$target")
+                val vpath = parsedUri.getQueryParameter("path")
+                if (vpath.isNullOrBlank()) {
+                    sock.getOutputStream().write("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n".toByteArray())
+                    return
+                }
+                var totalSize = parsedUri.getQueryParameter("size")?.toLongOrNull() ?: -1L
+                var mime = parsedUri.getQueryParameter("mime")?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
+                if (totalSize < 0) {
+                    val stat = runBlocking { callMac("fs.stat", JSONObject().put("path", vpath)) }
+                    totalSize = stat.optLong("size", 0L)
+                    if (mime == "application/octet-stream") {
+                        mime = stat.optString("mime", mime)
+                    }
+                }
+
+                var rangeHeader: String? = null
+                for (line in lines.drop(1)) {
+                    val idx = line.indexOf(':')
+                    if (idx > 0 && line.substring(0, idx).trim().equals("Range", ignoreCase = true)) {
+                        rangeHeader = line.substring(idx + 1).trim()
+                        break
+                    }
+                }
+
+                var start = 0L
+                var end = if (totalSize > 0) totalSize - 1 else 0L
+                var isPartial = false
+
+                if (!rangeHeader.isNullOrBlank() && rangeHeader.startsWith("bytes=") && totalSize > 0) {
+                    val spec = rangeHeader.removePrefix("bytes=").substringBefore(',').trim()
+                    val dash = spec.indexOf('-')
+                    if (dash >= 0) {
+                        val sPart = spec.substring(0, dash).trim()
+                        val ePart = spec.substring(dash + 1).trim()
+                        if (sPart.isEmpty() && ePart.isNotEmpty()) {
+                            val suffixLen = ePart.toLongOrNull() ?: 0L
+                            start = (totalSize - suffixLen).coerceAtLeast(0L)
+                            end = totalSize - 1
+                        } else {
+                            start = sPart.toLongOrNull() ?: 0L
+                            end = if (ePart.isNotEmpty()) (ePart.toLongOrNull() ?: (totalSize - 1)) else (totalSize - 1)
+                        }
+                        if (start >= totalSize || start < 0 || end < start) {
+                            sock.getOutputStream().write(
+                                "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */$totalSize\r\nConnection: close\r\n\r\n".toByteArray()
+                            )
+                            return
+                        }
+                        end = end.coerceAtMost(totalSize - 1)
+                        isPartial = true
+                    }
+                }
+
+                val contentLen = if (totalSize > 0) (end - start + 1) else 0L
+                val statusLine = if (isPartial) "HTTP/1.1 206 Partial Content" else "HTTP/1.1 200 OK"
+                val hdr = buildString {
+                    append(statusLine).append("\r\n")
+                    append("Content-Type: ").append(mime).append("\r\n")
+                    append("Accept-Ranges: bytes\r\n")
+                    if (isPartial) {
+                        append("Content-Range: bytes ").append(start).append('-').append(end).append('/').append(totalSize).append("\r\n")
+                    }
+                    append("Content-Length: ").append(contentLen).append("\r\n")
+                    append("Connection: close\r\n\r\n")
+                }
+
+                val out = sock.getOutputStream()
+                out.write(hdr.toByteArray(Charsets.US_ASCII))
+                if (method == "HEAD" || contentLen <= 0L) {
+                    out.flush()
+                    return
+                }
+
+                var offset = start
+                var remaining = contentLen
+                while (remaining > 0L) {
+                    val reqLen = minOf(262144L, remaining).toInt()
+                    val res = runBlocking {
+                        callMac(
+                            "fs.read_chunk",
+                            JSONObject().put("path", vpath).put("offset", offset).put("length", reqLen)
+                        )
+                    }
+                    val chunk = Base64.decode(res.getString("data_b64"), Base64.DEFAULT)
+                    if (chunk.isEmpty()) break
+                    val toWrite = minOf(chunk.size.toLong(), remaining).toInt()
+                    out.write(chunk, 0, toWrite)
+                    offset += toWrite
+                    remaining -= toWrite
+                    if (res.optBoolean("eof", false)) break
+                }
+                out.flush()
+            } catch (_: Exception) {
+                // Socket close / seek abort from media player is expected
+            }
         }
     }
 

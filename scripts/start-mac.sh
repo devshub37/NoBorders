@@ -8,4 +8,4 @@ if [[ ! -d .venv ]]; then
   .venv/bin/pip install -e .
 fi
 
-exec .venv/bin/noborders-mac --open "$@"
+exec .venv/bin/noborders-mac "$@"

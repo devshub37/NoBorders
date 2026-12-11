@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import signal
 import subprocess
 import sys
@@ -29,6 +30,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--share", action="append", default=[], help="Additional folder path to share (name=path or path)")
     p.add_argument("--no-bonjour", action="store_true")
     p.add_argument("--open", action="store_true", help="Open local NoBorders dashboard in browser")
+    p.add_argument("--parent-pid", type=int, default=0, help=argparse.SUPPRESS)
     return p.parse_args(argv)
 
 
@@ -91,7 +93,24 @@ async def _run(args: argparse.Namespace) -> None:
         except NotImplementedError:
             pass
 
+    parent_watch_task: asyncio.Task[None] | None = None
+    if args.parent_pid > 0:
+        async def _watch_parent() -> None:
+            while not stop_ev.is_set():
+                await asyncio.sleep(1.5)
+                try:
+                    os.kill(args.parent_pid, 0)
+                except ProcessLookupError:
+                    stop_ev.set()
+                    return
+                except PermissionError:
+                    pass
+
+        parent_watch_task = asyncio.create_task(_watch_parent())
+
     await stop_ev.wait()
+    if parent_watch_task is not None:
+        parent_watch_task.cancel()
     await hub.stop()
 
 
