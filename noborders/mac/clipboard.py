@@ -177,4 +177,4 @@ class ClipboardManager:
                 raise
             except Exception:
                 pass
-            await asyncio.sleep(0.6)
+            await asyncio.sleep(0.3)

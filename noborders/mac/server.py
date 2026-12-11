@@ -28,9 +28,11 @@ from ..core.crypto import ensure_local_tls_cert
 from ..core.discovery import BonjourAdvertiser, UdpDiscoveryResponder, get_local_ipv4_interfaces
 from ..core.identity import DeviceIdentity, PairedPeer, PairStore
 from ..core.rpc import (
+    DEFAULT_CHUNK_SIZE,
     RpcError,
     RpcPeer,
     register_storage_handlers,
+    stream_remote_file_range,
     write_remote_file_bytes,
 )
 from ..core.storage import LocalStorageProvider, StorageError, normalize_vpath
@@ -913,7 +915,7 @@ class MacHubServer:
         await resp.prepare(request)
 
         if total > 0:
-            for chunk in self.storage.iter_file_range(vpath, start, end):
+            for chunk in self.storage.iter_file_range(vpath, start, end, chunk_size=DEFAULT_CHUNK_SIZE):
                 await resp.write(chunk)
         await resp.write_eof()
         return resp
@@ -937,7 +939,7 @@ class MacHubServer:
         )
         return web.json_response(meta)
 
-    async def _iter_multipart_uploads(self, request: web.Request, target_dir: str):
+    async def _iter_multipart_parts(self, request: web.Request, target_dir: str):
         reader = await request.multipart()
         pending_relpath: Optional[str] = None
         while True:
@@ -958,8 +960,7 @@ class MacHubServer:
             if not rel_name:
                 rel_name = "upload.bin"
             dest_vpath = f"{target_dir}/{rel_name}"
-            data = await part.read(decode=False)
-            yield dest_vpath, data
+            yield dest_vpath, part
 
     async def handle_mac_upload(self, request: web.Request) -> web.Response:
         target_dir = normalize_vpath(request.query.get("dir", ""))
@@ -967,8 +968,27 @@ class MacHubServer:
             return web.json_response({"error": "bad_request", "message": "Select a destination folder first"}, status=400)
 
         uploaded: list[dict[str, Any]] = []
-        async for dest_vpath, data in self._iter_multipart_uploads(request, target_dir):
-            meta = await asyncio.to_thread(self.storage.write_bytes_atomic, dest_vpath, data, True)
+        async for dest_vpath, part in self._iter_multipart_parts(request, target_dir):
+            offset = 0
+            buf = bytearray()
+            meta: Optional[dict[str, Any]] = None
+            while True:
+                chunk = await part.read_chunk(DEFAULT_CHUNK_SIZE)
+                if chunk:
+                    buf.extend(chunk)
+                if len(buf) >= DEFAULT_CHUNK_SIZE or (not chunk and buf):
+                    data_out = bytes(buf)
+                    buf.clear()
+                    meta = await asyncio.to_thread(
+                        self.storage.write_chunk, dest_vpath, data_out, offset, offset == 0, True
+                    )
+                    offset += len(data_out)
+                if not chunk:
+                    if offset == 0:
+                        meta = await asyncio.to_thread(self.storage.write_chunk, dest_vpath, b"", 0, True, True)
+                    break
+            if meta is None:
+                meta = await asyncio.to_thread(self.storage.stat, dest_vpath)
             uploaded.append(meta)
         return web.json_response({"uploaded": uploaded})
 
@@ -1130,19 +1150,10 @@ class MacHubServer:
         await resp.prepare(request)
 
         if total > 0:
-            offset = start
-            remaining = end - start + 1
-            while remaining > 0:
-                chunk_res = await peer.rpc.call(
-                    "fs.read_chunk",
-                    {"path": vpath, "offset": offset, "length": min(262144, remaining)},
-                )
-                chunk = base64.b64decode(chunk_res["data_b64"].encode("ascii"))
-                if not chunk:
-                    break
+            async for chunk in stream_remote_file_range(
+                peer.rpc, vpath, start, end, chunk_size=DEFAULT_CHUNK_SIZE
+            ):
                 await resp.write(chunk)
-                offset += len(chunk)
-                remaining -= len(chunk)
         await resp.write_eof()
         return resp
 
@@ -1172,7 +1183,8 @@ class MacHubServer:
         if not target_dir:
             return web.json_response({"error": "bad_request", "message": "Select destination folder first"}, status=400)
         uploaded: list[dict[str, Any]] = []
-        async for dest_vpath, data in self._iter_multipart_uploads(request, target_dir):
+        async for dest_vpath, part in self._iter_multipart_parts(request, target_dir):
+            data = await part.read(decode=False)
             meta = await write_remote_file_bytes(peer.rpc, dest_vpath, data)
             uploaded.append(meta)
         return web.json_response({"uploaded": uploaded})
@@ -1241,7 +1253,7 @@ class MacHubServer:
         dst_path: str,
         transfer_id: str,
     ) -> None:
-        chunk_size = 262144
+        chunk_size = DEFAULT_CHUNK_SIZE
         offset = 0
         src_peer = None if src_device == "mac" else self._require_connected_peer(src_device)
         dst_peer = None if dst_device == "mac" else self._require_connected_peer(dst_device)

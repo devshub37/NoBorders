@@ -319,21 +319,78 @@ def register_storage_handlers(rpc: RpcPeer, storage: LocalStorageProvider) -> No
     rpc.on_request("fs.thumbnail", fs_thumbnail)
 
 
+DEFAULT_CHUNK_SIZE = 1048576
+PIPELINE_CONCURRENCY = 4
+
+
+async def stream_remote_file_range(
+    rpc: RpcPeer,
+    vpath: str,
+    start: int = 0,
+    end: Optional[int] = None,
+    *,
+    chunk_size: int = DEFAULT_CHUNK_SIZE,
+    concurrency: int = PIPELINE_CONCURRENCY,
+):
+    """Yield ordered bytes from a remote RpcPeer using pipelined concurrent chunk reads."""
+    if end is not None and end < start:
+        return
+
+    offset = start
+    if end is None:
+        first = await rpc.call("fs.read_chunk", {"path": vpath, "offset": offset, "length": chunk_size})
+        chunk0 = base64.b64decode(first["data_b64"].encode("ascii"))
+        if chunk0:
+            yield chunk0
+        if first.get("eof") or not chunk0:
+            return
+        total = int(first.get("total_size") or 0)
+        offset += len(chunk0)
+        if total <= offset:
+            return
+        end = total - 1
+
+    remaining = end - offset + 1
+    if remaining <= 0:
+        return
+
+    offsets: list[tuple[int, int]] = []
+    cur = offset
+    while remaining > 0:
+        req_len = min(chunk_size, remaining)
+        offsets.append((cur, req_len))
+        cur += req_len
+        remaining -= req_len
+
+    batch_size = max(1, concurrency)
+    for i in range(0, len(offsets), batch_size):
+        batch = offsets[i : i + batch_size]
+        results = await asyncio.gather(
+            *(
+                rpc.call("fs.read_chunk", {"path": vpath, "offset": off, "length": ln})
+                for off, ln in batch
+            )
+        )
+        for res in results:
+            chunk = base64.b64decode(res["data_b64"].encode("ascii"))
+            if chunk:
+                yield chunk
+            if res.get("eof") or not chunk:
+                return
+
+
 async def read_remote_file_bytes(
     rpc: RpcPeer,
     vpath: str,
-    chunk_size: int = 262144,
+    chunk_size: int = DEFAULT_CHUNK_SIZE,
+    concurrency: int = PIPELINE_CONCURRENCY,
 ) -> bytes:
-    """Read a complete file from a remote RpcPeer in chunks."""
+    """Read a complete file from a remote RpcPeer using pipelined concurrent chunks."""
     out = bytearray()
-    offset = 0
-    while True:
-        res = await rpc.call("fs.read_chunk", {"path": vpath, "offset": offset, "length": chunk_size})
-        chunk = base64.b64decode(res["data_b64"].encode("ascii"))
+    async for chunk in stream_remote_file_range(
+        rpc, vpath, 0, None, chunk_size=chunk_size, concurrency=concurrency
+    ):
         out.extend(chunk)
-        if res.get("eof") or not chunk:
-            break
-        offset += len(chunk)
     return bytes(out)
 
 
@@ -341,9 +398,10 @@ async def write_remote_file_bytes(
     rpc: RpcPeer,
     vpath: str,
     data: bytes,
-    chunk_size: int = 262144,
+    chunk_size: int = DEFAULT_CHUNK_SIZE,
+    concurrency: int = PIPELINE_CONCURRENCY,
 ) -> dict[str, Any]:
-    """Upload bytes to a remote RpcPeer in chunks."""
+    """Upload bytes to a remote RpcPeer using 1MB chunks and concurrent pipelined writes."""
     if not data:
         return await rpc.call(
             "fs.write_chunk",
@@ -356,22 +414,48 @@ async def write_remote_file_bytes(
                 "data_b64": "",
             },
         )
-    offset = 0
     total_size = len(data)
-    last_stat: dict[str, Any] = {}
+    slices: list[tuple[int, bytes, bool]] = []
+    offset = 0
     while offset < total_size:
         part = data[offset : offset + chunk_size]
         is_eof = (offset + len(part)) >= total_size
-        last_stat = await rpc.call(
-            "fs.write_chunk",
-            {
-                "path": vpath,
-                "offset": offset,
-                "truncate": offset == 0,
-                "eof": is_eof,
-                "total_size": total_size,
-                "data_b64": base64.b64encode(part).decode("ascii"),
-            },
-        )
+        slices.append((offset, part, is_eof))
         offset += len(part)
+
+    # First chunk truncates/creates the destination file cleanly before parallel writes.
+    first_off, first_part, first_eof = slices[0]
+    last_stat = await rpc.call(
+        "fs.write_chunk",
+        {
+            "path": vpath,
+            "offset": first_off,
+            "truncate": True,
+            "eof": first_eof,
+            "total_size": total_size,
+            "data_b64": base64.b64encode(first_part).decode("ascii"),
+        },
+    )
+
+    batch_size = max(1, concurrency)
+    for i in range(1, len(slices), batch_size):
+        batch = slices[i : i + batch_size]
+        results = await asyncio.gather(
+            *(
+                rpc.call(
+                    "fs.write_chunk",
+                    {
+                        "path": vpath,
+                        "offset": off,
+                        "truncate": False,
+                        "eof": is_eof,
+                        "total_size": total_size,
+                        "data_b64": base64.b64encode(part).decode("ascii"),
+                    },
+                )
+                for off, part, is_eof in batch
+            )
+        )
+        if results:
+            last_stat = results[-1]
     return last_stat

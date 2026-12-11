@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import email.utils
 import hashlib
 import posixpath
@@ -15,7 +14,14 @@ from typing import Any, Callable, Optional
 
 from aiohttp import web
 
-from ..core.rpc import RpcError, RpcPeer, read_remote_file_bytes, write_remote_file_bytes
+from ..core.rpc import (
+    DEFAULT_CHUNK_SIZE,
+    RpcError,
+    RpcPeer,
+    read_remote_file_bytes,
+    stream_remote_file_range,
+    write_remote_file_bytes,
+)
 from ..core.storage import LocalStorageProvider, StorageError, normalize_vpath
 
 DAV_METHODS = (
@@ -86,6 +92,29 @@ class WebDAVBridge:
         self._locks: dict[str, _LockEntry] = {}
         self._meta_files: dict[str, bytes] = {}
         self._meta_mtimes: dict[str, float] = {}
+        self._stat_cache: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+        self._stat_cache_ttl = 2.0
+
+    def _invalidate_cache(self, device_id: str) -> None:
+        if not self._stat_cache:
+            return
+        for k in [k for k in self._stat_cache if k[0] == device_id]:
+            self._stat_cache.pop(k, None)
+
+    def _get_cached_stat(self, device_id: str, vpath: str) -> Optional[dict[str, Any]]:
+        item = self._stat_cache.get((device_id, vpath))
+        if item is None:
+            return None
+        expires_at, meta = item
+        if time.monotonic() > expires_at:
+            self._stat_cache.pop((device_id, vpath), None)
+            return None
+        return meta
+
+    def _cache_stat(self, device_id: str, vpath: str, meta: dict[str, Any]) -> None:
+        if len(self._stat_cache) > 2048:
+            self._stat_cache.clear()
+        self._stat_cache[(device_id, vpath)] = (time.monotonic() + self._stat_cache_ttl, meta)
 
     def _split_target(self, url_path: str) -> tuple[str, str]:
         decoded = urllib.parse.unquote(url_path)
@@ -161,28 +190,36 @@ class WebDAVBridge:
         if peer is None:
             raise web.HTTPNotFound(text=f"Device '{device_id}' is not connected")
         out = bytearray()
-        offset = start
-        remaining = end - start + 1
-        while remaining > 0:
-            try:
-                res = await peer.rpc.call(
-                    "fs.read_chunk",
-                    {"path": vpath, "offset": offset, "length": min(262144, remaining)},
-                    timeout=45.0,
-                )
-            except RpcError as exc:
-                if exc.status == 404:
-                    raise web.HTTPNotFound(text=exc.message)
-                raise web.HTTPBadRequest(text=exc.message)
-            chunk = base64.b64decode(res["data_b64"].encode("ascii"))
-            if not chunk:
-                break
-            out.extend(chunk)
-            offset += len(chunk)
-            remaining -= len(chunk)
-            if res.get("eof"):
-                break
+        try:
+            async for chunk in stream_remote_file_range(
+                peer.rpc, vpath, start, end, chunk_size=DEFAULT_CHUNK_SIZE
+            ):
+                out.extend(chunk)
+        except RpcError as exc:
+            if exc.status == 404:
+                raise web.HTTPNotFound(text=exc.message)
+            raise web.HTTPBadRequest(text=exc.message)
         return bytes(out)
+
+    async def _stream_file_range(self, device_id: str, vpath: str, start: int, end: int):
+        if end < start:
+            return
+        if device_id == "mac":
+            for chunk in self.mac_storage.iter_file_range(vpath, start, end, chunk_size=DEFAULT_CHUNK_SIZE):
+                yield chunk
+            return
+        peer = self.get_peer(device_id)
+        if peer is None:
+            raise web.HTTPNotFound(text=f"Device '{device_id}' is not connected")
+        try:
+            async for chunk in stream_remote_file_range(
+                peer.rpc, vpath, start, end, chunk_size=DEFAULT_CHUNK_SIZE
+            ):
+                yield chunk
+        except RpcError as exc:
+            if exc.status == 404:
+                raise web.HTTPNotFound(text=exc.message)
+            raise web.HTTPBadRequest(text=exc.message)
 
     async def _read_file(self, device_id: str, vpath: str) -> bytes:
         if device_id == "mac":
@@ -328,18 +365,22 @@ class WebDAVBridge:
             if method in {"GET", "HEAD"}:
                 return await self._handle_get(request, device_id, vpath, head_only=(method == "HEAD"))
             if method == "PUT":
+                self._invalidate_cache(device_id)
                 return await self._handle_put(request, device_id, vpath)
             if method == "MKCOL":
                 if not device_id or not vpath:
                     raise web.HTTPForbidden()
+                self._invalidate_cache(device_id)
                 await self._fs_call(device_id, "fs.mkdir", {"path": vpath, "exist_ok": True})
                 return web.Response(status=201)
             if method == "DELETE":
                 if not device_id or not vpath:
                     raise web.HTTPForbidden()
+                self._invalidate_cache(device_id)
                 await self._fs_call(device_id, "fs.delete", {"path": vpath, "to_trash": False})
                 return web.Response(status=204)
             if method in {"MOVE", "COPY"}:
+                self._invalidate_cache(device_id)
                 return await self._handle_move_or_copy(request, device_id, vpath, is_move=(method == "MOVE"))
             if method == "PROPPATCH":
                 xml_bytes = self._build_propfind_xml(
@@ -419,6 +460,8 @@ class WebDAVBridge:
             responses.append((self._href(device_id, "", True), root_meta))
             if depth != "0":
                 for entry in entries:
+                    if entry.get("path"):
+                        self._cache_stat(device_id, entry["path"], entry)
                     responses.append(
                         (
                             self._href(device_id, entry["path"], bool(entry.get("is_dir"))),
@@ -428,12 +471,17 @@ class WebDAVBridge:
             body = self._build_propfind_xml(responses)
             return web.Response(status=207, body=body, content_type="application/xml", charset="utf-8")
 
-        meta = await self._fs_call(device_id, "fs.stat", {"path": vpath})
+        meta = self._get_cached_stat(device_id, vpath) if depth == "0" else None
+        if meta is None:
+            meta = await self._fs_call(device_id, "fs.stat", {"path": vpath})
+            self._cache_stat(device_id, vpath, meta)
         is_dir = bool(meta.get("is_dir"))
         responses.append((self._href(device_id, vpath, is_dir), meta))
         if is_dir and depth != "0":
             listing = await self._fs_call(device_id, "fs.list", {"path": vpath})
             for entry in listing.get("entries", []):
+                if entry.get("path"):
+                    self._cache_stat(device_id, entry["path"], entry)
                 responses.append(
                     (
                         self._href(device_id, entry["path"], bool(entry.get("is_dir"))),
@@ -450,10 +498,13 @@ class WebDAVBridge:
         vpath: str,
         *,
         head_only: bool,
-    ) -> web.Response:
+    ) -> web.StreamResponse:
         if not device_id or not vpath:
             return web.Response(status=200, text="NoBorders WebDAV Endpoint\n")
-        meta = await self._fs_call(device_id, "fs.stat", {"path": vpath})
+        meta = self._get_cached_stat(device_id, vpath)
+        if meta is None:
+            meta = await self._fs_call(device_id, "fs.stat", {"path": vpath})
+            self._cache_stat(device_id, vpath, meta)
         if meta.get("is_dir"):
             return web.Response(status=200, text=f"Collection: {meta.get('name')}\n")
 
@@ -468,6 +519,9 @@ class WebDAVBridge:
             headers["Content-Length"] = str(size)
             return web.Response(status=200, headers=headers, content_type=mime)
 
+        start = 0
+        end = size - 1 if size > 0 else -1
+        status = 200
         range_hdr = request.headers.get("Range")
         if range_hdr and range_hdr.startswith("bytes=") and size > 0:
             spec = range_hdr[6:].split(",")[0].strip()
@@ -477,18 +531,19 @@ class WebDAVBridge:
             if start >= size or start < 0 or end < start:
                 return web.Response(status=416, headers={"Content-Range": f"bytes */{size}"})
             end = max(start, min(end, size - 1))
-            data = await self._read_file_range(device_id, vpath, start, end)
-            headers["Content-Range"] = f"bytes {start}-{start + max(0, len(data) - 1)}/{size}"
-            headers["Content-Length"] = str(len(data))
-            return web.Response(
-                status=206,
-                body=data,
-                headers=headers,
-                content_type=mime,
-            )
+            status = 206
+            headers["Content-Range"] = f"bytes {start}-{end}/{size}"
 
-        data = await self._read_file(device_id, vpath)
-        return web.Response(status=200, body=data, headers=headers, content_type=mime)
+        content_len = (end - start + 1) if (size > 0 and end >= start) else 0
+        headers["Content-Length"] = str(content_len)
+        resp = web.StreamResponse(status=status, headers=headers)
+        resp.content_type = mime
+        await resp.prepare(request)
+        if content_len > 0:
+            async for chunk in self._stream_file_range(device_id, vpath, start, end):
+                await resp.write(chunk)
+        await resp.write_eof()
+        return resp
 
     async def _handle_put(
         self,

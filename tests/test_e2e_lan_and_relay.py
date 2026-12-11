@@ -184,6 +184,23 @@ async def test_e2e_lan_hotspot_bidirectional_and_webdav(tmp_path: Path):
 
             async with session.request("UNLOCK", f"{dav_base}/internal/finder_test.txt", headers={"Lock-Token": lock_tok}) as r:
                 assert r.status == 204
+
+            # Multi-megabyte pipelined WebDAV PUT + streaming GET + cross-chunk Range
+            big_blob = (b"NOBORDERS-STREAM-BLOCK-" * 160_000)[:3_600_000]
+            async with session.put(f"{dav_base}/internal/big_video.bin", data=big_blob) as r:
+                assert r.status == 201
+            assert (phone_root / "big_video.bin").read_bytes() == big_blob
+
+            async with session.get(f"{dav_base}/internal/big_video.bin") as r:
+                assert r.status == 200
+                assert await r.read() == big_blob
+
+            async with session.get(
+                f"{dav_base}/internal/big_video.bin",
+                headers={"Range": "bytes=1048000-2200000"},
+            ) as r:
+                assert r.status == 206
+                assert await r.read() == big_blob[1048000 : 2200000 + 1]
     finally:
         await agent.stop()
         await hub.stop()

@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -123,7 +124,26 @@ class MainActivity : ComponentActivity() {
                                 startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
                             }
                         }
-                    }
+                    },
+                    isBatteryOptimizationIgnored = {
+                        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                        pm?.isIgnoringBatteryOptimizations(packageName) ?: true
+                    },
+                    requestIgnoreBatteryOptimization = {
+                        try {
+                            startActivity(
+                                Intent(
+                                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                    Uri.parse("package:$packageName")
+                                )
+                            )
+                        } catch (_: Exception) {
+                            try {
+                                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                            } catch (_: Exception) {}
+                        }
+                    },
+                    ensureServiceRunning = { startSyncServiceSafely() }
                 )
             }
         }
@@ -159,7 +179,10 @@ private fun formatFileSize(bytes: Long): String {
 fun NoBordersApp(
     manager: HybridConnectionManager,
     hasAllFilesPermission: () -> Boolean,
-    requestAllFilesPermission: () -> Unit
+    requestAllFilesPermission: () -> Unit,
+    isBatteryOptimizationIgnored: () -> Boolean,
+    requestIgnoreBatteryOptimization: () -> Unit,
+    ensureServiceRunning: () -> Unit
 ) {
     val ctx = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -168,6 +191,7 @@ fun NoBordersApp(
     val scope = rememberCoroutineScope()
 
     var hasPerm by remember { mutableStateOf(hasAllFilesPermission()) }
+    var batteryOk by remember { mutableStateOf(isBatteryOptimizationIgnored()) }
     var tab by remember { mutableIntStateOf(if (connState.paired) 0 else 2) }
     var macPath by remember { mutableStateOf("") }
     var searchQuery by remember { mutableStateOf("") }
@@ -192,13 +216,35 @@ fun NoBordersApp(
     }
 
     DisposableEffect(lifecycleOwner) {
+        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val syncClipFromSystem = {
+            try {
+                val txt = cm?.primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString().orEmpty()
+                if (txt.isNotBlank()) manager.pushClipboardIfNew(txt)
+            } catch (_: Exception) {}
+        }
+        val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
+            syncClipFromSystem()
+        }
+        try {
+            cm?.addPrimaryClipChangedListener(clipListener)
+        } catch (_: Exception) {}
+
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasPerm = hasAllFilesPermission()
+                batteryOk = isBatteryOptimizationIgnored()
+                if (manager.isPaired()) ensureServiceRunning()
+                syncClipFromSystem()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            try {
+                cm?.removePrimaryClipChangedListener(clipListener)
+            } catch (_: Exception) {}
+        }
     }
 
     val qrLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
@@ -482,7 +528,7 @@ fun NoBordersApp(
                     shape = RoundedCornerShape(12.dp),
                     color = NbWhite,
                     border = BorderStroke(1.dp, NbBorder),
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -499,6 +545,32 @@ fun NoBordersApp(
                             colors = ButtonDefaults.buttonColors(containerColor = NbBrown, contentColor = NbWhite),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
                         ) { Text("Allow") }
+                    }
+                }
+            }
+
+            if (!batteryOk && connState.paired) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = NbWhite,
+                    border = BorderStroke(1.dp, NbBorder),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                            Text("Keep connected in sleep", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = NbInk)
+                            Text("Disable battery limits so link stays active when locked", fontSize = 12.sp, color = NbMuted)
+                        }
+                        Button(
+                            onClick = requestIgnoreBatteryOptimization,
+                            shape = RoundedCornerShape(9.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = NbObsidian, contentColor = NbWhite),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                        ) { Text("Enable") }
                     }
                 }
             }
