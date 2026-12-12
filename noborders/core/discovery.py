@@ -1,4 +1,4 @@
-"""LAN / Mobile Hotspot IP enumeration, macOS Bonjour advertisement, and UDP discovery."""
+"""LAN / Mobile Hotspot IP enumeration, Bonjour advertisement, and UDP discovery."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 from dataclasses import dataclass
 from typing import Optional
 
@@ -21,48 +22,134 @@ class NetworkInterfaceInfo:
 
 
 def _classify_iface(iface: str, ip: str) -> str:
-    if iface.startswith("bridge"):
+    iface_low = iface.lower()
+    if (
+        iface_low.startswith("bridge")
+        or "local area connection*" in iface_low
+        or "wi-fi direct" in iface_low
+        or ip.startswith("192.168.137.")
+    ):
         return "hotspot_bridge"
-    if iface.startswith("utun") or ip.startswith("100."):
+    if (
+        iface_low.startswith("utun")
+        or "tailscale" in iface_low
+        or "wireguard" in iface_low
+        or "zerotier" in iface_low
+        or "vethernet" in iface_low
+        or "virtualbox" in iface_low
+        or "vmware" in iface_low
+        or ip.startswith("100.")
+    ):
         return "vpn_tailscale"
-    if iface in {"en0", "en1"}:
+    if (
+        iface in {"en0", "en1"}
+        or "wi-fi" in iface_low
+        or "wifi" in iface_low
+        or "wlan" in iface_low
+        or "wireless" in iface_low
+        or "ethernet" in iface_low
+    ):
         return "wifi_or_lan"
     return "other"
 
 
+def _is_usable_ipv4(ip: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return not (addr.is_loopback or addr.is_link_local or addr.is_unspecified)
+
+
+def _parse_unix_ifconfig(out: str) -> list[NetworkInterfaceInfo]:
+    results: list[NetworkInterfaceInfo] = []
+    seen_ips: set[str] = set()
+    current_iface = "unknown"
+    for line in out.splitlines():
+        m_iface = re.match(r"^([a-zA-Z0-9_.:-]+):\s+", line)
+        if m_iface:
+            current_iface = m_iface.group(1)
+            continue
+        m_inet = re.search(r"\binet\s+(\d+\.\d+\.\d+\.\d+)\b", line)
+        if m_inet:
+            ip = m_inet.group(1)
+            if _is_usable_ipv4(ip) and ip not in seen_ips:
+                seen_ips.add(ip)
+                results.append(
+                    NetworkInterfaceInfo(
+                        name=current_iface,
+                        ip=ip,
+                        kind=_classify_iface(current_iface, ip),
+                    )
+                )
+    return results
+
+
+def _parse_windows_ipconfig(out: str) -> list[NetworkInterfaceInfo]:
+    results: list[NetworkInterfaceInfo] = []
+    seen_ips: set[str] = set()
+    current_iface = "unknown"
+    for raw_line in out.splitlines():
+        line = raw_line.rstrip()
+        if not line:
+            continue
+        # Adapter headings start at column 0 and end with ':'
+        if not raw_line[0].isspace() and line.endswith(":"):
+            current_iface = line[:-1].strip()
+            continue
+        m_ipv4 = re.search(r"IPv4[^:]*:\s*(\d+\.\d+\.\d+\.\d+)", line, re.IGNORECASE)
+        if m_ipv4:
+            ip = m_ipv4.group(1)
+            if _is_usable_ipv4(ip) and ip not in seen_ips:
+                seen_ips.add(ip)
+                results.append(
+                    NetworkInterfaceInfo(
+                        name=current_iface,
+                        ip=ip,
+                        kind=_classify_iface(current_iface, ip),
+                    )
+                )
+    return results
+
+
 def get_local_ipv4_interfaces() -> list[NetworkInterfaceInfo]:
-    """Enumerate active non-loopback IPv4 addresses on macOS/Linux."""
+    """Enumerate active non-loopback IPv4 addresses on macOS, Windows, and Linux."""
     results: list[NetworkInterfaceInfo] = []
     seen_ips: set[str] = set()
 
-    try:
-        out = subprocess.check_output(["ifconfig"], text=True, stderr=subprocess.DEVNULL, timeout=2)
-        current_iface = "unknown"
-        for line in out.splitlines():
-            m_iface = re.match(r"^([a-zA-Z0-9_.:-]+):\s+", line)
-            if m_iface:
-                current_iface = m_iface.group(1)
-                continue
-            m_inet = re.search(r"\binet\s+(\d+\.\d+\.\d+\.\d+)\b", line)
-            if m_inet:
-                ip = m_inet.group(1)
-                try:
-                    addr = ipaddress.ip_address(ip)
-                except ValueError:
-                    continue
-                if addr.is_loopback or addr.is_link_local or addr.is_unspecified:
-                    continue
-                if ip not in seen_ips:
+    if sys.platform == "win32":
+        try:
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            out = subprocess.check_output(
+                ["ipconfig"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=3,
+                creationflags=flags,
+            )
+            results = _parse_windows_ipconfig(out)
+            seen_ips = {item.ip for item in results}
+        except Exception:
+            pass
+    else:
+        try:
+            out = subprocess.check_output(["ifconfig"], text=True, stderr=subprocess.DEVNULL, timeout=2)
+            results = _parse_unix_ifconfig(out)
+            seen_ips = {item.ip for item in results}
+        except Exception:
+            pass
+
+    if not results:
+        try:
+            for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+                ip = str(info[4][0])
+                if _is_usable_ipv4(ip) and ip not in seen_ips:
                     seen_ips.add(ip)
                     results.append(
-                        NetworkInterfaceInfo(
-                            name=current_iface,
-                            ip=ip,
-                            kind=_classify_iface(current_iface, ip),
-                        )
+                        NetworkInterfaceInfo(name="host", ip=ip, kind=_classify_iface("host", ip))
                     )
-    except Exception:
-        pass
+        except OSError:
+            pass
 
     if not results:
         try:
@@ -70,7 +157,7 @@ def get_local_ipv4_interfaces() -> list[NetworkInterfaceInfo]:
             sock.connect(("8.8.8.8", 80))
             ip = sock.getsockname()[0]
             sock.close()
-            if ip and not ip.startswith("127."):
+            if _is_usable_ipv4(ip):
                 results.append(NetworkInterfaceInfo(name="default", ip=ip, kind="wifi_or_lan"))
         except OSError:
             pass

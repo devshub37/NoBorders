@@ -979,14 +979,21 @@
     updatePeersList(data.peers || []);
   }
 
+  function fileManagerName() {
+    const plat = state.networkInfo?.platform || '';
+    return plat === 'windows' ? 'Explorer' : 'Finder';
+  }
+
   function updateFinderStatusUi() {
     const pill = $('finderStatusPill');
     const btn = $('btnMountFinder');
     if (!pill || !btn) return;
+    const fm = fileManagerName();
     const peer = state.peers.find((p) => p.peer_id === state.selectedPeerId);
     const mounted = Boolean(peer && peer.connected && peer.finder_mounted);
+    pill.textContent = `In ${fm}`;
     pill.classList.toggle('hidden', !mounted);
-    btn.textContent = mounted ? 'Reveal in Finder' : 'Open in Finder';
+    btn.textContent = mounted ? `Reveal in ${fm}` : `Open in ${fm}`;
   }
 
   function updatePeersList(peers) {
@@ -1602,16 +1609,17 @@
 
     $('btnMountFinder').onclick = async () => {
       if (!state.selectedPeerId) return toast('Link a phone first');
+      const fm = fileManagerName();
       try {
         const res = await apiFetch('/api/finder/mount', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ device_id: state.selectedPeerId, open: true }),
         });
-        toast(res.mounted_path ? 'Opened in Finder' : res.instructions);
+        toast(res.mounted_path ? `Opened in ${fm}` : res.instructions);
         refreshPeers();
       } catch (err) {
-        toast('Finder error: ' + err.message);
+        toast(`${fm} error: ` + err.message);
       }
     };
 

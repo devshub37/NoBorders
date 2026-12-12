@@ -77,6 +77,17 @@ def build_icns(output_icns: Path) -> None:
             )
 
 
+def build_ico(output_ico: Path) -> None:
+    """Generate a multi-resolution Windows .ico icon for NoBorders."""
+    master = _draw_master_icon(512)
+    output_ico.parent.mkdir(parents=True, exist_ok=True)
+    sizes = [(256, 256), (128, 128), (64, 64), (48, 48), (32, 32), (16, 16)]
+    master.save(output_ico, format="ICO", sizes=sizes)
+
+
 if __name__ == "__main__":
     out = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("AppIcon.icns")
-    build_icns(out)
+    if out.suffix.lower() == ".ico":
+        build_ico(out)
+    else:
+        build_icns(out)

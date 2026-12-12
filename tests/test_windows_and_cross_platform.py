@@ -1,0 +1,221 @@
+"""Cross-platform unit tests covering Windows & iOS compatibility helpers."""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+from pathlib import Path
+
+from noborders.core.config import RootSpec, default_host_roots
+from noborders.core.discovery import _classify_iface, _parse_unix_ifconfig, _parse_windows_ipconfig
+from noborders.core.storage import LocalStorageProvider
+from noborders.mac.app.make_icon import build_ico
+from noborders.mac.clipboard import ClipboardManager
+from noborders.mac.server import MacHubServer
+from noborders.windows.app import (
+    CustomRootEntry,
+    DesktopSettings,
+    HubController,
+    build_app_icon_image,
+    build_qr_pil_image,
+    build_qr_target_url,
+)
+
+
+def test_parse_windows_ipconfig_filters_and_prioritizes():
+    sample = """
+Windows IP Configuration
+
+
+Ethernet adapter Ethernet:
+
+   Connection-specific DNS Suffix  . :
+   Link-local IPv6 Address . . . . . : fe80::1%12
+   Autoconfiguration IPv4 Address. . : 169.254.22.18
+   IPv4 Address. . . . . . . . . . . : 192.168.1.44(Preferred)
+   Subnet Mask . . . . . . . . . . . : 255.255.255.0
+
+Wireless LAN adapter Wi-Fi:
+
+   Media State . . . . . . . . . . . : Media disconnected
+
+Wireless LAN adapter Local Area Connection* 10:
+
+   IPv4 Address. . . . . . . . . . . : 192.168.137.1
+
+Ethernet adapter Tailscale:
+
+   IPv4 Address. . . . . . . . . . . : 100.90.12.34
+"""
+    parsed = _parse_windows_ipconfig(sample)
+    by_ip = {item.ip: item for item in parsed}
+    assert "169.254.22.18" not in by_ip
+    assert by_ip["192.168.1.44"].kind == "wifi_or_lan"
+    assert by_ip["192.168.137.1"].kind == "hotspot_bridge"
+    assert by_ip["100.90.12.34"].kind == "vpn_tailscale"
+
+
+def test_parse_unix_ifconfig_classification():
+    sample = """
+lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384
+\tinet 127.0.0.1 netmask 0xff000000
+en0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+\tinet 192.168.0.105 netmask 0xffffff00 broadcast 192.168.0.255
+bridge100: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+\tinet 172.20.10.2 netmask 0xfffffff0 broadcast 172.20.10.15
+utun4: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1380
+\tinet 100.64.0.5 --> 100.64.0.5 netmask 0xffffffff
+"""
+    parsed = _parse_unix_ifconfig(sample)
+    by_ip = {item.ip: item for item in parsed}
+    assert "127.0.0.1" not in by_ip
+    assert by_ip["192.168.0.105"].kind == "wifi_or_lan"
+    assert by_ip["172.20.10.2"].kind == "hotspot_bridge"
+    assert by_ip["100.64.0.5"].kind == "vpn_tailscale"
+    assert _classify_iface("vEthernet (Default Switch)", "172.24.16.1") == "vpn_tailscale"
+
+
+def test_parse_windows_net_use_and_remote_matching():
+    sample = """
+New connections will be remembered.
+
+Status       Local     Remote                    Network
+
+-------------------------------------------------------------------------------
+OK           Z:        \\\\127.0.0.1@8769\\DavWWWRoot\\webdav\\peer123
+                                                Web Client Network
+Disconnected Y:        http://127.0.0.1:8769/webdav/peer456/
+                                                Web Client Network
+The command completed successfully.
+"""
+    mounts = MacHubServer._parse_windows_net_use(sample)
+    assert mounts["Z:\\"] == "\\\\127.0.0.1@8769\\DavWWWRoot\\webdav\\peer123"
+    assert mounts["Y:\\"] == "http://127.0.0.1:8769/webdav/peer456/"
+
+    assert (
+        MacHubServer._extract_win32_drive(
+            "Drive Z: is now connected to http://127.0.0.1:8769/webdav/peer123/."
+        )
+        == "Z:"
+    )
+    assert MacHubServer._extract_win32_drive("Connected http://127.0.0.1:8769/webdav/abc") is None
+
+    assert MacHubServer._win_remote_matches_url(
+        mounts["Z:\\"], "http://127.0.0.1:8769/webdav/peer123/"
+    )
+    assert not MacHubServer._win_remote_matches_url(
+        mounts["Z:\\"], "http://127.0.0.1:8769/webdav/other/"
+    )
+    assert (
+        MacHubServer._win32_unc_for_webdav("http://127.0.0.1:8769/webdav/peer123/")
+        == "\\\\127.0.0.1@8769\\DavWWWRoot\\webdav\\peer123"
+    )
+
+
+def test_desktop_settings_qr_and_ico_generation(tmp_path: Path):
+    custom_dir = tmp_path / "SharedStuff"
+    custom_dir.mkdir()
+
+    settings = DesktopSettings(
+        relay_url="wss://relay.example.com",
+        device_name="Workstation",
+        auto_mount_finder=True,
+        custom_roots=[CustomRootEntry(id="custom_shared", name="SharedStuff", path=str(custom_dir))],
+    )
+    settings.save(tmp_path)
+    loaded = DesktopSettings.load(tmp_path)
+    assert loaded.relay_url == "wss://relay.example.com"
+    assert loaded.device_name == "Workstation"
+    assert loaded.custom_roots[0].name == "SharedStuff"
+
+    pairing = {
+        "pair_token": "tok_abc",
+        "qr_lan_url": "http://192.168.1.50:8765/?pair_token=tok_abc",
+        "qr_relay_url": "https://relay.example.com/r/mac1/?pair_token=tok_abc",
+        "relay_web_url": "https://relay.example.com/r/mac1",
+    }
+    assert (
+        build_qr_target_url(
+            "lan",
+            selected_lan_url="http://192.168.137.1:8765/",
+            pairing=pairing,
+            fallback_local_url="http://127.0.0.1:8765",
+        )
+        == "http://192.168.137.1:8765/?pair_token=tok_abc"
+    )
+    assert (
+        build_qr_target_url(
+            "relay",
+            selected_lan_url=None,
+            pairing=pairing,
+            fallback_local_url="http://127.0.0.1:8765",
+        )
+        == "https://relay.example.com/r/mac1/?pair_token=tok_abc"
+    )
+    assert (
+        build_qr_target_url(
+            "get_app",
+            selected_lan_url="http://192.168.1.50:8765",
+            pairing=pairing,
+            fallback_local_url="http://127.0.0.1:8765",
+        )
+        == "http://192.168.1.50:8765/?get_app=1"
+    )
+
+    qr_img = build_qr_pil_image("http://192.168.1.50:8765/?pair_token=tok_abc", size=180)
+    assert qr_img.size == (180, 180)
+    assert build_app_icon_image(64).size == (64, 64)
+
+    ico_path = tmp_path / "NoBorders.ico"
+    build_ico(ico_path)
+    assert ico_path.exists() and ico_path.stat().st_size > 100
+
+
+def test_hub_controller_starts_and_stops_cleanly(tmp_path: Path):
+    ctrl = HubController(state_dir=tmp_path, port=0, tls_port=0, webdav_port=-1, enable_bonjour=False)
+    ctrl.start()
+    try:
+        snap = ctrl.snapshot()
+        assert snap["online"] is True
+        assert snap["port"] > 0
+        assert len(snap["pairing"]["pin"]) == 6
+        expected_plat = "windows" if sys.platform == "win32" else ("macos" if sys.platform == "darwin" else sys.platform)
+        assert snap["platform"] == expected_plat
+    finally:
+        ctrl.stop()
+
+
+def test_storage_trash_and_host_roots(tmp_path: Path):
+    root_dir = tmp_path / "root"
+    trash_dir = tmp_path / "trash"
+    root_dir.mkdir()
+    sample = root_dir / "note.txt"
+    sample.write_text("hello world", encoding="utf-8")
+
+    storage = LocalStorageProvider([RootSpec(id="test", name="Test", path=root_dir)], trash_dir=trash_dir)
+    res = storage.delete("test/note.txt", to_trash=True)
+    assert res["trashed_to"] == "note.txt"
+    assert not sample.exists()
+    assert (trash_dir / "note.txt").exists()
+
+    host_roots = default_host_roots()
+    assert any(r.id == "home" for r in host_roots)
+
+
+async def test_clipboard_manager_history_dedup():
+    events: list[str] = []
+
+    async def on_change(entry):
+        events.append(entry.text)
+
+    cm = ClipboardManager(
+        local_device_id="hub1",
+        local_device_name="Hub",
+        sync_system=False,
+        on_change=on_change,
+    )
+    e1 = await cm.set_clipboard("first text", update_system=False, broadcast=True)
+    e2 = await cm.set_clipboard("first text", update_system=False, broadcast=True)
+    assert e1.id == e2.id
+    assert len(events) == 1
+    _ = asyncio.get_running_loop()

@@ -7,7 +7,10 @@ import base64
 import io
 import json
 import mimetypes
+import os
+import re
 import secrets
+import shutil
 import ssl
 import subprocess
 import sys
@@ -40,7 +43,12 @@ from .clipboard import ClipboardEntry, ClipboardManager
 from .relay_client import RelayTunnelClient, RelayTunnelTransport
 from .webdav import WebDAVBridge
 
-WEB_STATIC_DIR = Path(__file__).resolve().parent.parent / "web"
+_MEIPASS = getattr(sys, "_MEIPASS", None)
+WEB_STATIC_DIR = (
+    Path(_MEIPASS) / "noborders" / "web"
+    if _MEIPASS and (Path(_MEIPASS) / "noborders" / "web").exists()
+    else Path(__file__).resolve().parent.parent / "web"
+)
 PRINCIPAL_KEY: web.RequestKey[dict[str, Any]] = web.RequestKey("principal", dict)
 
 
@@ -75,7 +83,7 @@ class MacHubServer:
         self.identity = DeviceIdentity.load_or_create(
             self.config.state_dir,
             device_name=self.config.device_name,
-            platform="macos",
+            platform="windows" if sys.platform == "win32" else ("macos" if sys.platform == "darwin" else sys.platform),
         )
         self.pair_store = PairStore(self.config.state_dir, self.identity)
         self.storage = LocalStorageProvider(self.config.roots)
@@ -163,8 +171,11 @@ class MacHubServer:
             )
             await self._webdav_site.start()
             self.bound_webdav_port = self._site_port(self._webdav_site, self.config.webdav_port)
-            if self.config.auto_mount_finder and self.bound_webdav_port and sys.platform == "darwin":
-                await asyncio.to_thread(self._cleanup_stale_finder_mounts_sync, self.config.finder_drives_dir)
+            if self.config.auto_mount_finder and self.bound_webdav_port:
+                if sys.platform == "darwin":
+                    await asyncio.to_thread(self._cleanup_stale_finder_mounts_sync, self.config.finder_drives_dir)
+                elif sys.platform == "win32":
+                    await asyncio.to_thread(self._cleanup_stale_windows_mounts_sync, self.bound_webdav_port)
 
         if self.config.enable_bonjour:
             self._bonjour = BonjourAdvertiser(
@@ -546,6 +557,7 @@ class MacHubServer:
             {
                 "mac_id": self.identity.device_id,
                 "mac_name": self.identity.device_name,
+                "platform": self.identity.platform,
                 "port": self.bound_port,
                 "tls_port": self.bound_tls_port,
                 "webdav_base": webdav_base,
@@ -562,7 +574,79 @@ class MacHubServer:
         )
 
     @staticmethod
+    def _win32_creation_flags() -> int:
+        return getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+
+    @staticmethod
+    def _extract_win32_drive(text: str) -> Optional[str]:
+        m = re.search(r"(?<![A-Za-z0-9_])([A-Za-z]:)(?=$|[\s\\/.])", text)
+        return m.group(1).upper() if m else None
+
+    @staticmethod
+    def _parse_windows_net_use(output: str) -> dict[str, str]:
+        """Parse `net use` output into {drive_root: remote_target}."""
+        mounts: dict[str, str] = {}
+        pending_remote = ""
+        for raw_line in output.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            m = re.search(r"(?<![A-Za-z0-9_])([A-Za-z]:)\s+(\S+)", line)
+            if m:
+                drive = f"{m.group(1).upper()}\\"
+                remote = m.group(2)
+                if "webdav" in remote.lower() or "davwwwroot" in remote.lower():
+                    mounts[drive] = remote
+                    pending_remote = ""
+                    continue
+            low = line.lower()
+            if (low.startswith("http://") or low.startswith("https://") or low.startswith("\\\\")) and (
+                "webdav" in low or "davwwwroot" in low
+            ):
+                pending_remote = line.split()[0]
+            elif pending_remote:
+                drv = MacHubServer._extract_win32_drive(line)
+                if drv:
+                    mounts[f"{drv}\\"] = pending_remote
+                pending_remote = ""
+        return mounts
+
+    @staticmethod
+    def _win_remote_matches_url(remote: str, webdav_url: str) -> bool:
+        parsed = urllib.parse.urlparse(webdav_url)
+        target_path = parsed.path.rstrip("/").lower()
+        norm_remote = remote.replace("\\", "/").rstrip("/").lower()
+        if not target_path or target_path not in norm_remote:
+            return False
+        if parsed.port is not None:
+            port_str = str(parsed.port)
+            if f":{port_str}/" not in norm_remote and f"@{port_str}/" not in norm_remote:
+                return False
+        return norm_remote.endswith(target_path)
+
+    @staticmethod
+    def _win32_unc_for_webdav(webdav_url: str) -> Optional[str]:
+        parsed = urllib.parse.urlparse(webdav_url)
+        if not parsed.hostname or not parsed.port:
+            return None
+        tail = parsed.path.strip("/").replace("/", "\\")
+        return f"\\\\{parsed.hostname}@{parsed.port}\\DavWWWRoot\\{tail}"
+
+    @staticmethod
     def _parse_webdav_mounts() -> dict[str, str]:
+        if sys.platform == "win32":
+            try:
+                res = subprocess.run(
+                    ["net", "use"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    check=False,
+                    creationflags=MacHubServer._win32_creation_flags(),
+                )
+                return MacHubServer._parse_windows_net_use(res.stdout)
+            except Exception:
+                return {}
         if sys.platform != "darwin":
             return {}
         try:
@@ -583,6 +667,18 @@ class MacHubServer:
 
     @staticmethod
     def _unmount_path_sync(mount_point: Path) -> None:
+        if sys.platform == "win32":
+            drive = str(mount_point).rstrip("\\")
+            if drive:
+                subprocess.run(
+                    ["net", "use", drive, "/delete", "/yes"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    check=False,
+                    creationflags=MacHubServer._win32_creation_flags(),
+                )
+            return
         if sys.platform != "darwin":
             return
         resolved = str(mount_point.resolve()) if mount_point.exists() else str(mount_point)
@@ -603,7 +699,8 @@ class MacHubServer:
         if not device_id:
             return "NoBorders Devices"
         if device_id == "mac":
-            return f"{self.identity.device_name} (Mac)"
+            host_tag = "Windows" if sys.platform == "win32" else "Mac"
+            return f"{self.identity.device_name} ({host_tag})"
         peer = self.connected_peers.get(device_id)
         if peer is None:
             return device_id
@@ -621,6 +718,15 @@ class MacHubServer:
 
     @staticmethod
     def _is_path_webdav_mounted_sync(mount_point: Path) -> bool:
+        if sys.platform == "win32":
+            mounts = MacHubServer._parse_webdav_mounts()
+            raw = str(mount_point).rstrip("\\").lower()
+            for drv, remote in mounts.items():
+                if drv.rstrip("\\").lower() == raw:
+                    return True
+                if remote.rstrip("\\").lower() == raw:
+                    return True
+            return False
         if sys.platform != "darwin":
             return False
         mounts = MacHubServer._parse_webdav_mounts()
@@ -630,6 +736,18 @@ class MacHubServer:
         except OSError:
             resolved_str = target_str
         return resolved_str in mounts or target_str in mounts
+
+    @staticmethod
+    def _cleanup_stale_windows_mounts_sync(webdav_port: int = 8769) -> None:
+        if sys.platform != "win32":
+            return
+        for drv, remote in list(MacHubServer._parse_webdav_mounts().items()):
+            norm_remote = remote.replace("\\", "/").lower()
+            if (
+                f":{webdav_port}/webdav" in norm_remote
+                or f"@{webdav_port}/davwwwroot/webdav" in norm_remote
+            ):
+                MacHubServer._unmount_path_sync(Path(drv))
 
     @staticmethod
     def _cleanup_stale_finder_mounts_sync(drives_dir: Path) -> None:
@@ -651,6 +769,50 @@ class MacHubServer:
         if mount_point is None:
             return
         await asyncio.to_thread(self._unmount_path_sync, mount_point)
+
+    @staticmethod
+    def _mount_win32_webdav_sync(
+        webdav_url: str,
+        prev_path: Optional[Path],
+    ) -> tuple[bool, Optional[Path], Optional[str]]:
+        mounts = MacHubServer._parse_webdav_mounts()
+        for drv, remote in mounts.items():
+            if MacHubServer._win_remote_matches_url(remote, webdav_url):
+                return True, Path(drv), None
+        if prev_path is not None:
+            MacHubServer._unmount_path_sync(prev_path)
+
+        candidates = [webdav_url]
+        unc = MacHubServer._win32_unc_for_webdav(webdav_url)
+        if unc:
+            candidates.append(unc)
+
+        last_err = "Windows WebClient service unavailable"
+        for target in candidates:
+            try:
+                res = subprocess.run(
+                    ["net", "use", "*", target, "/persistent:no"],
+                    capture_output=True,
+                    text=True,
+                    timeout=12,
+                    creationflags=MacHubServer._win32_creation_flags(),
+                )
+                if res.returncode == 0:
+                    drv_token = MacHubServer._extract_win32_drive(res.stdout)
+                    if drv_token:
+                        return True, Path(f"{drv_token}\\"), None
+                    refreshed = MacHubServer._parse_webdav_mounts()
+                    for drv, remote in refreshed.items():
+                        if MacHubServer._win_remote_matches_url(remote, webdav_url):
+                            return True, Path(drv), None
+                    if unc:
+                        return True, Path(unc), None
+                err = (res.stderr or res.stdout or "").strip()
+                if err:
+                    last_err = err
+            except Exception as exc:
+                last_err = str(exc)
+        return False, None, f"{last_err} (ensure Windows 'WebClient' service is running)"
 
     @staticmethod
     def _mount_webdav_sync(folder_name: str, webdav_url: str, mount_point: Path, prev_path: Optional[Path]) -> tuple[bool, Optional[str]]:
@@ -719,16 +881,45 @@ class MacHubServer:
                         )
                 elif mount_error:
                     self._last_mount_errors[device_id] = mount_error
+        elif sys.platform == "win32":
+            async with self._finder_mount_lock:
+                prev_path = self._mounted_finder_paths.get(device_id)
+                ok, mount_point, mount_error = await asyncio.to_thread(
+                    self._mount_win32_webdav_sync,
+                    webdav_url,
+                    prev_path,
+                )
+                if ok and mount_point is not None:
+                    self._mounted_finder_paths[device_id] = mount_point
+                    self._last_mount_errors.pop(device_id, None)
+                    mounted_path = str(mount_point)
+                    if open_window:
+                        explorer_bin = shutil.which("explorer.exe") or os.path.join(
+                            os.environ.get("SystemRoot", r"C:\Windows"), "explorer.exe"
+                        )
+                        subprocess.Popen(
+                            [explorer_bin, str(mount_point)],
+                            creationflags=self._win32_creation_flags(),
+                        )
+                elif mount_error:
+                    self._last_mount_errors[device_id] = mount_error
+
+        if sys.platform == "win32":
+            unc_hint = self._win32_unc_for_webdav(webdav_url) or webdav_url
+            default_instructions = f"In Windows File Explorer press Ctrl+L and open: {unc_hint}"
+            opened_label = f"Opened in File Explorer at {mounted_path}" if mounted_path else default_instructions
+        else:
+            opened_label = (
+                f"Opened in Finder at {mounted_path}"
+                if mounted_path
+                else f"In macOS Finder press Cmd+K and connect to: {webdav_url}"
+            )
 
         return {
             "webdav_url": webdav_url,
             "mounted_path": mounted_path,
             "error": mount_error,
-            "instructions": (
-                f"Opened in Finder at {mounted_path}"
-                if mounted_path
-                else f"In macOS Finder press Cmd+K and connect to: {webdav_url}"
-            ),
+            "instructions": opened_label,
         }
 
     async def _auto_mount_peer_task(self, peer_id: str) -> None:
@@ -772,7 +963,7 @@ class MacHubServer:
         body = await request.json() if request.can_read_body else {}
         device_id = body.get("device_id", "")
         open_window = bool(body.get("open", True)) and self._is_direct_loopback(request)
-        if sys.platform != "darwin" or not self._is_direct_loopback(request):
+        if sys.platform not in {"darwin", "win32"} or not self._is_direct_loopback(request):
             if device_id and device_id != "mac" and device_id not in self.connected_peers:
                 return web.json_response({"error": "peer_offline", "message": "Phone is not connected"}, status=404)
             suffix = f"{device_id}/" if device_id else ""
@@ -781,7 +972,11 @@ class MacHubServer:
                 {
                     "webdav_url": webdav_url,
                     "mounted_path": str(self._mounted_finder_paths[device_id]) if device_id in self._mounted_finder_paths else None,
-                    "instructions": f"In macOS Finder press Cmd+K and connect to: {webdav_url}",
+                    "instructions": (
+                        f"In Windows File Explorer connect to: {self._win32_unc_for_webdav(webdav_url) or webdav_url}"
+                        if sys.platform == "win32"
+                        else f"In macOS Finder press Cmd+K and connect to: {webdav_url}"
+                    ),
                 }
             )
         res = await self.mount_peer_in_finder(device_id, open_window=open_window)
@@ -804,7 +999,7 @@ class MacHubServer:
         body = await request.json() if request.can_read_body else {}
         if "auto_mount_finder" in body:
             self.config.auto_mount_finder = bool(body["auto_mount_finder"])
-            if self.config.auto_mount_finder and self.bound_webdav_port and sys.platform == "darwin":
+            if self.config.auto_mount_finder and self.bound_webdav_port and sys.platform in {"darwin", "win32"}:
                 for pid in list(self.connected_peers.keys()):
                     asyncio.create_task(self._auto_mount_peer_task(pid))
         await self._broadcast_browser_event(
@@ -1403,7 +1598,7 @@ class MacHubServer:
             return {
                 "device_id": self.identity.device_id,
                 "device_name": self.identity.device_name,
-                "platform": "macos",
+                "platform": self.identity.platform,
                 "roots": self.storage.list_roots_entries(),
             }
 
@@ -1466,7 +1661,7 @@ class MacHubServer:
         )
         self.connected_peers[peer.peer_id] = conn
         await self._broadcast_browser_event("peers.changed", {"peers": self._peers_payload()})
-        if self.config.auto_mount_finder and self.bound_webdav_port and sys.platform == "darwin":
+        if self.config.auto_mount_finder and self.bound_webdav_port and sys.platform in {"darwin", "win32"}:
             asyncio.create_task(self._auto_mount_peer_task(peer.peer_id))
         return conn
 
@@ -1702,7 +1897,11 @@ class MacHubServer:
                 if "__pycache__" in parts or item.suffix in {".pyc", ".apk"}:
                     continue
                 rel_pos = rel.as_posix()
-                if rel_pos.endswith("menubar/NoBordersMenu") or rel_pos.startswith("noborders/mac/app/"):
+                if (
+                    rel_pos.endswith("menubar/NoBordersMenu")
+                    or rel_pos.startswith("noborders/mac/app/")
+                    or rel_pos.startswith("noborders/windows/")
+                ):
                     continue
                 tf.add(item, arcname=rel_pos)
         return web.Response(

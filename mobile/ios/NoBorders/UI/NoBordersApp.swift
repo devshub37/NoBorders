@@ -1,14 +1,21 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
 @main
 struct NoBordersApp: App {
     @StateObject private var manager = HybridConnectionManager()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
             ContentView()
                 .environmentObject(manager)
+                .onChange(of: scenePhase) { phase in
+                    if phase == .active {
+                        Task {
+                            await manager.syncClipboardIfChanged()
+                        }
+                    }
+                }
         }
     }
 }

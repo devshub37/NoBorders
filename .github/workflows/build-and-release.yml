@@ -28,6 +28,31 @@ jobs:
           python -m pyflakes noborders tests
           pytest -v
 
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e . pytest pytest-asyncio pyflakes pyinstaller
+      - name: Lint and test on Windows
+        run: |
+          python -m pyflakes noborders tests
+          pytest -v
+      - name: Build NoBorders-Windows.exe
+        shell: cmd
+        run: |
+          python noborders\mac\app\make_icon.py dist\NoBorders.ico
+          pyinstaller --noconfirm --onefile --windowed --name NoBorders-Windows --icon dist\NoBorders.ico --add-data "noborders/web;noborders/web" scripts\windows_entry.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NoBorders-Windows-App
+          path: dist/NoBorders-Windows.exe
+
   build-android:
     runs-on: ubuntu-latest
     steps:
@@ -78,9 +103,34 @@ jobs:
           name: NoBorders-macOS-App
           path: dist/NoBorders-macOS.zip
 
+  build-ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          cd mobile/ios
+          xcodegen generate
+      - name: Build iOS Simulator app
+        working-directory: mobile/ios
+        run: |
+          xcodebuild -project NoBorders.xcodeproj -scheme NoBorders -configuration Release -destination "generic/platform=iOS Simulator" CODE_SIGNING_ALLOWED=NO build
+      - name: Build unsigned iOS device IPA
+        working-directory: mobile/ios
+        run: |
+          xcodebuild -project NoBorders.xcodeproj -scheme NoBorders -configuration Release -sdk iphoneos -derivedDataPath build_ios CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+          mkdir -p ../../dist Payload
+          cp -R build_ios/Build/Products/Release-iphoneos/NoBorders.app Payload/
+          zip -qry ../../dist/NoBorders-iOS-Unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NoBorders-iOS-App
+          path: dist/NoBorders-iOS-Unsigned.ipa
+
   publish-release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test-python, build-android, build-macos]
+    needs: [test-python, build-windows, build-android, build-macos, build-ios]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -93,3 +143,5 @@ jobs:
           files: |
             artifacts/NoBorders-Android-APK/NoBorders.apk
             artifacts/NoBorders-macOS-App/NoBorders-macOS.zip
+            artifacts/NoBorders-Windows-App/NoBorders-Windows.exe
+            artifacts/NoBorders-iOS-App/NoBorders-iOS-Unsigned.ipa

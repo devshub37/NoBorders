@@ -51,6 +51,16 @@ final class StorageRpcHandler {
         }
     }
 
+    func removeSharedFolder(id: String) {
+        if let url = activeSecurityURLs.removeValue(forKey: id) {
+            url.stopAccessingSecurityScopedResource()
+        }
+        sharedFolders.removeAll { $0.id == id }
+        if let encoded = try? JSONEncoder().encode(sharedFolders) {
+            UserDefaults.standard.set(encoded, forKey: bookmarksKey)
+        }
+    }
+
     private func roots() -> [(id: String, name: String, url: URL)] {
         var list: [(String, String, URL)] = [
             ("iphone_docs", "iPhone NoBorders Folder", documentsRoot())
@@ -110,7 +120,7 @@ final class StorageRpcHandler {
         let ctime = vals?.creationDate?.timeIntervalSince1970 ?? mtime
         let ext = isDir || url.pathExtension.isEmpty ? "" : ".\(url.pathExtension.lowercased())"
         let mime = guessMime(url, isDir: isDir)
-        let imageExts: Set<String> = [".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic"]
+        let imageExts: Set<String> = [".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".heif"]
         let textExts: Set<String> = [".txt", ".md", ".json", ".yaml", ".yml", ".py", ".js", ".ts", ".swift", ".kt", ".html", ".css", ".csv", ".log"]
         let editable = !isDir && size <= 5 * 1024 * 1024 && (mime.hasPrefix("text/") || textExts.contains(ext) || mime == "application/json")
         return [
@@ -137,6 +147,78 @@ final class StorageRpcHandler {
         }
     }
 
+    private func searchFiles(query: String, rootVPath: String, limit: Int) throws -> [[String: Any]] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if q.isEmpty { return [] }
+
+        let scanTargets: [(vpath: String, url: URL)]
+        let normRoot = try normalizeVPath(rootVPath)
+        if normRoot.isEmpty {
+            scanTargets = roots().map { ($0.id, $0.url.standardizedFileURL) }
+        } else {
+            let (norm, url) = try resolve(normRoot)
+            scanTargets = [(norm, url)]
+        }
+
+        var results: [[String: Any]] = []
+        let fm = FileManager.default
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey]
+
+        for (baseVPath, baseUrl) in scanTargets {
+            guard let enumerator = fm.enumerator(
+                at: baseUrl,
+                includingPropertiesForKeys: keys,
+                options: [.skipsHiddenFiles, .skipsPackageDescendants]
+            ) else { continue }
+
+            let basePath = baseUrl.standardizedFileURL.path
+            for case let fileURL as URL in enumerator {
+                let vals = try? fileURL.resourceValues(forKeys: Set(keys))
+                if vals?.isSymbolicLink == true {
+                    enumerator.skipDescendants()
+                    continue
+                }
+                let name = fileURL.lastPathComponent
+                if name.lowercased().contains(q) {
+                    let stdPath = fileURL.standardizedFileURL.path
+                    let rel: String
+                    if stdPath.hasPrefix(basePath + "/") {
+                        rel = String(stdPath.dropFirst(basePath.count + 1))
+                    } else {
+                        rel = name
+                    }
+                    results.append(entryDict(url: fileURL, vpath: "\(baseVPath)/\(rel)"))
+                    if results.count >= limit {
+                        return results
+                    }
+                }
+            }
+        }
+        return results
+    }
+
+    private func thumbnailData(url: URL, maxSize: CGFloat) throws -> Data {
+        guard let image = UIImage(contentsOfFile: url.path) else {
+            throw NSError(domain: "NoBordersStorage", code: 415, userInfo: [NSLocalizedDescriptionKey: "Cannot decode image thumbnail"])
+        }
+        let orig = image.size
+        guard orig.width > 0 && orig.height > 0 else {
+            throw NSError(domain: "NoBordersStorage", code: 415, userInfo: [NSLocalizedDescriptionKey: "Empty image"])
+        }
+        let scale = min(1.0, maxSize / max(orig.width, orig.height))
+        let targetSize = CGSize(width: max(1, (orig.width * scale).rounded()), height: max(1, (orig.height * scale).rounded()))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+        let resized = renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: targetSize))
+        }
+        guard let jpeg = resized.jpegData(compressionQuality: 0.78) else {
+            throw NSError(domain: "NoBordersStorage", code: 500, userInfo: [NSLocalizedDescriptionKey: "JPEG encode failed"])
+        }
+        return jpeg
+    }
+
     func handle(method: String, params: [String: Any]) throws -> Any {
         switch method {
         case "fs.roots":
@@ -149,7 +231,11 @@ final class StorageRpcHandler {
                 return ["path": "", "name": "iPhone Storage", "entries": listRootsEntries()]
             }
             let (norm, dir) = try resolve(path)
-            let contents = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey], options: includeHidden ? [] : [.skipsHiddenFiles])
+            let contents = try FileManager.default.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey],
+                options: includeHidden ? [] : [.skipsHiddenFiles]
+            )
             let entries = contents.map { item -> [String: Any] in
                 entryDict(url: item, vpath: "\(norm)/\(item.lastPathComponent)")
             }.sorted { a, b in
@@ -174,7 +260,7 @@ final class StorageRpcHandler {
         case "fs.read_chunk":
             let (norm, url) = try resolve(params["path"] as? String ?? "")
             let offset = (params["offset"] as? NSNumber)?.uint64Value ?? 0
-            let length = min((params["length"] as? Int) ?? 262144, 2 * 1024 * 1024)
+            let length = min((params["length"] as? Int) ?? 262_144, 2 * 1024 * 1024)
             let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
             let total = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
             let fh = try FileHandle(forReadingFrom: url)
@@ -253,6 +339,19 @@ final class StorageRpcHandler {
             let (norm, url) = try resolve(params["path"] as? String ?? "")
             try FileManager.default.removeItem(at: url)
             return ["deleted": norm]
+
+        case "fs.search":
+            let query = params["query"] as? String ?? ""
+            let root = params["root"] as? String ?? ""
+            let limit = min((params["limit"] as? Int) ?? 100, 200)
+            let entries = try searchFiles(query: query, rootVPath: root, limit: limit)
+            return ["entries": entries]
+
+        case "fs.thumbnail":
+            let (_, url) = try resolve(params["path"] as? String ?? "")
+            let maxSize = CGFloat((params["max_size"] as? Int) ?? 320)
+            let jpeg = try thumbnailData(url: url, maxSize: maxSize)
+            return ["data_b64": jpeg.base64EncodedString(), "mime": "image/jpeg"]
 
         case "device.info":
             return [

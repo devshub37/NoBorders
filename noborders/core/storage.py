@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import ctypes
 import io
 import mimetypes
 import os
@@ -129,10 +130,16 @@ class LocalStorageProvider:
         self.set_roots(roots)
         if trash_dir is not None:
             self.trash_dir = trash_dir
+            self._use_win32_recycle_bin = False
         elif sys.platform == "darwin":
             self.trash_dir = Path.home() / ".Trash"
+            self._use_win32_recycle_bin = False
+        elif sys.platform == "win32":
+            self.trash_dir = Path.home() / ".noborders_trash"
+            self._use_win32_recycle_bin = True
         else:
             self.trash_dir = None
+            self._use_win32_recycle_bin = False
 
     def set_roots(self, roots: list[RootSpec]) -> None:
         self._roots = {}
@@ -458,12 +465,51 @@ class LocalStorageProvider:
             shutil.copy2(src.real_path, dst.real_path)
         return self.stat(dst.vpath)
 
+    @staticmethod
+    def _send_to_win32_recycle_bin(path: Path) -> bool:
+        if sys.platform != "win32":
+            return False
+        try:
+            from ctypes import wintypes
+
+            class _SHFILEOPSTRUCTW(ctypes.Structure):
+                _fields_ = [
+                    ("hwnd", wintypes.HWND),
+                    ("wFunc", wintypes.UINT),
+                    ("pFrom", wintypes.LPCWSTR),
+                    ("pTo", wintypes.LPCWSTR),
+                    ("fFlags", wintypes.WORD),
+                    ("fAnyOperationsAborted", wintypes.BOOL),
+                    ("hNameMappings", ctypes.c_void_p),
+                    ("lpszProgressTitle", wintypes.LPCWSTR),
+                ]
+
+            p_from = ctypes.create_unicode_buffer(str(path) + "\0")
+            op = _SHFILEOPSTRUCTW(
+                hwnd=None,
+                wFunc=0x0003,  # FO_DELETE
+                pFrom=ctypes.cast(p_from, wintypes.LPCWSTR),
+                pTo=None,
+                fFlags=0x0040 | 0x0010 | 0x0004 | 0x0400,  # ALLOWUNDO | NOCONFIRMATION | SILENT | NOERRORUI
+                fAnyOperationsAborted=False,
+                hNameMappings=None,
+                lpszProgressTitle=None,
+            )
+            rc = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))  # type: ignore[attr-defined]
+            return rc == 0 and not path.exists()
+        except Exception:
+            return False
+
     def delete(self, vpath: str, to_trash: bool = True) -> dict[str, Any]:
         res = self.resolve(vpath, require_writable=True)
         if not res.rel_parts:
             raise PermissionDeniedError("Cannot delete a top-level storage root")
         if not res.real_path.exists() and not res.real_path.is_symlink():
             raise NotFoundError(f"Not found: {res.vpath}")
+
+        if to_trash and self._use_win32_recycle_bin:
+            if self._send_to_win32_recycle_bin(res.real_path):
+                return {"deleted": res.vpath, "trashed_to": "Recycle Bin"}
 
         if to_trash and self.trash_dir is not None:
             self.trash_dir.mkdir(parents=True, exist_ok=True)

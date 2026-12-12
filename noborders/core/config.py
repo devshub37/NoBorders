@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import ctypes
 import os
 import socket
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
@@ -26,8 +28,48 @@ class RootSpec:
     readonly: bool = False
 
 
+def _windows_logical_drives(exclude_drive: Optional[str] = None) -> list[tuple[str, str, Path]]:
+    """Return available Windows fixed/removable drive roots as (id, label, Path)."""
+    if sys.platform != "win32":
+        return []
+    drives: list[tuple[str, str, Path]] = []
+    try:
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        buf = ctypes.create_unicode_buffer(512)
+        length = kernel32.GetLogicalDriveStringsW(len(buf), buf)
+        if length > len(buf):
+            buf = ctypes.create_unicode_buffer(length + 1)
+            length = kernel32.GetLogicalDriveStringsW(len(buf), buf)
+        if not length or length > len(buf):
+            return []
+        # GetLogicalDriveStringsW returns NUL-separated strings ending in empty string.
+        raw_full = ctypes.wstring_at(buf, length)
+        for token in raw_full.split("\0"):
+            token = token.strip()
+            if not token:
+                continue
+            drive_type = kernel32.GetDriveTypeW(token)
+            # 2 = DRIVE_REMOVABLE, 3 = DRIVE_FIXED
+            if drive_type not in (2, 3):
+                continue
+            letter = token.rstrip("\\").rstrip(":").lower()
+            if not letter:
+                continue
+            if exclude_drive and letter == exclude_drive.rstrip("\\").rstrip(":").lower():
+                continue
+            vol_buf = ctypes.create_unicode_buffer(256)
+            label = ""
+            if kernel32.GetVolumeInformationW(token, vol_buf, len(vol_buf), None, None, None, None, 0):
+                label = vol_buf.value.strip()
+            display = f"Drive {letter.upper()}: ({label})" if label else f"Drive {letter.upper()}:"
+            drives.append((f"drive_{letter}", display, Path(token)))
+    except Exception:
+        pass
+    return drives
+
+
 def default_mac_roots() -> list[RootSpec]:
-    """Return sensible Mac user storage roots (Home shortcuts + external Volumes)."""
+    """Return sensible desktop user storage roots (Home shortcuts + external Drives/Volumes)."""
     home = Path.home()
     candidates = [
         ("home", "Home", home),
@@ -36,8 +78,11 @@ def default_mac_roots() -> list[RootSpec]:
         ("downloads", "Downloads", home / "Downloads"),
         ("pictures", "Pictures", home / "Pictures"),
         ("movies", "Movies", home / "Movies"),
+        ("videos", "Videos", home / "Videos"),
         ("music", "Music", home / "Music"),
     ]
+    if sys.platform == "win32":
+        candidates.append(("onedrive", "OneDrive", home / "OneDrive"))
     roots: list[RootSpec] = []
     for rid, name, path in candidates:
         if path.exists() and path.is_dir():
@@ -61,7 +106,16 @@ def default_mac_roots() -> list[RootSpec]:
                         )
         except OSError:
             pass
+
+    if sys.platform == "win32":
+        for rid, name, path in _windows_logical_drives(exclude_drive=home.drive):
+            if path.exists() and path.is_dir() and all(r.id != rid for r in roots):
+                roots.append(RootSpec(id=rid, name=name, path=path))
+
     return roots
+
+
+default_host_roots = default_mac_roots
 
 
 @dataclass

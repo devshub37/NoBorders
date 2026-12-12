@@ -1,8 +1,10 @@
-"""Shared clipboard manager with macOS pbpaste/pbcopy sync and echo prevention."""
+"""Shared clipboard manager with macOS/Windows system clipboard sync and echo prevention."""
 
 from __future__ import annotations
 
 import asyncio
+import ctypes
+import functools
 import hashlib
 import shutil
 import subprocess
@@ -12,6 +14,94 @@ import uuid
 from collections import deque
 from dataclasses import asdict, dataclass
 from typing import Awaitable, Callable, Optional
+
+
+_CF_UNICODETEXT = 13
+_GMEM_MOVEABLE = 0x0002
+
+
+@functools.lru_cache(maxsize=1)
+def _win32_clipboard_fns():
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+    kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+
+    user32.OpenClipboard.argtypes = [wintypes.HWND]
+    user32.OpenClipboard.restype = wintypes.BOOL
+    user32.CloseClipboard.argtypes = []
+    user32.CloseClipboard.restype = wintypes.BOOL
+    user32.EmptyClipboard.argtypes = []
+    user32.EmptyClipboard.restype = wintypes.BOOL
+    user32.IsClipboardFormatAvailable.argtypes = [wintypes.UINT]
+    user32.IsClipboardFormatAvailable.restype = wintypes.BOOL
+    user32.GetClipboardData.argtypes = [wintypes.UINT]
+    user32.GetClipboardData.restype = wintypes.HANDLE
+    user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+    user32.SetClipboardData.restype = wintypes.HANDLE
+
+    kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+    kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalUnlock.restype = wintypes.BOOL
+    kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalFree.restype = wintypes.HGLOBAL
+    return user32, kernel32
+
+
+def _read_win32_clipboard() -> Optional[str]:
+    user32, kernel32 = _win32_clipboard_fns()
+    if not user32.IsClipboardFormatAvailable(_CF_UNICODETEXT):
+        return None
+    for _ in range(4):
+        if user32.OpenClipboard(None):
+            try:
+                handle = user32.GetClipboardData(_CF_UNICODETEXT)
+                if not handle:
+                    return None
+                ptr = kernel32.GlobalLock(handle)
+                if not ptr:
+                    return None
+                try:
+                    raw = ctypes.wstring_at(ptr)
+                finally:
+                    kernel32.GlobalUnlock(handle)
+                return raw.replace("\r\n", "\n")
+            finally:
+                user32.CloseClipboard()
+        time.sleep(0.02)
+    return None
+
+
+def _write_win32_clipboard(text: str) -> None:
+    user32, kernel32 = _win32_clipboard_fns()
+    crlf = text.replace("\r\n", "\n").replace("\n", "\r\n")
+    encoded = (crlf + "\0").encode("utf-16-le")
+    hglob = kernel32.GlobalAlloc(_GMEM_MOVEABLE, len(encoded))
+    if not hglob:
+        return
+    ptr = kernel32.GlobalLock(hglob)
+    if not ptr:
+        kernel32.GlobalFree(hglob)
+        return
+    try:
+        ctypes.memmove(ptr, encoded, len(encoded))
+    finally:
+        kernel32.GlobalUnlock(hglob)
+
+    for _ in range(5):
+        if user32.OpenClipboard(None):
+            try:
+                user32.EmptyClipboard()
+                if not user32.SetClipboardData(_CF_UNICODETEXT, hglob):
+                    kernel32.GlobalFree(hglob)
+                return
+            finally:
+                user32.CloseClipboard()
+        time.sleep(0.02)
+    kernel32.GlobalFree(hglob)
 
 
 @dataclass
@@ -33,7 +123,7 @@ def _hash_text(text: str) -> str:
 
 
 class ClipboardManager:
-    """Tracks clipboard history and syncs with macOS system pasteboard."""
+    """Tracks clipboard history and syncs with macOS or Windows system clipboard."""
 
     def __init__(
         self,
@@ -46,12 +136,13 @@ class ClipboardManager:
     ) -> None:
         self.local_device_id = local_device_id
         self.local_device_name = local_device_name
-        self.sync_system = (
-            sync_system
-            and sys.platform == "darwin"
+        has_mac_clip = (
+            sys.platform == "darwin"
             and shutil.which("pbpaste") is not None
             and shutil.which("pbcopy") is not None
         )
+        has_win_clip = sys.platform == "win32"
+        self.sync_system = sync_system and (has_mac_clip or has_win_clip)
         self.auto_sync = True
         self.history: deque[ClipboardEntry] = deque(maxlen=max_history)
         self.on_change = on_change
@@ -62,6 +153,11 @@ class ClipboardManager:
     def _read_system_clipboard(self) -> Optional[str]:
         if not self.sync_system:
             return None
+        if sys.platform == "win32":
+            try:
+                return _read_win32_clipboard()
+            except Exception:
+                return None
         try:
             res = subprocess.run(
                 ["pbpaste"],
@@ -77,6 +173,12 @@ class ClipboardManager:
 
     def _write_system_clipboard(self, text: str) -> None:
         if not self.sync_system:
+            return
+        if sys.platform == "win32":
+            try:
+                _write_win32_clipboard(text)
+            except Exception:
+                pass
             return
         try:
             subprocess.run(

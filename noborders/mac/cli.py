@@ -1,4 +1,4 @@
-"""CLI launcher for the NoBorders Mac Hub."""
+"""CLI launcher for the NoBorders Mac & Windows Hub."""
 
 from __future__ import annotations
 
@@ -15,17 +15,17 @@ from .server import MacHubServer
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Start the NoBorders Mac Storage & Clipboard Hub")
+    p = argparse.ArgumentParser(description="Start the NoBorders Mac & Windows Storage & Clipboard Hub")
     p.add_argument("--host", default="0.0.0.0")
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--tls-port", type=int, default=8766)
     p.add_argument("--no-tls", action="store_true")
     p.add_argument("--webdav-port", type=int, default=8769)
     p.add_argument("--no-webdav", action="store_true")
-    p.add_argument("--no-auto-mount", action="store_true", help="Do not auto-mount linked phones in macOS Finder")
+    p.add_argument("--no-auto-mount", action="store_true", help="Do not auto-mount linked phones in macOS Finder or Windows Explorer")
     p.add_argument("--relay", default=None, help="Relay WebSocket/HTTP URL (e.g. wss://relay.example.com)")
     p.add_argument("--public-relay", default=None, help="Public relay URL advertised in QR codes")
-    p.add_argument("--name", default=None, help="Custom display name for this Mac")
+    p.add_argument("--name", default=None, help="Custom display name for this host")
     p.add_argument("--state-dir", default=None, help="Override ~/.noborders state directory")
     p.add_argument("--share", action="append", default=[], help="Additional folder path to share (name=path or path)")
     p.add_argument("--no-bonjour", action="store_true")
@@ -54,7 +54,7 @@ async def _run(args: argparse.Namespace) -> None:
         enable_tls=not args.no_tls,
         webdav_port=args.webdav_port,
         enable_webdav=not args.no_webdav,
-        auto_mount_finder=(sys.platform == "darwin" and not args.no_webdav and not args.no_auto_mount),
+        auto_mount_finder=(sys.platform in {"darwin", "win32"} and not args.no_webdav and not args.no_auto_mount),
         relay_url=args.relay,
         public_relay_url=args.public_relay or args.relay,
         state_dir=Path(args.state_dir).expanduser() if args.state_dir else default_state_dir(),
@@ -68,22 +68,36 @@ async def _run(args: argparse.Namespace) -> None:
     await hub.start()
 
     pairing = hub.get_pairing_payload()
-    print("\n================ NoBorders Mac Hub ================")
-    print(f"Mac Name      : {hub.identity.device_name} ({hub.identity.device_id})")
+    hub_title = "NoBorders Windows Hub" if sys.platform == "win32" else "NoBorders Mac Hub"
+    drive_label = "Explorer WebDAV" if sys.platform == "win32" else "Finder WebDAV"
+    print(f"\n================ {hub_title} ================")
+    print(f"Hub Name      : {hub.identity.device_name} ({hub.identity.device_id})")
     print(f"Local UI      : http://127.0.0.1:{hub.bound_port}")
     for u in hub.get_lan_urls():
         print(f"LAN / Hotspot : {u}")
     if hub.bound_webdav_port:
-        print(f"Finder WebDAV : http://127.0.0.1:{hub.bound_webdav_port}/webdav/")
+        print(f"{drive_label:14}: http://127.0.0.1:{hub.bound_webdav_port}/webdav/")
         if cfg.auto_mount_finder:
-            print(f"Finder Drives : {cfg.finder_drives_dir} (auto-mounts when linked)")
+            if sys.platform == "win32":
+                print("Auto-Mount    : Maps Windows drive letter and opens Explorer on connect")
+            else:
+                print(f"Finder Drives : {cfg.finder_drives_dir} (auto-mounts when linked)")
     if cfg.relay_url:
         print(f"Relay Tunnel  : {cfg.relay_url} -> /r/{hub.identity.device_id}/")
     print(f"Pairing PIN   : {pairing['pin']}")
     print("===================================================\n")
 
-    if args.open and sys.platform == "darwin":
-        subprocess.Popen(["open", f"http://127.0.0.1:{hub.bound_port}"])
+    if args.open:
+        ui_url = f"http://127.0.0.1:{hub.bound_port}"
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", ui_url])
+        elif sys.platform == "win32":
+            try:
+                os.startfile(ui_url)  # type: ignore[attr-defined]
+            except OSError:
+                pass
+        else:
+            subprocess.Popen(["xdg-open", ui_url])
 
     stop_ev = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -98,6 +112,25 @@ async def _run(args: argparse.Namespace) -> None:
         async def _watch_parent() -> None:
             while not stop_ev.is_set():
                 await asyncio.sleep(1.5)
+                if sys.platform == "win32":
+                    try:
+                        import ctypes
+
+                        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+                        handle = kernel32.OpenProcess(0x1000, False, int(args.parent_pid))
+                        if not handle:
+                            stop_ev.set()
+                            return
+                        try:
+                            exit_code = ctypes.c_ulong()
+                            if kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)) and exit_code.value != 259:
+                                stop_ev.set()
+                                return
+                        finally:
+                            kernel32.CloseHandle(handle)
+                    except Exception:
+                        pass
+                    continue
                 try:
                     os.kill(args.parent_pid, 0)
                 except ProcessLookupError:
