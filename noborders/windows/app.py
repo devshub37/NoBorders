@@ -1373,12 +1373,7 @@ def launch_gui() -> None:
             return
 
         async def _revoke(h: MacHubServer) -> None:
-            if peer_id in h.connected_peers:
-                conn = h.connected_peers.pop(peer_id)
-                conn.rpc.close()
-            h.pair_store.revoke_peer(peer_id)
-            await h.unmount_peer_from_finder(peer_id)
-            await h._broadcast_browser_event("peers.changed", {"peers": h._peers_payload()})
+            await h.disconnect_and_revoke_peer(peer_id, notify_peer=True)
 
         try:
             controller.submit(_revoke)

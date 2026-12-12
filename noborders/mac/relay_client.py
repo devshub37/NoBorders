@@ -28,6 +28,12 @@ class RelayTunnelTransport:
             }
         )
 
+    async def close(self) -> None:
+        try:
+            await self._send_fn({"type": "peer_close", "session_id": self.session_id})
+        except Exception:
+            pass
+
 
 class RelayTunnelClient:
     """Maintains an outbound tunnel to `noborders-relay` for cross-Wi-Fi access."""

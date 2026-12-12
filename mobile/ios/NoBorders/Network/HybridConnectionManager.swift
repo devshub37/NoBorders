@@ -61,7 +61,7 @@ final class HybridConnectionManager: ObservableObject {
         let d = UserDefaults.standard
         if let tok = d.string(forKey: "nb.auth_token"), !tok.isEmpty {
             isPaired = true
-            macName = d.string(forKey: "nb.mac_name") ?? "Host"
+            macName = d.string(forKey: "nb.mac_name") ?? "Device"
             statusText = "Paired — connecting…"
             if let skData = d.data(forKey: "nb.shared_key") {
                 sharedKey = SymmetricKey(data: skData)
@@ -73,7 +73,9 @@ final class HybridConnectionManager: ObservableObject {
             transportMode = "offline"
             activeLanHttpBase = nil
             macName = ""
-            statusText = "Not paired"
+            if !statusText.hasPrefix("Disconnected") {
+                statusText = "Disconnected"
+            }
         }
     }
 
@@ -308,14 +310,12 @@ final class HybridConnectionManager: ObservableObject {
         loadPairingState()
     }
 
-    func unpair() {
+    private func clearStoredPairing(reason: String) {
         reconnectTask?.cancel()
         reconnectTask = nil
         pingTask?.cancel()
         pingTask = nil
-        wsTask?.cancel(with: .normalClosure, reason: nil)
-        wsTask = nil
-        failAllPendingRpc(reason: "Unpaired")
+        failAllPendingRpc(reason: reason)
 
         let d = UserDefaults.standard
         for key in ["nb.auth_token", "nb.mac_id", "nb.mac_name", "nb.lan_urls", "nb.relay_url", "nb.shared_key"] {
@@ -323,7 +323,31 @@ final class HybridConnectionManager: ObservableObject {
         }
         sharedKey = nil
         clipboardHistory = []
+        statusText = reason
         loadPairingState()
+    }
+
+    func unpair() {
+        let oldWs = wsTask
+        let oldKey = sharedKey
+        wsTask = nil
+        clearStoredPairing(reason: "Disconnected")
+
+        if let sock = oldWs {
+            Task {
+                let notify: [String: Any] = [
+                    "type": "notify",
+                    "method": "peer.unlinked",
+                    "params": ["reason": "Unlinked by phone"]
+                ]
+                let wire: [String: Any] = (oldKey != nil ? (try? CryptoManager.encryptEnvelope(key: oldKey!, payload: notify)) : nil) ?? notify
+                if let data = try? JSONSerialization.data(withJSONObject: wire),
+                   let s = String(data: data, encoding: .utf8) {
+                    try? await sock.send(.string(s))
+                }
+                sock.cancel(with: URLSessionWebSocketTask.CloseCode(rawValue: 4003) ?? .normalClosure, reason: Data("Unlinked by phone".utf8))
+            }
+        }
     }
 
     func reconnectNow() {
@@ -412,7 +436,7 @@ final class HybridConnectionManager: ObservableObject {
             wsUrlStr = toWs(relay) + "/ws/peer/\(macId)"
         } else {
             activeLanHttpBase = nil
-            statusText = "Host unreachable — retrying…"
+            statusText = isPaired ? "Disconnected — retrying…" : "Disconnected"
             return
         }
 
@@ -470,6 +494,11 @@ final class HybridConnectionManager: ObservableObject {
                         Task { [weak self] in
                             await self?.pullInitialClipboard()
                         }
+                    } else if (rawObj["type"] as? String) == "peer_auth_error",
+                              (rawObj["error"] as? String) == "unauthorized" {
+                        task.cancel(with: .normalClosure, reason: nil)
+                        clearStoredPairing(reason: "Disconnected — unlinked from device")
+                        return
                     } else {
                         break
                     }
@@ -499,18 +528,29 @@ final class HybridConnectionManager: ObservableObject {
                         resp = ["type": "res", "id": id, "error": ["code": "storage_error", "status": err.code, "message": err.localizedDescription]]
                     }
                     try? await sendRpcFrame(resp)
-                } else if mtype == "notify", (msg["method"] as? String) == "clipboard.changed" {
-                    if let params = msg["params"] as? [String: Any],
-                       let entry = params["entry"] as? [String: Any],
-                       let clipText = entry["text"] as? String {
-                        lastSyncedClipboard = clipText
-                        UIPasteboard.general.string = clipText
-                        if clipboardHistory.first != clipText {
-                            clipboardHistory.insert(clipText, at: 0)
+                } else if mtype == "notify" {
+                    let method = msg["method"] as? String ?? ""
+                    if method == "clipboard.changed" {
+                        if let params = msg["params"] as? [String: Any],
+                           let entry = params["entry"] as? [String: Any],
+                           let clipText = entry["text"] as? String {
+                            lastSyncedClipboard = clipText
+                            UIPasteboard.general.string = clipText
+                            if clipboardHistory.first != clipText {
+                                clipboardHistory.insert(clipText, at: 0)
+                            }
                         }
+                    } else if method == "peer.unlinked" {
+                        task.cancel(with: .normalClosure, reason: nil)
+                        clearStoredPairing(reason: "Disconnected — unlinked from device")
+                        return
                     }
                 }
             } catch {
+                if task.closeCode.rawValue == 4003 {
+                    clearStoredPairing(reason: "Disconnected — unlinked from device")
+                    return
+                }
                 break
             }
         }
@@ -520,7 +560,11 @@ final class HybridConnectionManager: ObservableObject {
         isConnected = false
         transportMode = "offline"
         activeLanHttpBase = nil
-        statusText = isPaired ? "Reconnecting…" : "Not paired"
+        if isPaired {
+            statusText = "Disconnected — reconnecting…"
+        } else if !statusText.hasPrefix("Disconnected") {
+            statusText = "Disconnected"
+        }
     }
 
     private func pullInitialClipboard() async {

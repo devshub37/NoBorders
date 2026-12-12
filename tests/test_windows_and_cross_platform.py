@@ -253,3 +253,103 @@ def test_windows_smoke_and_version_info(tmp_path: Path):
     assert smoke_file.exists()
     content = smoke_file.read_text(encoding="utf-8")
     assert content.startswith("OK ")
+
+
+async def test_bidirectional_instant_unlink_closes_websocket(tmp_path: Path):
+    import json
+    import aiohttp
+    from noborders.core.config import MacConfig
+    from noborders.core.crypto import (
+        decrypt_envelope,
+        derive_shared_key,
+        encrypt_envelope,
+        generate_ecdh_keypair,
+    )
+
+    root_dir = tmp_path / "shared"
+    root_dir.mkdir()
+    hub = MacHubServer(
+        MacConfig(
+            host="127.0.0.1",
+            port=0,
+            tls_port=-1,
+            enable_tls=False,
+            discovery_port=0,
+            webdav_port=-1,
+            enable_webdav=False,
+            auto_mount_finder=False,
+            enable_bonjour=False,
+            enable_clipboard_sync=False,
+            device_name="TestLaptop",
+            state_dir=tmp_path / "state",
+            roots=[RootSpec(id="home", name="Home", path=root_dir)],
+        )
+    )
+    await hub.start()
+    try:
+        base = f"http://127.0.0.1:{hub.bound_port}"
+        async with aiohttp.ClientSession() as session:
+            # 1) Host-initiated unlink sends peer.unlinked & closes WebSocket immediately
+            priv1, pub1_b64 = generate_ecdh_keypair()
+            pin = hub.get_pairing_payload()["pin"]
+            async with session.post(
+                f"{base}/api/pair/complete",
+                json={
+                    "pin": pin,
+                    "device_id": "phone_unlink_1",
+                    "device_name": "Phone1",
+                    "platform": "android",
+                    "ecdh_public_b64": pub1_b64,
+                },
+            ) as resp:
+                assert resp.status == 200
+                p1 = await resp.json()
+
+            sk1 = derive_shared_key(priv1, p1["mac_pub_b64"])
+            async with session.ws_connect(f"{base}/ws/peer") as ws1:
+                await ws1.send_str(json.dumps({"type": "peer_auth", "token": p1["auth_token"], "e2ee": True}))
+                auth_ok = json.loads(await ws1.receive_str())
+                assert auth_ok["type"] == "peer_auth_ok"
+                assert "phone_unlink_1" in hub.connected_peers
+
+                revoked = await hub.disconnect_and_revoke_peer("phone_unlink_1", notify_peer=True)
+                assert revoked is True
+                raw_msg = json.loads(await ws1.receive_str(timeout=2.0))
+                dec = decrypt_envelope(sk1, raw_msg)
+                assert dec["type"] == "notify" and dec["method"] == "peer.unlinked"
+                close_msg = await ws1.receive(timeout=2.0)
+                assert close_msg.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED)
+                assert "phone_unlink_1" not in hub.connected_peers
+                assert hub.pair_store.verify_token(p1["auth_token"]) is None
+
+            # 2) Phone-initiated peer.unlinked revokes & disconnects on host immediately
+            priv2, pub2_b64 = generate_ecdh_keypair()
+            pin2 = hub.get_pairing_payload()["pin"]
+            async with session.post(
+                f"{base}/api/pair/complete",
+                json={
+                    "pin": pin2,
+                    "device_id": "phone_unlink_2",
+                    "device_name": "Phone2",
+                    "platform": "ios",
+                    "ecdh_public_b64": pub2_b64,
+                },
+            ) as resp2:
+                assert resp2.status == 200
+                p2 = await resp2.json()
+
+            sk2 = derive_shared_key(priv2, p2["mac_pub_b64"])
+            async with session.ws_connect(f"{base}/ws/peer") as ws2:
+                await ws2.send_str(json.dumps({"type": "peer_auth", "token": p2["auth_token"], "e2ee": True}))
+                auth_ok2 = json.loads(await ws2.receive_str())
+                assert auth_ok2["type"] == "peer_auth_ok"
+                assert "phone_unlink_2" in hub.connected_peers
+
+                env = encrypt_envelope(sk2, {"type": "notify", "method": "peer.unlinked", "params": {"reason": "Unlinked by phone"}})
+                await ws2.send_str(json.dumps(env))
+                close_msg2 = await ws2.receive(timeout=2.0)
+                assert close_msg2.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED)
+                assert "phone_unlink_2" not in hub.connected_peers
+                assert hub.pair_store.verify_token(p2["auth_token"]) is None
+    finally:
+        await hub.stop()

@@ -792,7 +792,7 @@
       $('pairedInfoBox').classList.remove('hidden');
       loadNetworkInfo();
     } else {
-      $('pairModalTitle').textContent = 'Connect to Mac';
+      $('pairModalTitle').textContent = 'Connect to Device';
       $('unpairedBox').classList.remove('hidden');
       $('pairedInfoBox').classList.add('hidden');
       if ('BarcodeDetector' in window && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
@@ -1114,7 +1114,7 @@
 
     const rootBtn = document.createElement('button');
     rootBtn.className = 'crumb' + (pState.path === '' ? ' current' : '');
-    rootBtn.textContent = side === 'mac' ? 'Mac Drives' : 'Phone Storage';
+    rootBtn.textContent = side === 'mac' ? (state.macName || 'Device Drives') : 'Phone Storage';
     rootBtn.onclick = () => loadPane(side, '');
     container.appendChild(rootBtn);
 

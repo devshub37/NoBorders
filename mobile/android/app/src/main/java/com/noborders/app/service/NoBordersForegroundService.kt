@@ -41,7 +41,7 @@ class NoBordersForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         manager = HybridConnectionManager.get(applicationContext)
-        startForegroundSafe("Sharing phone storage & clipboard with Mac")
+        startForegroundSafe("Sharing storage & clipboard with connected device")
         acquireKeepAliveLocks()
         manager.start()
 
@@ -53,9 +53,9 @@ class NoBordersForegroundService : Service() {
                     acquireKeepAliveLocks()
                 }
                 val text = when {
-                    !st.paired -> "Ready to pair with Mac"
+                    !st.paired -> "Ready to pair with a device"
                     st.connected -> "${st.statusText} · Runs in sleep"
-                    else -> "${st.macName.ifBlank { "Mac" }} · ${st.statusText}"
+                    else -> "${st.macName.ifBlank { "Device" }} · ${st.statusText}"
                 }
                 updateNotification(text)
             }

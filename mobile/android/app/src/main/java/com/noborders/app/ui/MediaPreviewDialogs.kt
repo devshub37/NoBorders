@@ -464,7 +464,7 @@ fun VideoAndAudioPreviewDialog(
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             CircularProgressIndicator(color = DarkBrownLight)
-                            Text("Buffering from Mac…", color = DarkMuted, fontSize = 12.sp)
+                            Text("Buffering from device…", color = DarkMuted, fontSize = 12.sp)
                         }
                     }
 
@@ -572,7 +572,7 @@ fun ExternalFileOpenDialog(
     val scope = rememberCoroutineScope()
     val mime = remember(item) { resolveMimeForViewer(item) }
     var progress by remember(item.vpath) { mutableFloatStateOf(0f) }
-    var status by remember(item.vpath) { mutableStateOf("Downloading from Mac to open…") }
+    var status by remember(item.vpath) { mutableStateOf("Downloading from device to open…") }
     var failed by remember(item.vpath) { mutableStateOf(false) }
 
     LaunchedEffect(item.vpath) {

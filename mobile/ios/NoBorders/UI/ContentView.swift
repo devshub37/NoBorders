@@ -88,7 +88,7 @@ struct ContentView: View {
     var body: some View {
         TabView {
             hostFilesTab
-                .tabItem { Label("Host", systemImage: "laptopcomputer") }
+                .tabItem { Label("Device", systemImage: "laptopcomputer") }
 
             phoneStorageTab
                 .tabItem { Label("Phone", systemImage: "folder.badge.plus") }
@@ -112,15 +112,15 @@ struct ContentView: View {
     private var hostFilesTab: some View {
         NavigationStack {
             Group {
-                if !manager.isPaired {
+                if !manager.isPaired || !manager.isConnected {
                     VStack(spacing: 14) {
-                        Image(systemName: "qrcode.viewfinder")
+                        Image(systemName: manager.isPaired ? "wifi.exclamationmark" : "qrcode.viewfinder")
                             .font(.system(size: 46))
                             .foregroundStyle(Color.nbBrown)
-                        Text("Pair with a Mac or Windows PC")
+                        Text(manager.isPaired ? "Disconnected — reconnecting…" : (manager.statusText.hasPrefix("Disconnected") ? "Disconnected" : "Link a Device"))
                             .font(.headline)
                             .foregroundStyle(Color.nbInk)
-                        Text("Open the Connect tab to scan your host QR code or enter the 6-digit PIN.")
+                        Text(manager.isPaired ? "Waiting for \(manager.macName.isEmpty ? "device" : manager.macName)…" : "Open the Connect tab to scan your device QR code or enter the 6-digit PIN.")
                             .font(.subheadline)
                             .foregroundStyle(Color.nbMuted)
                             .multilineTextAlignment(.center)
@@ -249,7 +249,7 @@ struct ContentView: View {
                     }
                     .scrollContentBackground(.hidden)
                     .background(Color.nbIvory)
-                    .searchable(text: $searchQuery, prompt: "Search files on host…")
+                    .searchable(text: $searchQuery, prompt: "Search device files…")
                     .onChange(of: searchQuery) { newValue in
                         let q = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
                         if q.isEmpty {
@@ -260,7 +260,7 @@ struct ContentView: View {
                     }
                 }
             }
-            .navigationTitle(macPath.isEmpty ? (manager.macName.isEmpty ? "Host" : manager.macName) : (macPath as NSString).lastPathComponent)
+            .navigationTitle(macPath.isEmpty ? (manager.isConnected && !manager.macName.isEmpty ? manager.macName : "Device") : (macPath as NSString).lastPathComponent)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -387,11 +387,17 @@ struct ContentView: View {
                 Text(deleteTarget?.name ?? "")
             }
         }
-        .task(id: manager.isConnected) {
-            if manager.isConnected {
+        .task(id: "\(manager.isPaired)-\(manager.isConnected)") {
+            if manager.isConnected && manager.isPaired {
                 await reloadMac()
             } else {
                 macEntries = []
+                macPath = ""
+                searchQuery = ""
+                searchResults = []
+                previewItem = nil
+                videoItem = nil
+                textEditItem = nil
             }
         }
     }
@@ -454,7 +460,7 @@ struct ContentView: View {
                     }
                     .foregroundStyle(Color.nbInk)
                     Spacer()
-                    Button("Send to Host") {
+                    Button("Send to Device") {
                         let val = clipDraft
                         clipDraft = ""
                         Task { await manager.pushClipboard(val) }
@@ -500,14 +506,14 @@ struct ContentView: View {
                             .foregroundStyle(Color.nbInk)
                     }
                     if manager.isPaired {
-                        Text("Paired Host: \(manager.macName)")
+                        Text("Linked Device: \(manager.macName)")
                             .font(.subheadline)
                             .foregroundStyle(Color.nbMuted)
                         Button("Reconnect Now") {
                             manager.reconnectNow()
                         }
                         .foregroundStyle(Color.nbBrown)
-                        Button("Unlink Host", role: .destructive) {
+                        Button("Unlink Device", role: .destructive) {
                             manager.unpair()
                             pairMessage = ""
                         }
@@ -520,7 +526,7 @@ struct ContentView: View {
                     } label: {
                         HStack {
                             Image(systemName: "qrcode.viewfinder")
-                            Text("Scan Mac / Windows QR Code")
+                            Text("Scan Device QR Code")
                                 .fontWeight(.semibold)
                         }
                         .frame(maxWidth: .infinity)
@@ -533,14 +539,14 @@ struct ContentView: View {
                     TextField("6-Digit PIN", text: $pin)
                         .keyboardType(.numberPad)
 
-                    DisclosureGroup("Manual Host URL / Relay", isExpanded: $showManual) {
-                        TextField("Host LAN URL (e.g. http://192.168.1.10:8765)", text: $macUrl)
+                    DisclosureGroup("Manual Device URL / Relay", isExpanded: $showManual) {
+                        TextField("Device LAN URL (e.g. http://192.168.1.10:8765)", text: $macUrl)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                         TextField("Relay URL (optional)", text: $relayUrl)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
-                        TextField("Host ID (optional)", text: $macId)
+                        TextField("Device ID (optional)", text: $macId)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                     }

@@ -110,7 +110,7 @@ class HybridConnectionManager private constructor(private val context: Context) 
         return if (tok != null) {
             ConnectionState(
                 paired = true,
-                macName = prefs.getString("mac_name", "Mac") ?: "Mac",
+                macName = prefs.getString("mac_name", "Device") ?: "Device",
                 macId = prefs.getString("mac_id", "") ?: "",
                 statusText = "Paired — connecting…"
             )
@@ -194,7 +194,7 @@ class HybridConnectionManager private constructor(private val context: Context) 
                 bodyJson.put("mac_id", macId.trim())
                 "${relayUrl.trimEnd('/')}/api/relay/pair"
             }
-            else -> throw IllegalStateException("Could not reach Mac on Wi-Fi/Hotspot. Enter Mac URL or scan QR.")
+            else -> throw IllegalStateException("Could not reach device on Wi-Fi/Hotspot. Enter Device URL or scan QR.")
         }
 
         val req = Request.Builder()
@@ -221,7 +221,7 @@ class HybridConnectionManager private constructor(private val context: Context) 
             prefs.edit()
                 .putString("auth_token", data.getString("auth_token"))
                 .putString("mac_id", data.getString("mac_id"))
-                .putString("mac_name", data.optString("mac_name", "Mac"))
+                .putString("mac_name", data.optString("mac_name", "Device"))
                 .putString("shared_key_b64", sk?.let { Base64.encodeToString(it, Base64.NO_WRAP) })
                 .putString("lan_urls", JSONArray(lanList).toString())
                 .putString("relay_url", data.optString("relay_url", relayUrl ?: ""))
@@ -233,10 +233,70 @@ class HybridConnectionManager private constructor(private val context: Context) 
         }
     }
 
-    fun unpair() {
+    private fun failPendingRpc(reason: String) {
+        val keys = pendingRpc.keys.toList()
+        for (k in keys) {
+            pendingRpc.remove(k)?.completeExceptionally(IllegalStateException(reason))
+        }
+    }
+
+    private fun handleRemoteUnlink(reason: String) {
         prefs.edit().clear().apply()
-        stop()
-        _state.value = ConnectionState()
+        val oldWs = ws
+        ws = null
+        sharedKey = null
+        activeLanHttpBase = null
+        failPendingRpc(reason)
+        unregisterNetworkObserver()
+        loopJob?.cancel()
+        loopJob = null
+        try {
+            oldWs?.close(4003, "Unlinked")
+        } catch (_: Exception) {}
+        _state.value = ConnectionState(
+            paired = false,
+            connected = false,
+            transport = "disconnected",
+            macName = "",
+            macId = "",
+            statusText = reason
+        )
+    }
+
+    fun unpair() {
+        val oldWs = ws
+        val oldKey = sharedKey
+        ws = null
+        sharedKey = null
+        activeLanHttpBase = null
+        prefs.edit().clear().apply()
+        failPendingRpc("Disconnected")
+        unregisterNetworkObserver()
+        loopJob?.cancel()
+        loopJob = null
+        _state.value = ConnectionState(
+            paired = false,
+            connected = false,
+            transport = "disconnected",
+            macName = "",
+            macId = "",
+            statusText = "Disconnected"
+        )
+        if (oldWs != null) {
+            scope.launch {
+                try {
+                    val notify = JSONObject()
+                        .put("type", "notify")
+                        .put("method", "peer.unlinked")
+                        .put("params", JSONObject().put("reason", "Unlinked by phone"))
+                    val wire = oldKey?.let { CryptoManager.encryptEnvelope(it, notify) } ?: notify
+                    oldWs.send(wire.toString())
+                } catch (_: Exception) {}
+                try {
+                    oldWs.close(4003, "Unlinked by phone")
+                } catch (_: Exception) {}
+            }
+        }
     }
 
     fun start() {
@@ -413,7 +473,11 @@ class HybridConnectionManager private constructor(private val context: Context) 
             "${toWsBase(relayBase)}/ws/peer/$macId"
         } else {
             activeLanHttpBase = null
-            _state.value = _state.value.copy(connected = false, transport = "offline", statusText = "Mac unreachable")
+            _state.value = _state.value.copy(
+                connected = false,
+                transport = "offline",
+                statusText = if (isPaired()) "Disconnected — host unreachable" else "Disconnected"
+            )
             return
         }
 
@@ -441,8 +505,12 @@ class HybridConnectionManager private constructor(private val context: Context) 
                             _state.value = _state.value.copy(
                                 connected = true,
                                 transport = mode,
+                                macName = raw.optString("mac_name", _state.value.macName.ifBlank { "Device" }),
                                 statusText = if (mode == "lan") "Connected via LAN / Hotspot (Direct)" else "Connected via Encrypted Relay"
                             )
+                        } else if (raw.optString("type") == "peer_auth_error" && raw.optString("error") == "unauthorized") {
+                            handleRemoteUnlink("Disconnected — unlinked from device")
+                            done.complete(Unit)
                         } else {
                             webSocket.close(4003, "Auth rejected")
                         }
@@ -481,10 +549,16 @@ class HybridConnectionManager private constructor(private val context: Context) 
                             sendRpcFrame(webSocket, resp)
                         }
                         "notify" -> {
-                            if (msg.optString("method") == "clipboard.changed") {
-                                val clipText = msg.optJSONObject("params")?.optJSONObject("entry")?.optString("text", "")
-                                if (!clipText.isNullOrEmpty()) {
-                                    applyAndroidClipboard(clipText)
+                            when (msg.optString("method")) {
+                                "clipboard.changed" -> {
+                                    val clipText = msg.optJSONObject("params")?.optJSONObject("entry")?.optString("text", "")
+                                    if (!clipText.isNullOrEmpty()) {
+                                        applyAndroidClipboard(clipText)
+                                    }
+                                }
+                                "peer.unlinked" -> {
+                                    handleRemoteUnlink("Disconnected — unlinked from device")
+                                    done.complete(Unit)
                                 }
                             }
                         }
@@ -492,15 +566,34 @@ class HybridConnectionManager private constructor(private val context: Context) 
                 }
             }
 
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                if (code == 4003 || reason.contains("Unlinked", ignoreCase = true) || reason.contains("Invalid token", ignoreCase = true)) {
+                    handleRemoteUnlink("Disconnected — unlinked from device")
+                } else if (isPaired()) {
+                    activeLanHttpBase = null
+                    failPendingRpc("Connection closed")
+                    _state.value = _state.value.copy(connected = false, transport = "offline", statusText = "Disconnected — reconnecting…")
+                }
+                done.complete(Unit)
+            }
+
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                activeLanHttpBase = null
-                _state.value = _state.value.copy(connected = false, transport = "offline", statusText = "Reconnecting…")
+                if (code == 4003 || reason.contains("Unlinked", ignoreCase = true) || reason.contains("Invalid token", ignoreCase = true)) {
+                    handleRemoteUnlink("Disconnected — unlinked from device")
+                } else if (isPaired()) {
+                    activeLanHttpBase = null
+                    failPendingRpc("Connection closed")
+                    _state.value = _state.value.copy(connected = false, transport = "offline", statusText = "Disconnected — reconnecting…")
+                }
                 done.complete(Unit)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                activeLanHttpBase = null
-                _state.value = _state.value.copy(connected = false, transport = "offline", statusText = "Reconnecting…")
+                if (isPaired()) {
+                    activeLanHttpBase = null
+                    failPendingRpc(t.message ?: "Connection lost")
+                    _state.value = _state.value.copy(connected = false, transport = "offline", statusText = "Disconnected — reconnecting…")
+                }
                 done.complete(Unit)
             }
         }
@@ -515,7 +608,7 @@ class HybridConnectionManager private constructor(private val context: Context) 
     }
 
     suspend fun callMac(method: String, params: JSONObject = JSONObject()): JSONObject {
-        val socket = ws ?: throw IllegalStateException("Not connected to Mac")
+        val socket = ws ?: throw IllegalStateException("Not connected to device")
         val id = UUID.randomUUID().toString().take(12)
         val def = CompletableDeferred<JSONObject>()
         pendingRpc[id] = def

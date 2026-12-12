@@ -58,6 +58,7 @@ import com.journeyapps.barcodescanner.ScanOptions
 import com.noborders.app.R
 import com.noborders.app.network.HybridConnectionManager
 import com.noborders.app.service.NoBordersForegroundService
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.util.Locale
@@ -253,7 +254,7 @@ fun NoBordersApp(
             scope.launch {
                 val r = manager.pairWithQrUrl(contents)
                 r.onSuccess {
-                    Toast.makeText(ctx, "Linked to Mac", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(ctx, "Linked to device", Toast.LENGTH_SHORT).show()
                     tab = 0
                 }.onFailure {
                     Toast.makeText(ctx, it.message ?: "QR pairing failed", Toast.LENGTH_LONG).show()
@@ -275,9 +276,9 @@ fun NoBordersApp(
         }
     }
 
-    LaunchedEffect(connState.connected, macPath, searchQuery, refreshTick) {
+    LaunchedEffect(connState.paired, connState.connected, macPath, searchQuery, refreshTick) {
         hasPerm = hasAllFilesPermission()
-        if (connState.connected) {
+        if (connState.connected && connState.paired) {
             try {
                 val q = searchQuery.trim()
                 val res = if (q.isNotEmpty()) {
@@ -292,11 +293,19 @@ fun NoBordersApp(
                 }
                 macEntries = list
                 errorMsg = ""
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                errorMsg = e.message ?: "Unable to reach Mac"
+                errorMsg = e.message ?: "Unable to reach device"
             }
         } else {
             macEntries = emptyList()
+            macPath = ""
+            searchQuery = ""
+            errorMsg = ""
+            editTarget = null
+            previewMedia = null
+            externalOpenTarget = null
         }
     }
 
@@ -452,9 +461,11 @@ fun NoBordersApp(
                                     if (connState.connected) {
                                         if (connState.transport == "relay") "${connState.macName} · Relay" else "${connState.macName} · Direct"
                                     } else if (connState.paired) {
-                                        "Connecting…"
+                                        "Disconnected — reconnecting…"
+                                    } else if (connState.statusText.startsWith("Disconnected")) {
+                                        connState.statusText
                                     } else {
-                                        "Not linked"
+                                        "Disconnected"
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (connState.connected) NbBrownLight else Color(0xFFB3A698)
@@ -478,8 +489,8 @@ fun NoBordersApp(
                 NavigationBarItem(
                     selected = tab == 0,
                     onClick = { tab = 0 },
-                    label = { Text("Mac") },
-                    icon = { Icon(painterResource(R.drawable.ic_mac), contentDescription = "Mac", modifier = Modifier.size(20.dp)) },
+                    label = { Text("Device") },
+                    icon = { Icon(painterResource(R.drawable.ic_mac), contentDescription = "Device", modifier = Modifier.size(20.dp)) },
                     colors = NavigationBarItemDefaults.colors(
                         selectedIconColor = NbWhite,
                         selectedTextColor = NbWhite,
@@ -605,13 +616,25 @@ fun NoBordersApp(
                                         )
                                     }
                                     Text(
-                                        if (connState.paired) "Waiting for Mac" else "Link your Mac",
+                                        if (connState.paired) {
+                                            "Waiting for ${connState.macName.ifBlank { "Device" }}"
+                                        } else if (connState.statusText.startsWith("Disconnected")) {
+                                            "Disconnected"
+                                        } else {
+                                            "Link a Device"
+                                        },
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 17.sp,
                                         color = NbInk
                                     )
                                     Text(
-                                        if (connState.paired) "Reconnecting automatically…" else "Scan the QR code shown on your Mac",
+                                        if (connState.paired) {
+                                            "Disconnected — reconnecting automatically…"
+                                        } else if (connState.statusText.contains("unlinked", ignoreCase = true)) {
+                                            connState.statusText
+                                        } else {
+                                            "Scan the QR code shown on your Mac or Windows PC"
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = NbMuted
                                     )
@@ -627,7 +650,7 @@ fun NoBordersApp(
                         OutlinedTextField(
                             value = searchQuery,
                             onValueChange = { searchQuery = it },
-                            placeholder = { Text("Search Mac files…", color = NbMuted, fontSize = 14.sp) },
+                            placeholder = { Text("Search device files…", color = NbMuted, fontSize = 14.sp) },
                             singleLine = true,
                             shape = RoundedCornerShape(10.dp),
                             colors = OutlinedTextFieldDefaults.colors(
@@ -655,7 +678,7 @@ fun NoBordersApp(
                             }
                             Text(
                                 if (searchQuery.isNotBlank()) "Search results"
-                                else if (macPath.isEmpty()) "Mac Drives"
+                                else if (macPath.isEmpty()) connState.macName.ifBlank { "Device Folders" }
                                 else macPath,
                                 modifier = Modifier.weight(1f),
                                 style = MaterialTheme.typography.titleSmall,
@@ -858,7 +881,7 @@ fun NoBordersApp(
                             OutlinedTextField(
                                 value = draft,
                                 onValueChange = { draft = it },
-                                placeholder = { Text("Send text to Mac clipboard…", color = NbMuted) },
+                                placeholder = { Text("Send text to connected device…", color = NbMuted) },
                                 minLines = 2,
                                 maxLines = 4,
                                 shape = RoundedCornerShape(10.dp),
@@ -889,7 +912,7 @@ fun NoBordersApp(
                                         if (draft.isNotBlank()) {
                                             manager.pushClipboard(draft)
                                             draft = ""
-                                            Toast.makeText(ctx, "Sent to Mac", Toast.LENGTH_SHORT).show()
+                                            Toast.makeText(ctx, "Sent to device", Toast.LENGTH_SHORT).show()
                                         }
                                     },
                                     shape = RoundedCornerShape(9.dp),
@@ -953,7 +976,13 @@ fun NoBordersApp(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        if (connState.paired) connState.macName.ifBlank { "Mac Linked" } else "No Mac Linked",
+                                        if (connState.paired) {
+                                            connState.macName.ifBlank { "Device Linked" }
+                                        } else if (connState.statusText.startsWith("Disconnected")) {
+                                            "Disconnected"
+                                        } else {
+                                            "No Device Linked"
+                                        },
                                         color = NbWhite,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 16.sp
@@ -967,7 +996,10 @@ fun NoBordersApp(
                                 }
                                 if (connState.paired) {
                                     OutlinedButton(
-                                        onClick = { manager.unpair() },
+                                        onClick = {
+                                            pairMsg = ""
+                                            manager.unpair()
+                                        },
                                         shape = RoundedCornerShape(8.dp),
                                         border = BorderStroke(1.dp, Color(0xFF473A2E)),
                                         colors = ButtonDefaults.outlinedButtonColors(contentColor = NbWhite)
@@ -981,7 +1013,7 @@ fun NoBordersApp(
                                 val opts = ScanOptions().apply {
                                     setCaptureActivity(PortraitCaptureActivity::class.java)
                                     setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                                    setPrompt("Scan the QR on your Mac")
+                                    setPrompt("Scan the QR on your Mac or Windows PC")
                                     setOrientationLocked(true)
                                     setBeepEnabled(false)
                                 }
@@ -997,7 +1029,7 @@ fun NoBordersApp(
                                 modifier = Modifier.size(20.dp)
                             )
                             Spacer(Modifier.width(10.dp))
-                            Text("Scan Mac QR Code", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            Text("Scan Device QR Code", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                         }
 
                         Surface(
@@ -1058,7 +1090,7 @@ fun NoBordersApp(
                                     OutlinedTextField(
                                         value = macUrl,
                                         onValueChange = { macUrl = it },
-                                        label = { Text("Mac URL (optional)") },
+                                        label = { Text("Device URL (optional)") },
                                         singleLine = true,
                                         shape = RoundedCornerShape(9.dp),
                                         modifier = Modifier.fillMaxWidth()
@@ -1074,7 +1106,7 @@ fun NoBordersApp(
                                     OutlinedTextField(
                                         value = macId,
                                         onValueChange = { macId = it },
-                                        label = { Text("Mac ID") },
+                                        label = { Text("Device ID") },
                                         singleLine = true,
                                         shape = RoundedCornerShape(9.dp),
                                         modifier = Modifier.fillMaxWidth()

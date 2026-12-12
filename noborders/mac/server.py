@@ -20,7 +20,7 @@ import urllib.parse
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 import qrcode
 import qrcode.image.svg
@@ -61,6 +61,7 @@ class ConnectedPhonePeer:
     rpc: RpcPeer
     connected_at: float = field(default_factory=time.time)
     device_info: dict[str, Any] = field(default_factory=dict)
+    close_fn: Optional[Callable[[], Any]] = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1273,15 +1274,35 @@ class MacHubServer:
     async def handle_peers_list(self, request: web.Request) -> web.Response:
         return web.json_response({"peers": self._peers_payload()})
 
-    async def handle_peer_revoke(self, request: web.Request) -> web.Response:
-        peer_id = request.match_info["peer_id"]
+    async def disconnect_and_revoke_peer(self, peer_id: str, *, notify_peer: bool = True) -> bool:
+        """Revoke pairing token, notify peer, and immediately close its live transport."""
         ok = self.pair_store.revoke_peer(peer_id)
         conn = self.connected_peers.pop(peer_id, None)
         if conn is not None:
+            if notify_peer and not conn.rpc._closed:
+                try:
+                    await asyncio.wait_for(
+                        conn.rpc.notify("peer.unlinked", {"reason": "Unlinked by host"}),
+                        timeout=1.0,
+                    )
+                except Exception:
+                    pass
             conn.rpc.close()
+            if conn.close_fn is not None:
+                try:
+                    res = conn.close_fn()
+                    if asyncio.iscoroutine(res):
+                        await res
+                except Exception:
+                    pass
         self._finder_opened_once.discard(peer_id)
         await self.unmount_peer_from_finder(peer_id)
         await self._broadcast_browser_event("peers.changed", {"peers": self._peers_payload()})
+        return ok
+
+    async def handle_peer_revoke(self, request: web.Request) -> web.Response:
+        peer_id = request.match_info["peer_id"]
+        ok = await self.disconnect_and_revoke_peer(peer_id, notify_peer=True)
         return web.json_response({"revoked": ok, "peer_id": peer_id})
 
     async def handle_peer_fs_list(self, request: web.Request) -> web.Response:
@@ -1630,10 +1651,15 @@ class MacHubServer:
                     broadcast=True,
                 )
 
+        async def on_peer_unlinked(params: dict[str, Any]) -> None:
+            _ = params
+            await self.disconnect_and_revoke_peer(peer.peer_id, notify_peer=False)
+
         rpc.on_request("device.info", device_info)
         rpc.on_request("clipboard.get", clip_get)
         rpc.on_request("clipboard.set", clip_set)
         rpc.on_notify("clipboard.changed", on_clip_notify)
+        rpc.on_notify("peer.unlinked", on_peer_unlinked)
 
     async def _activate_peer_connection(
         self,
@@ -1641,6 +1667,7 @@ class MacHubServer:
         rpc: RpcPeer,
         transport: str,
         device_info: Optional[dict[str, Any]] = None,
+        close_fn: Optional[Callable[[], Any]] = None,
     ) -> ConnectedPhonePeer:
         pending_unmount = self._finder_unmount_tasks.pop(peer.peer_id, None)
         if pending_unmount:
@@ -1648,6 +1675,13 @@ class MacHubServer:
         old = self.connected_peers.pop(peer.peer_id, None)
         if old is not None and old.rpc is not rpc:
             old.rpc.close()
+            if old.close_fn is not None:
+                try:
+                    res = old.close_fn()
+                    if asyncio.iscoroutine(res):
+                        await res
+                except Exception:
+                    pass
         self.pair_store.touch_peer(peer.peer_id, transport)
         self._register_mac_rpc_handlers(rpc, peer)
 
@@ -1658,6 +1692,7 @@ class MacHubServer:
             transport=transport,
             rpc=rpc,
             device_info=device_info or {},
+            close_fn=close_fn,
         )
         self.connected_peers[peer.peer_id] = conn
         await self._broadcast_browser_event("peers.changed", {"peers": self._peers_payload()})
@@ -1701,11 +1736,16 @@ class MacHubServer:
                     }
                 )
             )
+            async def _close_ws() -> None:
+                if not ws.closed:
+                    await ws.close(code=4003, message=b"Unlinked")
+
             await self._activate_peer_connection(
                 peer_obj,
                 rpc,
                 transport="lan",
                 device_info=auth_msg.get("device_info") or {},
+                close_fn=_close_ws,
             )
 
             async for msg in ws:
@@ -1816,6 +1856,7 @@ class MacHubServer:
                 rpc,
                 transport="relay",
                 device_info=auth_msg.get("device_info") or {},
+                close_fn=transport.close,
             )
             return
 
