@@ -18,5 +18,6 @@ noborders/mac/menubar/NoBordersMenu
 noborders/web/downloads/*.apk
 NoBorders.app/
 dist/
+build/
 .gravitas/
 
