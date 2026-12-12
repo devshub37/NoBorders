@@ -5,7 +5,7 @@
 **Your phone in Finder or Explorer. Your Mac or Windows PC in your pocket. Zero cables, zero cloud limits.**
 
 [![macOS App](https://img.shields.io/badge/macOS-NoBorders.app-110F0D?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/devshub37/NoBorders/releases/latest)
-[![Windows App](https://img.shields.io/badge/Windows-NoBorders.exe-1E1A16?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/devshub37/NoBorders/releases/latest)
+[![Windows App](https://img.shields.io/badge/Windows-NoBorders.zip-1E1A16?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/devshub37/NoBorders/releases/latest)
 [![Android](https://img.shields.io/badge/Android-NoBorders.apk-7D4E2D?style=for-the-badge&logo=android&logoColor=white)](https://github.com/devshub37/NoBorders/releases/latest)
 [![iOS](https://img.shields.io/badge/iOS-SwiftUI%20App-6F6256?style=for-the-badge&logo=apple&logoColor=white)](#-iphone--zero-install-browser)
 [![GitHub Release](https://img.shields.io/github/v/release/devshub37/NoBorders?style=for-the-badge&color=C69A72&labelColor=1E1A16)](https://github.com/devshub37/NoBorders/releases/latest)
@@ -25,7 +25,7 @@
   <tr>
     <td width="50%" valign="top">
       <h3>🖥️ Zero Terminal, Zero Browser Needed</h3>
-      Launch <strong>NoBorders.app</strong> on Mac or <strong>NoBorders-Windows.exe</strong> on Windows 10/11. A clean Obsidian, White &amp; Saddle Brown desktop window opens with your live <strong>QR code</strong>, <strong>6-digit PIN</strong>, shared folders/drives, and linked devices.
+      Launch <strong>NoBorders.app</strong> on Mac or <strong>NoBorders.exe</strong> (from <code>NoBorders-Windows.zip</code>) on Windows 10/11. A clean Obsidian, White &amp; Saddle Brown desktop window opens with your live <strong>QR code</strong>, <strong>6-digit PIN</strong>, shared folders/drives, and linked devices.
     </td>
     <td width="50%" valign="top">
       <h3>📂 Instant Finder &amp; Explorer Auto-Mount</h3>
@@ -62,7 +62,7 @@
 flowchart LR
     Phone["Phone (Android APK / iOS App / Browser)"]
     Relay["noborders-relay (:8787)"]
-    Host["Mac (NoBorders.app) or Windows PC (NoBorders-Windows.exe)"]
+    Host["Mac (NoBorders.app) or Windows PC (NoBorders.exe)"]
     FM["macOS Finder / Windows Explorer (WebDAV :8769)"]
     Clip["Shared Clipboard (macOS / Win32 / Mobile)"]
     Web["Optional Web UI (:8765)"]
@@ -94,12 +94,14 @@ chmod +x scripts/build-mac-app.sh
 
 Open **NoBorders** from `/Applications` (or `Cmd + Space` → `NoBorders`). Terminal fallback: `./scripts/start-mac.sh --open`.
 
-#### Windows 10 / 11 (`NoBorders-Windows.exe`)
-Download **`NoBorders-Windows.exe`** from **[GitHub Releases](https://github.com/devshub37/NoBorders/releases/latest)** and double-click to launch (zero console window), or run from source without a console window:
+#### Windows 10 / 11 (`NoBorders-Windows.zip`)
+Download **`NoBorders-Windows.zip`** from **[GitHub Releases](https://github.com/devshub37/NoBorders/releases/latest)**, right-click → **Extract All…**, open the extracted `NoBorders` folder, and double-click **`NoBorders.exe`** (zero console window). Or run directly from source Python with zero binary downloads:
 
 ```bat
 scripts\start-windows.bat
 ```
+
+> **Windows SmartScreen Note:** Because NoBorders is an open-source release without a commercial Authenticode code-signing certificate, Windows SmartScreen may show *"Windows protected your PC"* on first launch—click **More info** → **Run anyway**, or run `scripts\start-windows.bat` directly from source.
 
 > **Windows Explorer Auto-Mount Tip:** To map your phone as a Windows drive letter automatically (`net use`), ensure Windows' built-in **WebClient** service is enabled (`services.msc` → **WebClient** → Start / Automatic). You can also browse, drag-and-drop, and transfer files anytime via the **Open Web UI** button at `http://127.0.0.1:8765`.
 
@@ -183,11 +185,12 @@ Then paste your relay URL (`wss://your-relay.example.com`) into **NoBorders** (`
 ### Build from Source
 
 - **macOS App (`NoBorders.app`):** `./scripts/build-mac-app.sh`
-- **Windows Executable (`NoBorders-Windows.exe`):**
+- **Windows Bundle (`NoBorders-Windows.zip`):**
   ```bat
-  pip install -e . pyinstaller
+  pip install . pyinstaller
   python noborders\mac\app\make_icon.py dist\NoBorders.ico
-  pyinstaller --noconfirm --onefile --windowed --name NoBorders-Windows --icon dist\NoBorders.ico --add-data "noborders/web;noborders/web" scripts\windows_entry.py
+  python scripts\make_win_version_info.py dist\version_info.txt
+  pyinstaller --noconfirm --clean --onedir --windowed --paths . --name NoBorders --icon dist\NoBorders.ico --version-file dist\version_info.txt --collect-all noborders --collect-all aiohttp --collect-all cryptography --collect-all PIL --collect-all qrcode --hidden-import tkinter --hidden-import tkinter.filedialog --hidden-import tkinter.messagebox --hidden-import PIL._tkinter_finder --add-data "noborders/web;noborders/web" scripts\windows_entry.py
   ```
 - **Android APK (`NoBorders.apk`):**
   ```bash

@@ -38,20 +38,36 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e . pytest pytest-asyncio pyflakes pyinstaller
+          pip install . pytest pytest-asyncio pyflakes pyinstaller
       - name: Lint and test on Windows
         run: |
-          python -m pyflakes noborders tests
+          python -m pyflakes noborders tests scripts/windows_entry.py scripts/make_win_version_info.py
           pytest -v
-      - name: Build NoBorders-Windows.exe
+      - name: Build NoBorders Windows bundle
         shell: cmd
         run: |
           python noborders\mac\app\make_icon.py dist\NoBorders.ico
-          pyinstaller --noconfirm --onefile --windowed --name NoBorders-Windows --icon dist\NoBorders.ico --add-data "noborders/web;noborders/web" scripts\windows_entry.py
+          python scripts\make_win_version_info.py dist\version_info.txt
+          pyinstaller --noconfirm --clean --onedir --windowed --paths . --name NoBorders --icon dist\NoBorders.ico --version-file dist\version_info.txt --collect-all noborders --collect-all aiohttp --collect-all cryptography --collect-all PIL --collect-all qrcode --hidden-import tkinter --hidden-import tkinter.filedialog --hidden-import tkinter.messagebox --hidden-import PIL._tkinter_finder --add-data "noborders/web;noborders/web" scripts\windows_entry.py
+      - name: Smoke-test frozen NoBorders.exe on Windows
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "dist\NoBorders\NoBorders.exe" -ArgumentList @("--smoke-out", "dist\smoke.txt") -Wait -PassThru
+          if ($p.ExitCode -ne 0) {
+            if (Test-Path "dist\smoke.txt") { Get-Content "dist\smoke.txt" }
+            exit $p.ExitCode
+          }
+          $res = Get-Content "dist\smoke.txt" -Raw
+          Write-Host $res
+          if (-not $res.StartsWith("OK ")) { exit 1 }
+      - name: Package NoBorders-Windows.zip
+        shell: pwsh
+        run: |
+          Compress-Archive -Path dist\NoBorders -DestinationPath dist\NoBorders-Windows.zip -Force
       - uses: actions/upload-artifact@v4
         with:
           name: NoBorders-Windows-App
-          path: dist/NoBorders-Windows.exe
+          path: dist/NoBorders-Windows.zip
 
   build-android:
     runs-on: ubuntu-latest
@@ -143,5 +159,5 @@ jobs:
           files: |
             artifacts/NoBorders-Android-APK/NoBorders.apk
             artifacts/NoBorders-macOS-App/NoBorders-macOS.zip
-            artifacts/NoBorders-Windows-App/NoBorders-Windows.exe
+            artifacts/NoBorders-Windows-App/NoBorders-Windows.zip
             artifacts/NoBorders-iOS-App/NoBorders-iOS-Unsigned.ipa

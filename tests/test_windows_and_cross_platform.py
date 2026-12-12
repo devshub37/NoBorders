@@ -219,3 +219,27 @@ async def test_clipboard_manager_history_dedup():
     assert e1.id == e2.id
     assert len(events) == 1
     _ = asyncio.get_running_loop()
+
+
+def test_windows_smoke_and_version_info(tmp_path: Path):
+    import importlib.util
+    import pytest
+    from noborders.windows.app import main as win_main
+
+    script_path = Path(__file__).resolve().parent.parent / "scripts" / "make_win_version_info.py"
+    spec = importlib.util.spec_from_file_location("make_win_version_info", script_path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    vi = mod.write_version_info(tmp_path / "version_info.txt")
+    txt = vi.read_text(encoding="utf-8")
+    assert "NoBorders.exe" in txt
+    assert "VSVersionInfo" in txt
+
+    pytest.importorskip("tkinter")
+    smoke_file = tmp_path / "smoke.txt"
+    win_main(["--smoke-out", str(smoke_file)])
+    assert smoke_file.exists()
+    content = smoke_file.read_text(encoding="utf-8")
+    assert content.startswith("OK ")

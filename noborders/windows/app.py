@@ -23,7 +23,7 @@ from PIL import Image, ImageDraw
 
 from ..core.config import MacConfig, RootSpec, default_host_roots, default_state_dir
 from ..core.discovery import get_local_ipv4_interfaces
-from ..mac.server import MacHubServer
+from ..mac.server import WEB_STATIC_DIR, MacHubServer
 
 THEME = {
     "obsidian": "#110F0D",
@@ -340,8 +340,70 @@ class HubController:
             }
 
 
+def _redirect_headless_stdio() -> None:
+    """Prevent crashes when pythonw / --windowed launches with None stdout/stderr."""
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    try:
+        log_dir = default_state_dir()
+        log_dir.mkdir(parents=True, exist_ok=True)
+        fh = (log_dir / "noborders-windows.log").open("a", encoding="utf-8", buffering=1)
+        if sys.stdout is None:
+            sys.stdout = fh  # type: ignore[assignment]
+        if sys.stderr is None:
+            sys.stderr = fh  # type: ignore[assignment]
+    except Exception:
+        pass
+
+
+def run_smoke_test(out_path: Optional[Path] = None) -> dict[str, Any]:
+    """Verify bundled imports, web assets, PIL ImageTk, and in-process Hub startup."""
+    import importlib
+    import tempfile
+
+    for mod_name in ("tkinter", "PIL.ImageTk", "aiohttp", "cryptography", "qrcode"):
+        importlib.import_module(mod_name)
+
+    if not WEB_STATIC_DIR.exists() or not (WEB_STATIC_DIR / "index.html").exists():
+        raise FileNotFoundError(f"Bundled web UI missing at {WEB_STATIC_DIR}")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        ctrl = HubController(
+            state_dir=Path(tmp),
+            port=0,
+            tls_port=0,
+            webdav_port=-1,
+            enable_bonjour=False,
+        )
+        ctrl.start()
+        try:
+            snap = ctrl.snapshot()
+            if not snap.get("online"):
+                raise RuntimeError(snap.get("error") or "Hub did not come online")
+            pin = str((snap.get("pairing") or {}).get("pin") or "")
+            if len(pin) != 6:
+                raise RuntimeError(f"Invalid pairing PIN: {pin!r}")
+            qr_img = build_qr_pil_image(f"http://127.0.0.1:{snap['port']}/?pin={pin}", 180)
+            if qr_img.size != (180, 180):
+                raise RuntimeError("Unexpected QR image size")
+        finally:
+            ctrl.stop()
+
+    result = {
+        "ok": True,
+        "web_dir": str(WEB_STATIC_DIR),
+        "port": snap["port"],
+        "platform": snap.get("platform"),
+    }
+    if out_path is not None:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(f"OK {json.dumps(result)}\n", encoding="utf-8")
+    return result
+
+
 def launch_gui() -> None:
     """Start the Tkinter Windows Desktop Hub UI."""
+    _redirect_headless_stdio()
     if sys.platform == "win32":
         try:
             ctypes.windll.shcore.SetProcessDpiAwareness(1)  # type: ignore[attr-defined]
@@ -1173,11 +1235,29 @@ def launch_gui() -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    _ = argv
-    if "--cli" in sys.argv:
+    args = list(argv) if argv is not None else sys.argv[1:]
+    _redirect_headless_stdio()
+    if "--smoke-out" in args or "--smoke-test" in args:
+        out_path: Optional[Path] = None
+        if "--smoke-out" in args:
+            idx = args.index("--smoke-out")
+            if idx + 1 >= len(args):
+                raise SystemExit("--smoke-out requires a file path")
+            out_path = Path(args[idx + 1])
+        try:
+            run_smoke_test(out_path)
+        except Exception as exc:
+            if out_path is not None:
+                import traceback
+
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_text(f"FAIL {exc}\n{traceback.format_exc()}", encoding="utf-8")
+            raise
+        return
+    if "--cli" in args:
         from ..mac.cli import main as cli_main
 
-        cli_main([a for a in sys.argv[1:] if a != "--cli"])
+        cli_main([a for a in args if a != "--cli"])
         return
     launch_gui()
 
