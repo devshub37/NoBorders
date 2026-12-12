@@ -1,129 +1,202 @@
+<div align="center">
+
 # NoBorders
 
-Bidirectional wireless storage access, live file editing, automatic **macOS Finder** mounting, and shared clipboard between your **Mac**, **Android**, and **iPhone** — across the **same Wi-Fi / mobile hotspot** or **completely different networks** over an encrypted relay tunnel.
+**Your phone in Finder. Your Mac in your pocket. Zero cables, zero cloud limits.**
+
+[![macOS App](https://img.shields.io/badge/macOS-NoBorders.app-110F0D?style=for-the-badge&logo=apple&logoColor=white)](#-step-1--open-nobordersapp-on-mac)
+[![Android](https://img.shields.io/badge/Android-NoBorders.apk-7D4E2D?style=for-the-badge&logo=android&logoColor=white)](#-step-2--link-your-phone)
+[![iOS](https://img.shields.io/badge/iOS-SwiftUI%20%2B%20QuickLook-1E1A16?style=for-the-badge&logo=swift&logoColor=C69A72)](#-iphone--zero-install-browser)
+[![Encryption](https://img.shields.io/badge/E2EE-ECDH%20P--256%20%2B%20AES--GCM-2D6A4F?style=for-the-badge)](#-under-the-hood-speed-sleep--security)
+
+*Wirelessly browse, stream, preview, edit, and sync files and clipboard between your **Mac**, **Android**, and **iPhone** — over the same Wi-Fi, your phone's hotspot, or completely different networks.*
+
+[Connect in 30s](#-connect-in-30-seconds) · [How It Works](#-how-it-works) · [Speed & Sleep](#-under-the-hood-speed-sleep--security) · [Cross-Network Relay](#-different-wi-fi-or-cellular-relay) · [Build & Dev](#-build--development)
+
+</div>
 
 ---
 
-## Features
+## ✨ What Makes It Fun to Use
 
-- **Native Mac App (`NoBorders.app`) — Zero Terminal, Zero Web UI**: Double-click `NoBorders.app` in `/Applications` (or launch via Spotlight / Launch at Login) to start the hub silently in your Menu Bar with a native Black, White & Brown pairing window showing your **QR Code**, **6-digit PIN**, connected phones, shared folders, and clipboard.
-- **Automatic macOS Finder Drive Mounting**: As soon as a phone links or reconnects, its storage mounts automatically via WebDAV (`~/NoBorders Drives/<Device Name>`) and opens **Finder in the foreground** — browse, copy, rename, create folders, edit text files, and delete files natively without ever opening a browser.
-- **Optional Web Workspace**: If you want a browser dual-pane view (`Mac` ↔ `Phone`), start with `--open` or click **Open Web Workspace (Optional)** in the Menu Bar.
-- **Instant QR & 6-Digit PIN Pairing**: Scan the live QR code shown in the Mac UI (or enter the 6-digit PIN) to link phones automatically on LAN, hotspot, or remote relay.
-- **Native Android App (`mobile/android`)**: Kotlin + Jetpack Compose companion (`NoBorders.apk`) with QR camera scanning, full internal storage (`MANAGE_EXTERNAL_STORAGE`) sharing, sleep-persistent foreground sync service (`WAKE_LOCK` + Wi-Fi lock + `BootReceiver` + `stopWithTask=false`), Mac file browsing/editing, image thumbnails, built-in pinch-zoom photo preview & streaming video/audio player, one-tap launch into official Gallery/Photos/Video players (`FileProvider`), high-speed direct binary LAN transfers / 1 MB pipelined RPC, and automatic clipboard sync.
-- **iOS Companion (`mobile/ios`) & Mobile Browser Bridge**: SwiftUI iOS client (`Folder` bookmark sharing + QuickLook media preview/external share + Mac browser) plus zero-install mobile web sharing (`Phone` tab).
-- **Live Shared Clipboard**: Real-time two-way macOS pasteboard (`pbcopy`/`pbpaste`) synchronization across paired devices.
-- **End-to-End Encryption & Sandboxing**: ECDH P-256 key exchange with HKDF-SHA256 + AES-256-GCM envelope encryption for RPC frames across LAN and relay, path-traversal protection, symlink containment, and token-authenticated sessions.
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🖥️ Zero Terminal, Zero Browser Needed</h3>
+      Double-click <strong>NoBorders.app</strong> in <code>/Applications</code> (or enable <strong>Launch at Login</strong>). A clean Obsidian, White &amp; Saddle Brown Mac window pops up with your live <strong>QR code</strong>, <strong>6-digit PIN</strong>, and menu bar icon (<code>NB</code>).
+    </td>
+    <td width="50%" valign="top">
+      <h3>📂 Instant Finder Auto-Mount</h3>
+      The moment your phone links—or reconnects later—its storage mounts automatically at <code>~/NoBorders Drives/&lt;Phone Name&gt;</code> and <strong>opens Finder in the foreground</strong>. Drag, drop, rename, and edit like an external SSD.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🎬 Photo Zoom &amp; Instant Video Streaming</h3>
+      Tap any photo on your phone to pinch-zoom in darkroom mode, or tap any Mac video to stream instantly with full seeking. One tap launches your phone's <strong>official Gallery, Photos, Video Player, or VLC</strong>.
+    </td>
+    <td width="50%" valign="top">
+      <h3>🔋 Stays Alive While Locked &amp; Swiped</h3>
+      Holds Android <code>PARTIAL_WAKE_LOCK</code> + low-latency Wi-Fi lock, survives swiping the app out of Recents, auto-restarts on boot, and reconnects the instant your Wi-Fi or hotspot comes back.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>⚡ Built for Wire Speed</h3>
+      Direct binary HTTP streaming on LAN/Hotspot (no Base64 overhead), <strong>1 MB × 4 pipelined RPC chunks</strong> over WebDAV/Relay, and a 2s Finder stat cache so opening photo folders feels snappy.
+    </td>
+    <td width="50%" valign="top">
+      <h3>📋 Live Two-Way Clipboard &amp; E2EE</h3>
+      Copy on Mac, paste on phone (and vice versa). Every RPC frame across LAN and Relay is encrypted end-to-end with <strong>ECDH P-256 + HKDF-SHA256 + AES-256-GCM</strong>.
+    </td>
+  </tr>
+</table>
 
 ---
 
-## Architecture
+## 🗺️ How It Works
 
-```text
-+-----------------------+          LAN / Hotspot (Direct WebSocket + HTTP/TLS + UDP 8767)
-|  Phone (Android APK,  | <------------------------------------------------------------+
-|  iOS App, Termux, or  |                                                              |
-|  Mobile Browser)      |          Different Wi-Fi / Cellular (Encrypted Relay)         v
-+-----------------------+ ---> [ noborders-relay (:8787) ] ---> [ noborders-mac (:8765) ]
-                                                                       |
-                                                    +------------------+------------------+
-                                                    |                  |                  |
-                                               Web UI (:8765)   Finder WebDAV (:8769)  Clipboard
-                                                                ~/NoBorders Drives/
+```mermaid
+flowchart LR
+    Phone["Phone (Android APK / iOS / Browser)"]
+    Relay["noborders-relay (:8787)"]
+    Mac["NoBorders.app / noborders-mac (:8765)"]
+    Finder["macOS Finder (WebDAV :8769)"]
+    Clip["Shared Clipboard"]
+    Web["Optional Web UI (:8765)"]
+
+    Phone -- "Same Wi-Fi or Hotspot (Direct Binary HTTP + WS + UDP 8767)" --> Mac
+    Phone -- "Different Wi-Fi or Cellular (E2EE Tunnel)" --> Relay
+    Relay --> Mac
+    Mac --> Finder
+    Mac --> Clip
+    Mac --> Web
 ```
 
+- **Same Wi-Fi / Phone Hotspot:** Android discovers your Mac automatically via UDP (`8767`) or QR IP, links over WebSocket, and transfers files over raw binary HTTP at full LAN speed.
+- **Different Wi-Fi / Cellular:** Traffic transparently fails over through `noborders-relay` (`wss://...`), keeping end-to-end AES-256-GCM encryption between your phone and Mac so the relay only sees encrypted frames.
+
 ---
 
-## Quick Start
+## 🚀 Connect in 30 Seconds
 
-### 1. Open `NoBorders.app` on Mac (Recommended — No Terminal or Web Browser)
+### 🖥 Step 1 — Open `NoBorders.app` on Mac
 
-If `/Applications/NoBorders.app` is not built yet, build & install it once:
+If `/Applications/NoBorders.app` isn't built yet, package and install it once:
 
 ```bash
 chmod +x scripts/build-mac-app.sh
 ./scripts/build-mac-app.sh
 ```
 
-After that, **never use Terminal again**:
-1. Open **NoBorders** from `/Applications` (or Spotlight `Cmd+Space` -> `NoBorders`), and optionally toggle **Launch at Login**.
-2. Scan the live **QR code** (or enter the **6-digit PIN**) on your phone.
-3. **macOS Finder pops open automatically in the foreground** to `~/NoBorders Drives/<Phone Name>` — ready to browse, copy, and edit files directly.
+After that, **close Terminal and forget about it**:
+1. Open **NoBorders** from `/Applications` (or `Cmd + Space` → `NoBorders`).
+2. Keep **Open Finder immediately when phone connects** switched on (default **ON**), and toggle **Launch at Login** if you always want it ready in your Menu Bar.
 
-*(CLI alternative if you prefer Terminal: `./scripts/start-mac.sh`, or `./scripts/start-mac.sh --open` to also open the browser workspace at `http://127.0.0.1:8765`.)*
+> *Prefer the terminal or optional browser workspace?* Run `./scripts/start-mac.sh` (or `./scripts/start-mac.sh --open` to launch the web dual-pane UI at `http://127.0.0.1:8765`).
 
-### 2. Link Your Android Phone (Recommended: Companion App)
+---
 
-1. Open the Mac dashboard URL on your phone (or scan the QR code with your camera) and download **`NoBorders.apk`** (`http://<MAC_IP>:8765/download/NoBorders.apk`).
-2. Install and open **NoBorders**, tap **Allow** to grant storage access, then tap **Scan Mac QR Code** (or enter the 6-digit PIN).
-3. Once linked:
-   - Your phone's storage automatically mounts at `~/NoBorders Drives/<Phone Name>` and opens in **macOS Finder**.
-   - You can browse/edit **Mac** folders from your phone app and **Phone** folders from your Mac.
+### 📱 Step 2 — Link Your Phone
 
-#### Building `NoBorders.apk` from Source
+#### Android (`NoBorders.apk`)
+1. In `NoBorders.app`, switch the QR tab to **Get App** and scan with your phone camera to download **`NoBorders.apk`** (or click **Reveal APK** to AirDrop/USB it).
+2. Open **NoBorders** on Android:
+   - Tap **Allow** on *Storage access required* (for full internal storage access).
+   - Tap **Enable** on *Keep connected in sleep* so Android battery rules don't pause transfers when locked.
+3. Tap **Scan Mac QR Code** (or type the **6-digit PIN** shown on Mac).
 
-Requirements: JDK 17, Android SDK (`compileSdk 35`), and Gradle 8.10+:
+#### iPhone & Zero-Install Browser
+- **Camera / Mobile Safari:** Scan the Mac QR code with your iPhone camera to open the mobile web workspace (**Mac** files, **Phone** sharing, and **Clipboard**).
+- **Native iOS App (`mobile/ios`):** Generate the Xcode project from `mobile/ios/project.yml` for persistent folder bookmarks and native **QuickLook** photo/video preview & sharing.
 
-```bash
-cd mobile/android
-gradle assembleDebug
-cp app/build/outputs/apk/debug/app-debug.apk ../../noborders/web/downloads/NoBorders.apk
-```
+---
 
-### 3. Link iPhone or Any Browser
+### 🎉 Step 3 — Use Everything Naturally
 
-- Scan the QR code with your phone camera (or open the LAN URL printed by `noborders-mac`) -> pairs automatically -> use **Mac** to browse/download/edit Mac files, **Phone** to share photos/folders back to Mac, and **Clipboard** to sync text.
-- For native iOS folder-bookmark sharing, generate/build the Xcode project in `mobile/ios/` (`project.yml`).
+- **On Mac:** **Finder automatically pops open in the foreground** to `~/NoBorders Drives/<Your Phone>` whenever your phone connects. Browse `internal/` (DCIM, Downloads, Documents), copy files, rename, or edit text straight in Finder.
+- **On Phone:** Browse all shared Mac folders (add extra folders anytime via **Add Folder…** in `NoBorders.app`). Tap any photo for pinch-zoom preview, tap any video/audio to stream right away, or tap the external icon / **Gallery** / **Official Player** to open in your phone's official viewers.
 
-### 4. Access Across Different Wi-Fi / Cellular Networks (Relay)
+---
 
-Run the relay server on any reachable VPS, Fly.io (`deploy/fly.relay.toml`), or Docker (`deploy/Dockerfile.relay`):
+## 🔧 Under the Hood: Speed, Sleep & Security
+
+<details>
+<summary><strong>Click to peek at the engineering choices</strong></summary>
+
+| Layer | What Happens Under the Hood |
+| :--- | :--- |
+| **LAN / Hotspot Speed** | Android switches automatically to raw binary HTTP (`GET /api/mac/fs/download` with `Range` + streaming `POST /api/mac/fs/upload`) with `256 KB` buffers — zero Base64 bloat, zero JSON wrapping. |
+| **WebDAV & Relay Speed** | Uses **1 MB chunks (`1,048,576 B`)** with **4× concurrent pipelined RPC reads/writes** (`noborders/core/rpc.py`), `StreamResponse` streaming in `noborders/mac/webdav.py`, and a 2-second folder `PROPFIND` metadata cache. |
+| **Sleep & Swipe Survival** | `NoBordersForegroundService` holds `PARTIAL_WAKE_LOCK` + `WIFI_MODE_FULL_LOW_LATENCY`, sets `android:stopWithTask="false"`, schedules `AlarmManager` bounce on `onTaskRemoved`, restarts on boot (`BootReceiver`), and listens to `ConnectivityManager.NetworkCallback` for instant Wi-Fi/Relay handoff. |
+| **Media Previewing** | Embedded `127.0.0.1` HTTP `206 Partial Content` proxy streams Mac videos straight to Android `VideoView` or VLC/MX Player; `FileProvider` (`com.noborders.app.fileprovider`) shares cached files safely as `content://` URIs to Google Photos, Gallery, and official document viewers. Mac `.heic`/`.heif` thumbnails convert on the fly via `sips`. |
+| **Security & Sandboxing** | ECDH P-256 key exchange → HKDF-SHA256 → AES-256-GCM envelopes, per-device bearer tokens hashed at rest (`~/.noborders/peers.json`, `0600`), strict path canonicalization + symlink escape checks, and loopback-only guards for local Finder/settings endpoints. |
+
+</details>
+
+---
+
+## 🌍 Different Wi-Fi or Cellular? (Relay)
+
+Run `noborders-relay` on any reachable VPS, Fly.io (`deploy/fly.relay.toml`), or Docker (`deploy/Dockerfile.relay`):
 
 ```bash
 ./scripts/start-relay.sh --port 8787
 ```
 
-Then paste that Relay URL in **`NoBorders.app` → Cross-Network Relay → Configure…** (or start via CLI with `--relay wss://your-relay.example.com`):
-
-```bash
-./scripts/start-mac.sh --relay wss://your-relay.example.com
-```
-
-Select **Other Wi-Fi** in `NoBorders.app` so your phone pairs and reconnects seamlessly whenever it leaves local Wi-Fi.
+Then paste your relay URL (`wss://your-relay.example.com`) into **`NoBorders.app` → Cross-Network Relay → Configure…** and scan the **Other Wi-Fi** QR code. Your phone automatically uses **Direct LAN** whenever you're home/on hotspot, and switches to the **Encrypted Relay** the moment you leave.
 
 ---
 
-## CLI Options (`noborders-mac`)
+## 🛠️ Build & Development
+
+<details>
+<summary><strong>CLI Flags, Mobile Builds, Tests & Project Map</strong></summary>
+
+### `noborders-mac` CLI Flags
 
 | Flag | Default | Description |
 | :--- | :--- | :--- |
-| `--port` | `8765` | HTTP server port |
+| `--host` | `0.0.0.0` | Bind address |
+| `--port` | `8765` | HTTP & WebSocket server port |
 | `--tls-port` | `8766` | Local HTTPS/WSS port (`--no-tls` to disable) |
 | `--webdav-port` | `8769` | Localhost Finder WebDAV port (`--no-webdav` to disable) |
-| `--no-auto-mount` | `false` | Disable automatic Finder mounting when phones link |
-| `--relay` | `None` | Relay WebSocket/HTTP URL for cross-network access |
-| `--share` | `None` | Extra root folder (`Name=/path` or `/path`), repeatable |
+| `--no-auto-mount` | `false` | Disable automatic Finder mounting on connect |
+| `--relay` | `None` | Relay URL for cross-network access |
+| `--public-relay` | `None` | Public relay URL advertised in QR codes |
+| `--share` | `None` | Extra shared folder (`Name=/path` or `/path`), repeatable |
 | `--name` | Hostname | Custom Mac display name |
-| `--open` | `false` | Open `http://127.0.0.1:8765` on startup |
+| `--state-dir` | `~/.noborders` | Custom identity & pairing directory |
+| `--no-bonjour` | `false` | Disable `_noborders._tcp` Bonjour advertisement |
+| `--open` | `false` | Auto-open the browser Web UI on startup |
 
----
+### Build from Source
 
-## Project Layout
+- **macOS App (`NoBorders.app`):** `./scripts/build-mac-app.sh`
+- **Android APK (`NoBorders.apk`):** Requires JDK 17, Android SDK (`compileSdk 35`), and Gradle 8.10+:
+  ```bash
+  cd mobile/android && gradle assembleDebug
+  cp app/build/outputs/apk/debug/app-debug.apk ../../noborders/web/downloads/NoBorders.apk
+  ```
+- **iOS App:** Open/generate via XcodeGen using `mobile/ios/project.yml`.
 
-- `noborders/core/` — Config, ECDH/AES-GCM crypto, device identity & pairing store, sandboxed storage provider, multiplexed RPC, UDP/Bonjour discovery
-- `noborders/mac/` — Mac Hub server, Finder WebDAV bridge, macOS pasteboard sync, relay tunnel client, native SwiftUI Mac app (`app/`), Swift menu bar helper (`menubar/`)
-- `noborders/relay/` — Cross-network WebSocket & HTTP relay proxy
-- `noborders/phone/` — Standalone Python/Termux phone storage agent
-- `noborders/web/` — Browser dual-pane & mobile web frontend
-- `mobile/android/` — Native Kotlin / Jetpack Compose Android app
-- `mobile/ios/` — Native SwiftUI iOS app
-- `tests/` — Unit and end-to-end integration tests
-
----
-
-## Development & Verification
+### Tests & Linting
 
 ```bash
 .venv/bin/pytest -v
 python3 -m pyflakes noborders tests
 ```
+
+### Project Layout
+
+- `noborders/core/` — Config, ECDH/AES-GCM crypto, identity & pairing store, sandboxed storage, pipelined RPC, UDP/Bonjour discovery
+- `noborders/mac/` — Mac Hub server, Finder WebDAV bridge, macOS pasteboard sync, relay client, native SwiftUI Mac app (`app/`), menu bar helper (`menubar/`)
+- `noborders/relay/` — Cross-network WebSocket & HTTP relay proxy
+- `noborders/phone/` — Standalone Python/Termux phone storage agent
+- `noborders/web/` — Optional browser dual-pane & mobile web UI
+- `mobile/android/` — Native Kotlin + Jetpack Compose Android app
+- `mobile/ios/` — Native SwiftUI + QuickLook iOS app
+- `deploy/` — Relay Dockerfile and Fly.io config (`fly.relay.toml`)
+- `tests/` — Unit and end-to-end integration tests
+
+</details>
