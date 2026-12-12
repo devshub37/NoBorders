@@ -19,6 +19,7 @@ from noborders.windows.app import (
     build_app_icon_image,
     build_qr_pil_image,
     build_qr_target_url,
+    compute_dpi_layout,
 )
 
 
@@ -162,9 +163,18 @@ def test_desktop_settings_qr_and_ico_generation(tmp_path: Path):
         == "http://192.168.1.50:8765/?get_app=1"
     )
 
-    qr_img = build_qr_pil_image("http://192.168.1.50:8765/?pair_token=tok_abc", size=180)
-    assert qr_img.size == (180, 180)
+    qr_img = build_qr_pil_image("http://192.168.1.50:8765/?pair_token=tok_abc", size=220)
+    assert qr_img.size == (220, 220)
+    # Verify full pure-white quiet zone border on all 4 edges (never clipped)
+    assert qr_img.getpixel((0, 0)) == (255, 255, 255)
+    assert qr_img.getpixel((219, 0)) == (255, 255, 255)
+    assert qr_img.getpixel((0, 219)) == (255, 255, 255)
+    assert qr_img.getpixel((219, 219)) == (255, 255, 255)
     assert build_app_icon_image(64).size == (64, 64)
+
+    lo = compute_dpi_layout(1920, 1080, 144.0)  # 150% Windows laptop scaling
+    assert lo["win_w"] <= 1920 and lo["win_h"] <= 1080
+    assert lo["qr_size"] >= 168 and lo["left_w"] >= 310
 
     ico_path = tmp_path / "NoBorders.ico"
     build_ico(ico_path)

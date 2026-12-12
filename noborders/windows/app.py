@@ -1,17 +1,19 @@
 """Native Windows Desktop Hub application for NoBorders (zero console window).
 
 Runs ``MacHubServer`` in-process inside a background asyncio event loop thread
-and renders a high-contrast Obsidian / White / Saddle Brown Tkinter interface
-with live QR pairing, 6-digit PIN, Explorer auto-mount controls, folder sharing,
-relay settings, and shared clipboard.
+and renders a DPI-aware Obsidian / White / Saddle Brown Tkinter interface
+with crisp full-quiet-zone QR pairing, 6-digit PIN, Explorer auto-mount controls,
+folder sharing, relay settings, telemetry strip, and shared clipboard.
 """
 
 from __future__ import annotations
 
 import asyncio
 import ctypes
+import importlib
 import json
 import sys
+import tempfile
 import threading
 import webbrowser
 from dataclasses import asdict, dataclass, field
@@ -27,19 +29,25 @@ from ..mac.server import WEB_STATIC_DIR, MacHubServer
 
 THEME = {
     "obsidian": "#110F0D",
-    "charcoal": "#1E1A16",
+    "charcoal": "#241F1A",
+    "charcoal_hover": "#352D26",
     "white": "#FFFFFF",
     "ivory": "#F8F5F0",
     "linen": "#EFEAE2",
+    "linen_hover": "#E5DDD2",
     "border": "#E4DDD3",
+    "border_strong": "#CFC4B4",
     "ink": "#14110E",
     "muted": "#6F6256",
     "brown": "#7D4E2D",
+    "brown_hover": "#935C36",
     "brown_soft": "#F3EAE2",
     "green": "#1F6E43",
     "green_soft": "#E7F4EC",
     "danger": "#9B2C2C",
     "danger_soft": "#FCECEC",
+    "amber": "#8A5300",
+    "amber_soft": "#FDF4E3",
 }
 
 
@@ -102,13 +110,32 @@ class DesktopSettings:
         return path
 
 
-def build_qr_pil_image(text: str, size: int = 224) -> Image.Image:
-    """Render a crisp Obsidian-on-White QR code PIL image."""
-    qr = qrcode.QRCode(box_size=8, border=2, error_correction=qrcode.constants.ERROR_CORRECT_M)
+def build_qr_pil_image(text: str, size: int = 232) -> Image.Image:
+    """Render an unclipped Obsidian-on-White QR code with exact integer module size."""
+    qr = qrcode.QRCode(
+        box_size=1,
+        border=4,
+        error_correction=qrcode.constants.ERROR_CORRECT_M,
+    )
     qr.add_data(text or "https://noborders.local")
     qr.make(fit=True)
-    img = qr.make_image(fill_color=THEME["obsidian"], back_color=THEME["white"]).convert("RGB")
-    return img.resize((size, size), Image.Resampling.NEAREST)
+
+    modules = len(qr.modules) + 8  # 4-module quiet zone on each side
+    box = max(2, size // max(1, modules))
+    qr.box_size = box
+    rendered = qr.make_image(
+        fill_color=THEME["obsidian"],
+        back_color=THEME["white"],
+    ).convert("RGB")
+
+    rw, rh = rendered.size
+    canvas_size = max(size, rw, rh)
+    canvas = Image.new("RGB", (canvas_size, canvas_size), THEME["white"])
+    offset = ((canvas_size - rw) // 2, (canvas_size - rh) // 2)
+    canvas.paste(rendered, offset)
+    if canvas_size != size:
+        canvas = canvas.resize((size, size), Image.Resampling.NEAREST)
+    return canvas
 
 
 def build_app_icon_image(size: int = 128) -> Image.Image:
@@ -116,7 +143,7 @@ def build_app_icon_image(size: int = 128) -> Image.Image:
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
     pad = max(2, int(size * 0.06))
-    rad = max(8, int(size * 0.22))
+    rad = max(6, int(size * 0.22))
     draw.rounded_rectangle(
         [pad, pad, size - pad, size - pad],
         radius=rad,
@@ -126,12 +153,12 @@ def build_app_icon_image(size: int = 128) -> Image.Image:
     )
     draw.rounded_rectangle(
         [int(size * 0.22), int(size * 0.30), int(size * 0.56), int(size * 0.66)],
-        radius=max(4, size // 12),
+        radius=max(3, size // 12),
         fill=(255, 255, 255, 255),
     )
     draw.rounded_rectangle(
         [int(size * 0.44), int(size * 0.34), int(size * 0.78), int(size * 0.70)],
-        radius=max(4, size // 12),
+        radius=max(3, size // 12),
         fill=(125, 78, 45, 255),
         outline=(17, 15, 13, 255),
         width=max(2, size // 36),
@@ -159,6 +186,35 @@ def build_qr_target_url(
     if selected_lan_url and pair_token:
         return f"{selected_lan_url.rstrip('/')}/?pair_token={pair_token}"
     return str(pairing.get("qr_lan_url") or pairing.get("qr_relay_url") or fallback_local_url)
+
+
+def compute_dpi_layout(screen_w: int, screen_h: int, dpi: float) -> dict[str, int | float]:
+    """Compute DPI-safe window, column, and QR sizes that never clip on laptop screens."""
+    scale = max(1.0, min(2.25, dpi / 96.0 if dpi > 0 else 1.0))
+
+    def s(px: int) -> int:
+        return max(1, int(round(px * scale)))
+
+    win_w = min(max(s(920), screen_w - s(64)), s(1140))
+    win_h = min(max(s(640), screen_h - s(84)), s(790))
+    win_w = min(win_w, max(640, screen_w - 24))
+    win_h = min(win_h, max(540, screen_h - 48))
+
+    min_w = min(s(840), max(700, win_w - 80))
+    min_h = min(s(560), max(480, win_h - 80))
+    left_w = min(s(368), max(310, int(win_w * 0.35)))
+    # Leave generous room for title, tabs, URL, route chip, and PIN card inside left column
+    qr_size = max(168, min(s(216), win_h - s(460), left_w - s(64)))
+
+    return {
+        "scale": scale,
+        "win_w": win_w,
+        "win_h": win_h,
+        "min_w": min_w,
+        "min_h": min_h,
+        "left_w": left_w,
+        "qr_size": qr_size,
+    }
 
 
 def _roots_from_settings(settings: DesktopSettings) -> list[RootSpec]:
@@ -288,6 +344,7 @@ class HubController:
                 "error": self.last_error,
                 "mac_name": self.settings.device_name or "This PC",
                 "port": 8765,
+                "webdav_port": None,
                 "lan_urls": [],
                 "interfaces": [],
                 "pairing": {},
@@ -328,6 +385,7 @@ class HubController:
                 "error": str(exc),
                 "mac_name": self.settings.device_name or "This PC",
                 "port": 8765,
+                "webdav_port": None,
                 "lan_urls": [],
                 "interfaces": [],
                 "pairing": {},
@@ -358,9 +416,6 @@ def _redirect_headless_stdio() -> None:
 
 def run_smoke_test(out_path: Optional[Path] = None) -> dict[str, Any]:
     """Verify bundled imports, web assets, PIL ImageTk, and in-process Hub startup."""
-    import importlib
-    import tempfile
-
     for mod_name in ("tkinter", "PIL.ImageTk", "aiohttp", "cryptography", "qrcode"):
         importlib.import_module(mod_name)
 
@@ -383,8 +438,8 @@ def run_smoke_test(out_path: Optional[Path] = None) -> dict[str, Any]:
             pin = str((snap.get("pairing") or {}).get("pin") or "")
             if len(pin) != 6:
                 raise RuntimeError(f"Invalid pairing PIN: {pin!r}")
-            qr_img = build_qr_pil_image(f"http://127.0.0.1:{snap['port']}/?pin={pin}", 180)
-            if qr_img.size != (180, 180):
+            qr_img = build_qr_pil_image(f"http://127.0.0.1:{snap['port']}/?pin={pin}", 220)
+            if qr_img.size != (220, 220):
                 raise RuntimeError("Unexpected QR image size")
         finally:
             ctrl.stop()
@@ -402,7 +457,7 @@ def run_smoke_test(out_path: Optional[Path] = None) -> dict[str, Any]:
 
 
 def launch_gui() -> None:
-    """Start the Tkinter Windows Desktop Hub UI."""
+    """Start the DPI-aware Tkinter Windows Desktop Hub UI."""
     _redirect_headless_stdio()
     if sys.platform == "win32":
         try:
@@ -419,63 +474,152 @@ def launch_gui() -> None:
 
     root = tk.Tk()
     root.title("NoBorders")
-    root.geometry("1040x700")
-    root.minsize(900, 620)
+
+    dpi = float(root.winfo_fpixels("1i"))
+    layout = compute_dpi_layout(root.winfo_screenwidth(), root.winfo_screenheight(), dpi)
+    scale = float(layout["scale"])
+
+    def s(px: int) -> int:
+        return max(1, int(round(px * scale)))
+
+    win_w = int(layout["win_w"])
+    win_h = int(layout["win_h"])
+    pos_x = max(0, (root.winfo_screenwidth() - win_w) // 2)
+    pos_y = max(0, (root.winfo_screenheight() - win_h) // 2)
+    root.geometry(f"{win_w}x{win_h}+{pos_x}+{pos_y}")
+    root.minsize(int(layout["min_w"]), int(layout["min_h"]))
     root.configure(bg=THEME["ivory"])
 
-    icon_img = build_app_icon_image(128)
+    icon_img = build_app_icon_image(s(128))
     icon_tk = ImageTk.PhotoImage(icon_img)
     root.iconphoto(True, icon_tk)
     root._icon_ref = icon_tk  # type: ignore[attr-defined]
 
+    badge_logo_tk = ImageTk.PhotoImage(build_app_icon_image(s(28)))
+    root._badge_logo_ref = badge_logo_tk  # type: ignore[attr-defined]
+
     font_family = "Segoe UI" if sys.platform == "win32" else "Helvetica Neue"
-    mono_font = ("Consolas" if sys.platform == "win32" else "Menlo", 11)
+    mono_family = "Consolas" if sys.platform == "win32" else "Menlo"
+    mono_font = (mono_family, 10)
 
     state: dict[str, Any] = {
         "qr_mode": "lan",
         "selected_lan_idx": 0,
         "last_qr_text": "",
         "qr_photo": None,
+        "qr_size": int(layout["qr_size"]),
         "snapshot": {},
+        "toast_after": None,
     }
 
-    # --- Top Bar ---
-    topbar = tk.Frame(root, bg=THEME["obsidian"], height=58, padx=16)
+    def styled_button(
+        parent: tk.Misc,
+        *,
+        text: str,
+        command: Callable[[], None],
+        bg: str,
+        fg: str,
+        hover_bg: Optional[str] = None,
+        font_size: int = 10,
+        bold: bool = True,
+        padx: int = 12,
+        pady: int = 6,
+    ) -> tk.Button:
+        btn = tk.Button(
+            parent,
+            text=text,
+            command=command,
+            font=(font_family, font_size, "bold" if bold else "normal"),
+            fg=fg,
+            bg=bg,
+            activebackground=hover_bg or bg,
+            activeforeground=fg,
+            relief="flat",
+            bd=0,
+            padx=s(padx),
+            pady=s(pady),
+            cursor="hand2",
+            highlightthickness=0,
+        )
+        if hover_bg:
+            btn.bind("<Enter>", lambda _e: btn.configure(bg=hover_bg))
+            btn.bind("<Leave>", lambda _e: btn.configure(bg=bg))
+        return btn
+
+    def copy_to_clipboard(text: str, label: str = "Copied") -> None:
+        if not text:
+            return
+        root.clipboard_clear()
+        root.clipboard_append(text)
+        show_toast(label)
+
+    # --- Toast Notification Pill ---
+    toast_lbl = tk.Label(
+        root,
+        text="",
+        font=(font_family, 9, "bold"),
+        fg=THEME["white"],
+        bg=THEME["obsidian"],
+        padx=s(14),
+        pady=s(7),
+    )
+
+    def show_toast(msg: str) -> None:
+        if state["toast_after"] is not None:
+            root.after_cancel(state["toast_after"])
+        toast_lbl.configure(text=msg)
+        toast_lbl.place(relx=0.5, rely=0.96, anchor="s")
+        toast_lbl.lift()
+        state["toast_after"] = root.after(2400, toast_lbl.place_forget)
+
+    # --- Top Bar (no fixed height clipping) ---
+    topbar = tk.Frame(root, bg=THEME["obsidian"], padx=s(18), pady=s(11))
     topbar.pack(fill="x", side="top")
-    topbar.pack_propagate(False)
 
     brand_frame = tk.Frame(topbar, bg=THEME["obsidian"])
-    brand_frame.pack(side="left", pady=10)
+    brand_frame.pack(side="left")
+
     tk.Label(
         brand_frame,
+        image=badge_logo_tk,
+        bg=THEME["obsidian"],
+    ).pack(side="left", padx=(0, s(10)))
+
+    title_stack = tk.Frame(brand_frame, bg=THEME["obsidian"])
+    title_stack.pack(side="left")
+
+    title_row = tk.Frame(title_stack, bg=THEME["obsidian"])
+    title_row.pack(anchor="w")
+    tk.Label(
+        title_row,
         text="NoBorders",
-        font=(font_family, 15, "bold"),
+        font=(font_family, 14, "bold"),
         fg=THEME["white"],
         bg=THEME["obsidian"],
     ).pack(side="left")
 
     status_pill = tk.Label(
-        brand_frame,
+        title_row,
         text="Starting...",
-        font=(font_family, 9, "bold"),
+        font=(font_family, 8, "bold"),
         fg=THEME["white"],
         bg=THEME["brown"],
-        padx=8,
-        pady=3,
+        padx=s(8),
+        pady=s(2),
     )
-    status_pill.pack(side="left", padx=(10, 0))
+    status_pill.pack(side="left", padx=(s(10), 0))
 
     device_lbl = tk.Label(
-        brand_frame,
-        text="",
-        font=(font_family, 10),
-        fg="#D6CEC2",
+        title_stack,
+        text="Starting Hub...",
+        font=(font_family, 9),
+        fg="#C8BFB3",
         bg=THEME["obsidian"],
     )
-    device_lbl.pack(side="left", padx=(10, 0))
+    device_lbl.pack(anchor="w")
 
     actions_frame = tk.Frame(topbar, bg=THEME["obsidian"])
-    actions_frame.pack(side="right", pady=10)
+    actions_frame.pack(side="right")
 
     auto_mount_var = tk.BooleanVar(value=controller.settings.auto_mount_finder)
 
@@ -492,6 +636,7 @@ def launch_gui() -> None:
 
         try:
             controller.submit(_apply)
+            show_toast("Explorer auto-open enabled" if val else "Explorer auto-open paused")
         except Exception as exc:
             messagebox.showerror("NoBorders", str(exc))
 
@@ -500,38 +645,30 @@ def launch_gui() -> None:
         text="Auto-Open Explorer",
         variable=auto_mount_var,
         command=on_toggle_auto_mount,
-        font=(font_family, 10),
+        font=(font_family, 9, "bold"),
         fg=THEME["white"],
         bg=THEME["obsidian"],
         activebackground=THEME["obsidian"],
         activeforeground=THEME["white"],
         selectcolor=THEME["brown"],
         highlightthickness=0,
-    ).pack(side="left", padx=(0, 10))
+        cursor="hand2",
+    ).pack(side="left", padx=(0, s(10)))
 
-    def _top_btn(text: str, cmd: Callable[[], None], bg: str = THEME["charcoal"], fg: str = THEME["white"]) -> None:
-        tk.Button(
-            actions_frame,
-            text=text,
-            command=cmd,
-            font=(font_family, 10, "bold"),
-            fg=fg,
-            bg=bg,
-            activebackground=THEME["brown"],
-            activeforeground=THEME["white"],
-            relief="flat",
-            bd=0,
-            padx=12,
-            pady=5,
-            cursor="hand2",
-        ).pack(side="left", padx=(6, 0))
+    def center_dialog(dlg: tk.Toplevel, w: int, h: int) -> None:
+        dlg.update_idletasks()
+        dw, dh = s(w), s(h)
+        dx = root.winfo_x() + max(0, (root.winfo_width() - dw) // 2)
+        dy = root.winfo_y() + max(0, (root.winfo_height() - dh) // 2)
+        dlg.geometry(f"{dw}x{dh}+{dx}+{dy}")
 
     def open_folders_dialog() -> None:
         dlg = tk.Toplevel(root)
         dlg.title("Shared Folders")
-        dlg.geometry("540x430")
         dlg.configure(bg=THEME["ivory"])
         dlg.transient(root)
+        dlg.grab_set()
+        center_dialog(dlg, 560, 440)
 
         tk.Label(
             dlg,
@@ -539,7 +676,14 @@ def launch_gui() -> None:
             font=(font_family, 13, "bold"),
             fg=THEME["ink"],
             bg=THEME["ivory"],
-        ).pack(anchor="w", padx=16, pady=(14, 8))
+        ).pack(anchor="w", padx=s(18), pady=(s(16), s(4)))
+        tk.Label(
+            dlg,
+            text="Phones can browse, upload, stream, and manage files inside these folders.",
+            font=(font_family, 9),
+            fg=THEME["muted"],
+            bg=THEME["ivory"],
+        ).pack(anchor="w", padx=s(18), pady=(0, s(10)))
 
         listbox = tk.Listbox(
             dlg,
@@ -548,11 +692,12 @@ def launch_gui() -> None:
             fg=THEME["ink"],
             selectbackground=THEME["brown"],
             selectforeground=THEME["white"],
-            bd=1,
-            relief="solid",
-            highlightthickness=0,
+            bd=0,
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=THEME["border_strong"],
         )
-        listbox.pack(fill="both", expand=True, padx=16, pady=(0, 12))
+        listbox.pack(fill="both", expand=True, padx=s(18), pady=(0, s(12)))
 
         displayed_roots: list[dict[str, Any]] = []
 
@@ -562,8 +707,8 @@ def launch_gui() -> None:
             snap = controller.snapshot()
             for r in snap.get("roots", []):
                 displayed_roots.append(r)
-                tag = "Custom" if str(r.get("id", "")).startswith("custom_") else "Default"
-                listbox.insert("end", f"[{tag}]  {r.get('name')}  —  {r.get('real_path')}")
+                tag = "Custom" if str(r.get("id", "")).startswith("custom_") else "System"
+                listbox.insert("end", f" [{tag}]  {r.get('name')}   —   {r.get('real_path')}")
 
         def add_folder() -> None:
             chosen = filedialog.askdirectory(parent=dlg, title="Choose Folder or Drive to Share")
@@ -591,6 +736,7 @@ def launch_gui() -> None:
             try:
                 controller.submit(_add)
                 reload_roots()
+                show_toast(f"Added shared folder: {name}")
             except Exception as exc:
                 messagebox.showerror("Shared Folders", str(exc), parent=dlg)
 
@@ -619,63 +765,63 @@ def launch_gui() -> None:
                 messagebox.showerror("Shared Folders", str(exc), parent=dlg)
 
         btn_row = tk.Frame(dlg, bg=THEME["ivory"])
-        btn_row.pack(fill="x", padx=16, pady=(0, 14))
-        tk.Button(
+        btn_row.pack(fill="x", padx=s(18), pady=(0, s(16)))
+        styled_button(
             btn_row,
             text="+ Add Folder",
             command=add_folder,
-            font=(font_family, 10, "bold"),
-            fg=THEME["white"],
             bg=THEME["obsidian"],
-            relief="flat",
-            padx=14,
-            pady=6,
-            cursor="hand2",
+            fg=THEME["white"],
+            hover_bg=THEME["charcoal_hover"],
         ).pack(side="left")
-        tk.Button(
+        styled_button(
             btn_row,
             text="Remove Selected",
             command=remove_selected,
-            font=(font_family, 10),
-            fg=THEME["ink"],
             bg=THEME["linen"],
-            relief="flat",
-            padx=12,
-            pady=6,
-            cursor="hand2",
-        ).pack(side="left", padx=(8, 0))
-        tk.Button(
+            fg=THEME["ink"],
+            hover_bg=THEME["linen_hover"],
+            bold=False,
+        ).pack(side="left", padx=(s(8), 0))
+        styled_button(
             btn_row,
             text="Done",
             command=dlg.destroy,
-            font=(font_family, 10, "bold"),
-            fg=THEME["white"],
             bg=THEME["brown"],
-            relief="flat",
-            padx=14,
-            pady=6,
-            cursor="hand2",
+            fg=THEME["white"],
+            hover_bg=THEME["brown_hover"],
         ).pack(side="right")
+        dlg.bind("<Escape>", lambda _e: dlg.destroy())
         reload_roots()
 
     def open_relay_dialog() -> None:
         dlg = tk.Toplevel(root)
-        dlg.title("Remote Relay Settings")
-        dlg.geometry("480x250")
+        dlg.title("Cross-Network Relay")
         dlg.configure(bg=THEME["ivory"])
         dlg.transient(root)
+        dlg.grab_set()
+        center_dialog(dlg, 500, 260)
 
         tk.Label(
             dlg,
-            text="Remote Relay URL (for access across different Wi-Fi / 5G networks)",
+            text="Remote Relay URL (different Wi-Fi / 5G networks)",
             font=(font_family, 11, "bold"),
             fg=THEME["ink"],
             bg=THEME["ivory"],
-        ).pack(anchor="w", padx=16, pady=(16, 6))
+        ).pack(anchor="w", padx=s(18), pady=(s(16), s(6)))
 
         relay_var = tk.StringVar(value=controller.settings.relay_url)
-        entry = tk.Entry(dlg, textvariable=relay_var, font=mono_font, bg=THEME["white"], fg=THEME["ink"])
-        entry.pack(fill="x", padx=16, pady=(0, 10))
+        tk.Entry(
+            dlg,
+            textvariable=relay_var,
+            font=mono_font,
+            bg=THEME["white"],
+            fg=THEME["ink"],
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=THEME["border_strong"],
+            highlightcolor=THEME["brown"],
+        ).pack(fill="x", padx=s(18), pady=(0, s(12)), ipady=s(4))
 
         tk.Label(
             dlg,
@@ -683,11 +829,19 @@ def launch_gui() -> None:
             font=(font_family, 10, "bold"),
             fg=THEME["ink"],
             bg=THEME["ivory"],
-        ).pack(anchor="w", padx=16, pady=(4, 4))
+        ).pack(anchor="w", padx=s(18), pady=(2, s(6)))
         name_var = tk.StringVar(value=controller.settings.device_name)
-        tk.Entry(dlg, textvariable=name_var, font=(font_family, 11), bg=THEME["white"], fg=THEME["ink"]).pack(
-            fill="x", padx=16, pady=(0, 14)
-        )
+        tk.Entry(
+            dlg,
+            textvariable=name_var,
+            font=(font_family, 10),
+            bg=THEME["white"],
+            fg=THEME["ink"],
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=THEME["border_strong"],
+            highlightcolor=THEME["brown"],
+        ).pack(fill="x", padx=s(18), pady=(0, s(16)), ipady=s(4))
 
         def save_and_restart() -> None:
             controller.settings.relay_url = relay_var.get().strip()
@@ -697,41 +851,66 @@ def launch_gui() -> None:
             dlg.destroy()
             controller.restart()
             refresh_ui_now()
+            show_toast("Hub restarted with updated settings")
 
         btns = tk.Frame(dlg, bg=THEME["ivory"])
-        btns.pack(fill="x", padx=16)
-        tk.Button(
+        btns.pack(fill="x", padx=s(18), pady=(0, s(14)))
+        styled_button(
             btns,
             text="Save & Restart Hub",
             command=save_and_restart,
-            font=(font_family, 10, "bold"),
-            fg=THEME["white"],
             bg=THEME["brown"],
-            relief="flat",
-            padx=14,
-            pady=7,
-            cursor="hand2",
+            fg=THEME["white"],
+            hover_bg=THEME["brown_hover"],
         ).pack(side="right")
-        tk.Button(
+        styled_button(
             btns,
             text="Cancel",
             command=dlg.destroy,
-            font=(font_family, 10),
-            fg=THEME["ink"],
             bg=THEME["linen"],
-            relief="flat",
-            padx=12,
-            pady=7,
-            cursor="hand2",
-        ).pack(side="right", padx=(0, 8))
+            fg=THEME["ink"],
+            hover_bg=THEME["linen_hover"],
+            bold=False,
+        ).pack(side="right", padx=(0, s(8)))
+        dlg.bind("<Escape>", lambda _e: dlg.destroy())
 
     def open_web_ui() -> None:
         port = state["snapshot"].get("port") or 8765
         webbrowser.open(f"http://127.0.0.1:{port}")
 
-    _top_btn("Relay", open_relay_dialog)
-    _top_btn("Shared Folders", open_folders_dialog)
-    _top_btn("Open Web UI", open_web_ui, bg=THEME["brown"])
+    styled_button(
+        actions_frame,
+        text="Relay",
+        command=open_relay_dialog,
+        bg=THEME["charcoal"],
+        fg=THEME["white"],
+        hover_bg=THEME["charcoal_hover"],
+        font_size=9,
+        padx=11,
+        pady=5,
+    ).pack(side="left", padx=(s(6), 0))
+    styled_button(
+        actions_frame,
+        text="Shared Folders",
+        command=open_folders_dialog,
+        bg=THEME["charcoal"],
+        fg=THEME["white"],
+        hover_bg=THEME["charcoal_hover"],
+        font_size=9,
+        padx=11,
+        pady=5,
+    ).pack(side="left", padx=(s(6), 0))
+    styled_button(
+        actions_frame,
+        text="Open Web UI",
+        command=open_web_ui,
+        bg=THEME["brown"],
+        fg=THEME["white"],
+        hover_bg=THEME["brown_hover"],
+        font_size=9,
+        padx=12,
+        pady=5,
+    ).pack(side="left", padx=(s(6), 0))
 
     # --- Error Banner ---
     err_banner = tk.Label(
@@ -741,51 +920,79 @@ def launch_gui() -> None:
         fg=THEME["danger"],
         bg=THEME["danger_soft"],
         anchor="w",
-        padx=16,
-        pady=8,
+        padx=s(16),
+        pady=s(8),
     )
 
-    # --- Main Content ---
-    main = tk.Frame(root, bg=THEME["ivory"], padx=18, pady=18)
+    # --- Main Workspace ---
+    main = tk.Frame(root, bg=THEME["ivory"], padx=s(16), pady=s(16))
     main.pack(fill="both", expand=True)
 
-    # Left Pairing Card
-    left_card = tk.Frame(
+    # Left Column: Scroll-safe card so QR + URL + Route + PIN NEVER clip on any DPI/screen!
+    left_outer = tk.Frame(
         main,
         bg=THEME["white"],
         highlightbackground=THEME["border"],
         highlightthickness=1,
-        width=330,
-        padx=18,
-        pady=18,
+        width=int(layout["left_w"]),
     )
-    left_card.pack(side="left", fill="y")
-    left_card.pack_propagate(False)
+    left_outer.pack(side="left", fill="y")
+    left_outer.pack_propagate(False)
+
+    left_canvas = tk.Canvas(left_outer, bg=THEME["white"], highlightthickness=0, bd=0)
+    left_scroll = tk.Scrollbar(left_outer, orient="vertical", command=left_canvas.yview)
+    left_canvas.configure(yscrollcommand=left_scroll.set)
+    left_canvas.pack(side="left", fill="both", expand=True)
+
+    left_card = tk.Frame(left_canvas, bg=THEME["white"], padx=s(16), pady=s(16))
+    left_window_id = left_canvas.create_window((0, 0), window=left_card, anchor="nw")
+
+    def _sync_left_scroll(_event=None) -> None:
+        left_canvas.configure(scrollregion=left_canvas.bbox("all"))
+        cw = left_canvas.winfo_width()
+        if cw > 10:
+            left_canvas.itemconfigure(left_window_id, width=cw)
+            qr_url_label.configure(wraplength=max(140, cw - s(130)))
+        need_scroll = left_card.winfo_reqheight() > left_canvas.winfo_height() and left_canvas.winfo_height() > 10
+        if need_scroll and not left_scroll.winfo_ismapped():
+            left_scroll.pack(side="right", fill="y")
+        elif not need_scroll and left_scroll.winfo_ismapped():
+            left_scroll.pack_forget()
+
+    def _on_left_mousewheel(event) -> None:
+        if left_scroll.winfo_ismapped():
+            delta = -1 if event.delta > 0 else 1
+            left_canvas.yview_scroll(delta, "units")
+
+    left_card.bind("<Configure>", _sync_left_scroll)
+    left_canvas.bind("<Configure>", _sync_left_scroll)
+    left_canvas.bind("<MouseWheel>", _on_left_mousewheel)
+    left_card.bind("<MouseWheel>", _on_left_mousewheel)
 
     tk.Label(
         left_card,
         text="Pair a Phone",
-        font=(font_family, 14, "bold"),
+        font=(font_family, 13, "bold"),
         fg=THEME["ink"],
         bg=THEME["white"],
     ).pack(anchor="w")
     tk.Label(
         left_card,
         text="Scan with NoBorders on Android or iPhone",
-        font=(font_family, 10),
+        font=(font_family, 9),
         fg=THEME["muted"],
         bg=THEME["white"],
-    ).pack(anchor="w", pady=(2, 12))
+    ).pack(anchor="w", pady=(s(2), s(10)))
 
-    mode_row = tk.Frame(left_card, bg=THEME["linen"], padx=4, pady=4)
-    mode_row.pack(fill="x", pady=(0, 12))
+    mode_row = tk.Frame(left_card, bg=THEME["linen"], padx=s(4), pady=s(4))
+    mode_row.pack(fill="x", pady=(0, s(12)))
     mode_buttons: dict[str, tk.Button] = {}
 
     def set_qr_mode(m: str) -> None:
         state["qr_mode"] = m
         update_qr_display()
 
-    for m_key, m_label in [("lan", "Wi-Fi / Hotspot"), ("relay", "Relay"), ("get_app", "Mobile UI")]:
+    for m_key, m_label in [("lan", "Wi-Fi / Hotspot"), ("relay", "Relay"), ("get_app", "Mobile Web")]:
         b = tk.Button(
             mode_row,
             text=m_label,
@@ -793,38 +1000,54 @@ def launch_gui() -> None:
             font=(font_family, 9, "bold"),
             relief="flat",
             bd=0,
-            padx=8,
-            pady=5,
+            padx=s(6),
+            pady=s(5),
             cursor="hand2",
+            highlightthickness=0,
         )
         b.pack(side="left", fill="x", expand=True)
         mode_buttons[m_key] = b
 
+    qr_size = int(state["qr_size"])
     qr_frame = tk.Frame(
         left_card,
         bg=THEME["white"],
-        highlightbackground=THEME["border"],
+        highlightbackground=THEME["border_strong"],
         highlightthickness=1,
-        padx=10,
-        pady=10,
+        padx=s(8),
+        pady=s(8),
     )
-    qr_frame.pack(pady=(0, 10))
-    qr_label = tk.Label(qr_frame, bg=THEME["white"], text="Generating QR...", width=28, height=12)
+    qr_frame.pack(pady=(0, s(8)))
+    qr_label = tk.Label(qr_frame, bg=THEME["white"], text="Generating QR...")
     qr_label.pack()
 
+    url_card = tk.Frame(left_card, bg=THEME["ivory"], padx=s(10), pady=s(6))
+    url_card.pack(fill="x", pady=(0, s(10)))
     qr_url_label = tk.Label(
-        left_card,
+        url_card,
         text="",
-        font=(font_family, 9),
+        font=(mono_family, 8),
         fg=THEME["muted"],
-        bg=THEME["white"],
-        wraplength=290,
-        justify="center",
+        bg=THEME["ivory"],
+        wraplength=max(200, int(layout["left_w"]) - s(120)),
+        justify="left",
+        anchor="w",
     )
-    qr_url_label.pack(pady=(0, 10))
+    qr_url_label.pack(side="left", fill="x", expand=True)
+    styled_button(
+        url_card,
+        text="Copy URL",
+        command=lambda: copy_to_clipboard(state["last_qr_text"], "Pairing URL copied"),
+        bg=THEME["white"],
+        fg=THEME["brown"],
+        hover_bg=THEME["brown_soft"],
+        font_size=8,
+        padx=8,
+        pady=4,
+    ).pack(side="right", padx=(s(6), 0))
 
     iface_row = tk.Frame(left_card, bg=THEME["white"])
-    iface_row.pack(fill="x", pady=(0, 12))
+    iface_row.pack(fill="x", pady=(0, s(12)))
     iface_var = tk.StringVar(value="")
 
     def cycle_interface() -> None:
@@ -834,37 +1057,59 @@ def launch_gui() -> None:
         state["selected_lan_idx"] = (state["selected_lan_idx"] + 1) % len(lan_urls)
         update_qr_display()
 
-    tk.Label(iface_row, text="Route:", font=(font_family, 9, "bold"), fg=THEME["muted"], bg=THEME["white"]).pack(side="left")
-    iface_btn = tk.Button(
+    tk.Label(
         iface_row,
-        textvariable=iface_var,
+        text="Network Route:",
+        font=(font_family, 9, "bold"),
+        fg=THEME["muted"],
+        bg=THEME["white"],
+    ).pack(side="left")
+    iface_btn = styled_button(
+        iface_row,
+        text="",
         command=cycle_interface,
-        font=(font_family, 9),
-        fg=THEME["brown"],
         bg=THEME["brown_soft"],
-        relief="flat",
-        padx=8,
-        pady=3,
-        cursor="hand2",
+        fg=THEME["brown"],
+        hover_bg=THEME["linen_hover"],
+        font_size=8,
+        padx=9,
+        pady=4,
     )
+    iface_btn.configure(textvariable=iface_var)
     iface_btn.pack(side="right")
 
-    # PIN card
-    pin_box = tk.Frame(left_card, bg=THEME["linen"], padx=14, pady=12)
-    pin_box.pack(fill="x", side="bottom")
-    tk.Label(pin_box, text="6-DIGIT PAIRING PIN", font=(font_family, 8, "bold"), fg=THEME["muted"], bg=THEME["linen"]).pack(anchor="w")
-    pin_val_lbl = tk.Label(pin_box, text="------", font=(mono_font[0], 24, "bold"), fg=THEME["obsidian"], bg=THEME["linen"])
-    pin_val_lbl.pack(anchor="w", pady=(2, 8))
+    # PIN card packed cleanly in flow (never overlaps QR!)
+    pin_box = tk.Frame(
+        left_card,
+        bg=THEME["linen"],
+        highlightbackground=THEME["border"],
+        highlightthickness=1,
+        padx=s(14),
+        pady=s(12),
+    )
+    pin_box.pack(fill="x", pady=(s(2), 0))
+    tk.Label(
+        pin_box,
+        text="6-DIGIT PAIRING PIN",
+        font=(font_family, 8, "bold"),
+        fg=THEME["muted"],
+        bg=THEME["linen"],
+    ).pack(anchor="w")
+    pin_val_lbl = tk.Label(
+        pin_box,
+        text="--- ---",
+        font=(mono_family, 22, "bold"),
+        fg=THEME["obsidian"],
+        bg=THEME["linen"],
+    )
+    pin_val_lbl.pack(anchor="w", pady=(s(2), s(8)))
 
     pin_btn_row = tk.Frame(pin_box, bg=THEME["linen"])
     pin_btn_row.pack(fill="x")
 
     def copy_pin() -> None:
         pin = str(state["snapshot"].get("pairing", {}).get("pin") or "")
-        if not pin:
-            return
-        root.clipboard_clear()
-        root.clipboard_append(pin)
+        copy_to_clipboard(pin, f"Copied PIN {pin}")
 
     def refresh_pin() -> None:
         async def _regen(h: MacHubServer) -> None:
@@ -873,54 +1118,86 @@ def launch_gui() -> None:
         try:
             controller.submit(_regen)
             refresh_ui_now()
+            show_toast("Generated new 6-digit PIN")
         except Exception as exc:
             messagebox.showerror("Pairing PIN", str(exc))
 
-    tk.Button(
+    styled_button(
         pin_btn_row,
         text="Copy PIN",
         command=copy_pin,
-        font=(font_family, 9, "bold"),
-        fg=THEME["white"],
         bg=THEME["obsidian"],
-        relief="flat",
-        padx=10,
+        fg=THEME["white"],
+        hover_bg=THEME["charcoal_hover"],
+        font_size=9,
+        padx=12,
         pady=5,
-        cursor="hand2",
     ).pack(side="left")
-    tk.Button(
+    styled_button(
         pin_btn_row,
         text="New PIN",
         command=refresh_pin,
-        font=(font_family, 9, "bold"),
-        fg=THEME["ink"],
         bg=THEME["white"],
-        relief="flat",
-        padx=10,
+        fg=THEME["ink"],
+        hover_bg=THEME["ivory"],
+        font_size=9,
+        padx=12,
         pady=5,
-        cursor="hand2",
-    ).pack(side="left", padx=(8, 0))
+    ).pack(side="left", padx=(s(8), 0))
 
-    # Right Workspace Column
+    # --- Right Workspace Column ---
     right_col = tk.Frame(main, bg=THEME["ivory"])
-    right_col.pack(side="left", fill="both", expand=True, padx=(18, 0))
+    right_col.pack(side="left", fill="both", expand=True, padx=(s(16), 0))
+
+    # Telemetry bar
+    telemetry_bar = tk.Frame(
+        right_col,
+        bg=THEME["linen"],
+        highlightbackground=THEME["border"],
+        highlightthickness=1,
+        padx=s(12),
+        pady=s(7),
+    )
+    telemetry_bar.pack(fill="x", pady=(0, s(12)))
+    telemetry_lbl = tk.Label(
+        telemetry_bar,
+        text="Initializing local server...",
+        font=(font_family, 9),
+        fg=THEME["muted"],
+        bg=THEME["linen"],
+        anchor="w",
+    )
+    telemetry_lbl.pack(side="left", fill="x", expand=True)
 
     # Card 1: Connected Devices
     peers_card = tk.Frame(
-        right_card_parent := right_col,
+        right_col,
         bg=THEME["white"],
         highlightbackground=THEME["border"],
         highlightthickness=1,
-        padx=18,
-        pady=16,
+        padx=s(16),
+        pady=s(14),
     )
     peers_card.pack(fill="both", expand=True)
-    _ = right_card_parent
 
     peers_hdr = tk.Frame(peers_card, bg=THEME["white"])
-    peers_hdr.pack(fill="x", pady=(0, 10))
-    tk.Label(peers_hdr, text="Connected Devices", font=(font_family, 13, "bold"), fg=THEME["ink"], bg=THEME["white"]).pack(side="left")
-    peers_count_lbl = tk.Label(peers_hdr, text="0 online", font=(font_family, 9, "bold"), fg=THEME["brown"], bg=THEME["brown_soft"], padx=8, pady=3)
+    peers_hdr.pack(fill="x", pady=(0, s(8)))
+    tk.Label(
+        peers_hdr,
+        text="Connected Devices",
+        font=(font_family, 12, "bold"),
+        fg=THEME["ink"],
+        bg=THEME["white"],
+    ).pack(side="left")
+    peers_count_lbl = tk.Label(
+        peers_hdr,
+        text="0 online",
+        font=(font_family, 9, "bold"),
+        fg=THEME["brown"],
+        bg=THEME["brown_soft"],
+        padx=s(9),
+        pady=s(3),
+    )
     peers_count_lbl.pack(side="right")
 
     peers_list_frame = tk.Frame(peers_card, bg=THEME["white"])
@@ -932,15 +1209,27 @@ def launch_gui() -> None:
         bg=THEME["white"],
         highlightbackground=THEME["border"],
         highlightthickness=1,
-        padx=18,
-        pady=16,
+        padx=s(16),
+        pady=s(14),
     )
-    clip_card.pack(fill="both", expand=True, pady=(16, 0))
+    clip_card.pack(fill="both", expand=True, pady=(s(12), 0))
 
     clip_hdr = tk.Frame(clip_card, bg=THEME["white"])
-    clip_hdr.pack(fill="x", pady=(0, 8))
-    tk.Label(clip_hdr, text="Shared Clipboard", font=(font_family, 13, "bold"), fg=THEME["ink"], bg=THEME["white"]).pack(side="left")
-    clip_source_lbl = tk.Label(clip_hdr, text="Synced with Windows clipboard", font=(font_family, 9), fg=THEME["muted"], bg=THEME["white"])
+    clip_hdr.pack(fill="x", pady=(0, s(8)))
+    tk.Label(
+        clip_hdr,
+        text="Shared Clipboard",
+        font=(font_family, 12, "bold"),
+        fg=THEME["ink"],
+        bg=THEME["white"],
+    ).pack(side="left")
+    clip_source_lbl = tk.Label(
+        clip_hdr,
+        text="Synced with Windows clipboard",
+        font=(font_family, 9),
+        fg=THEME["muted"],
+        bg=THEME["white"],
+    )
     clip_source_lbl.pack(side="right")
 
     clip_entry = tk.Text(
@@ -949,17 +1238,21 @@ def launch_gui() -> None:
         font=(font_family, 10),
         bg=THEME["ivory"],
         fg=THEME["ink"],
-        relief="solid",
-        bd=1,
+        relief="flat",
+        bd=0,
+        highlightthickness=1,
+        highlightbackground=THEME["border_strong"],
+        highlightcolor=THEME["brown"],
+        padx=s(8),
+        pady=s(6),
         wrap="word",
     )
-    clip_entry.pack(fill="x", pady=(0, 8))
+    clip_entry.pack(fill="x", pady=(0, s(8)))
 
     clip_btn_row = tk.Frame(clip_card, bg=THEME["white"])
-    clip_btn_row.pack(fill="x", pady=(0, 8))
+    clip_btn_row.pack(fill="x", pady=(0, s(8)))
 
-    def send_clipboard_text() -> None:
-        text = clip_entry.get("1.0", "end-1c")
+    def send_text_value(text: str) -> None:
         if not text:
             return
 
@@ -974,42 +1267,67 @@ def launch_gui() -> None:
 
         try:
             controller.submit(_push)
-            clip_entry.delete("1.0", "end")
             refresh_ui_now()
+            show_toast("Sent to linked devices")
         except Exception as exc:
             messagebox.showerror("Clipboard", str(exc))
+
+    def send_clipboard_text() -> None:
+        text = clip_entry.get("1.0", "end-1c")
+        if not text:
+            return
+        clip_entry.delete("1.0", "end")
+        send_text_value(text)
+
+    def paste_and_send() -> None:
+        try:
+            text = root.clipboard_get()
+        except Exception:
+            text = ""
+        if not text:
+            show_toast("Clipboard is empty")
+            return
+        send_text_value(text)
 
     def copy_latest_clipboard() -> None:
         hist = state["snapshot"].get("clipboard_history") or []
         if not hist:
             return
-        root.clipboard_clear()
-        root.clipboard_append(str(hist[0].get("text", "")))
+        copy_to_clipboard(str(hist[0].get("text", "")), "Copied latest clip")
 
-    tk.Button(
+    styled_button(
         clip_btn_row,
         text="Send to Devices",
         command=send_clipboard_text,
-        font=(font_family, 9, "bold"),
-        fg=THEME["white"],
         bg=THEME["brown"],
-        relief="flat",
+        fg=THEME["white"],
+        hover_bg=THEME["brown_hover"],
+        font_size=9,
         padx=12,
         pady=5,
-        cursor="hand2",
     ).pack(side="left")
-    tk.Button(
+    styled_button(
+        clip_btn_row,
+        text="Paste & Send",
+        command=paste_and_send,
+        bg=THEME["obsidian"],
+        fg=THEME["white"],
+        hover_bg=THEME["charcoal_hover"],
+        font_size=9,
+        padx=12,
+        pady=5,
+    ).pack(side="left", padx=(s(8), 0))
+    styled_button(
         clip_btn_row,
         text="Copy Latest",
         command=copy_latest_clipboard,
-        font=(font_family, 9, "bold"),
-        fg=THEME["ink"],
         bg=THEME["linen"],
-        relief="flat",
+        fg=THEME["ink"],
+        hover_bg=THEME["linen_hover"],
+        font_size=9,
         padx=12,
         pady=5,
-        cursor="hand2",
-    ).pack(side="left", padx=(8, 0))
+    ).pack(side="left", padx=(s(8), 0))
 
     clip_hist_list = tk.Listbox(
         clip_card,
@@ -1020,10 +1338,21 @@ def launch_gui() -> None:
         selectbackground=THEME["brown"],
         selectforeground=THEME["white"],
         relief="flat",
+        bd=0,
         highlightthickness=1,
         highlightbackground=THEME["border"],
     )
     clip_hist_list.pack(fill="both", expand=True)
+
+    def on_hist_select(_event=None) -> None:
+        sel = clip_hist_list.curselection()
+        if not sel:
+            return
+        hist = state["snapshot"].get("clipboard_history") or []
+        if sel[0] < len(hist):
+            copy_to_clipboard(str(hist[sel[0]].get("text", "")), "Copied clip from history")
+
+    clip_hist_list.bind("<<ListboxSelect>>", on_hist_select)
 
     def open_peer_explorer(peer_id: str) -> None:
         async def _mount(h: MacHubServer) -> dict[str, Any]:
@@ -1033,6 +1362,8 @@ def launch_gui() -> None:
             res = controller.submit(_mount, timeout=15.0)
             if res.get("error"):
                 messagebox.showwarning("Explorer Mount", str(res.get("error")))
+            elif res.get("mounted_path"):
+                show_toast(f"Opened in Explorer ({res['mounted_path']})")
             refresh_ui_now()
         except Exception as exc:
             messagebox.showerror("Explorer Mount", str(exc))
@@ -1052,6 +1383,7 @@ def launch_gui() -> None:
         try:
             controller.submit(_revoke)
             refresh_ui_now()
+            show_toast(f"Unlinked {name}")
         except Exception as exc:
             messagebox.showerror("Disconnect", str(exc))
 
@@ -1072,7 +1404,7 @@ def launch_gui() -> None:
             idx = state["selected_lan_idx"] % len(lan_urls)
             selected_url = lan_urls[idx]
             if idx < len(ifaces):
-                iface_var.set(f"{ifaces[idx]['name']} ({ifaces[idx]['ip']})")
+                iface_var.set(f"{ifaces[idx]['name']} · {ifaces[idx]['ip']}")
             else:
                 iface_var.set(selected_url)
         else:
@@ -1088,10 +1420,11 @@ def launch_gui() -> None:
         qr_url_label.configure(text=target)
         if target != state["last_qr_text"]:
             state["last_qr_text"] = target
-            pil_img = build_qr_pil_image(target, 212)
+            pil_img = build_qr_pil_image(target, qr_size)
             photo = ImageTk.PhotoImage(pil_img)
             state["qr_photo"] = photo
-            qr_label.configure(image=photo, text="", width=212, height=212)
+            qr_label.configure(image=photo, text="")
+        root.after_idle(_sync_left_scroll)
 
     def render_peers(peers: list[dict[str, Any]]) -> None:
         for w in peers_list_frame.winfo_children():
@@ -1106,15 +1439,31 @@ def launch_gui() -> None:
         )
 
         if not peers:
-            tk.Label(
+            empty_box = tk.Frame(
                 peers_list_frame,
-                text="No phones paired yet.\nScan the QR code or enter the 6-digit PIN in the NoBorders Android or iPhone app.",
-                font=(font_family, 10),
+                bg=THEME["ivory"],
+                highlightbackground=THEME["border"],
+                highlightthickness=1,
+                padx=s(16),
+                pady=s(18),
+            )
+            empty_box.pack(fill="x", pady=s(6))
+            tk.Label(
+                empty_box,
+                text="Waiting for your Android or iPhone",
+                font=(font_family, 10, "bold"),
+                fg=THEME["ink"],
+                bg=THEME["ivory"],
+            ).pack(anchor="w")
+            tk.Label(
+                empty_box,
+                text="Scan the QR code on the left or enter the 6-digit PIN in the NoBorders mobile app. Connected phones mount straight into Windows File Explorer.",
+                font=(font_family, 9),
                 fg=THEME["muted"],
-                bg=THEME["white"],
+                bg=THEME["ivory"],
                 justify="left",
-                wraplength=480,
-            ).pack(anchor="w", pady=14)
+                wraplength=s(520),
+            ).pack(anchor="w", pady=(s(4), 0))
             return
 
         for p in online + offline[:4]:
@@ -1124,15 +1473,21 @@ def launch_gui() -> None:
                 bg=THEME["ivory"] if connected else THEME["white"],
                 highlightbackground=THEME["border"],
                 highlightthickness=1,
-                padx=12,
-                pady=8,
+                padx=s(12),
+                pady=s(10),
             )
-            row.pack(fill="x", pady=(0, 8))
+            row.pack(fill="x", pady=(0, s(8)))
 
             info = tk.Frame(row, bg=row["bg"])
             info.pack(side="left", fill="x", expand=True)
             title = f"{p.get('name', 'Phone')}  ·  {str(p.get('platform', 'phone')).upper()}"
-            tk.Label(info, text=title, font=(font_family, 10, "bold"), fg=THEME["ink"], bg=row["bg"]).pack(anchor="w")
+            tk.Label(
+                info,
+                text=title,
+                font=(font_family, 10, "bold"),
+                fg=THEME["ink"],
+                bg=row["bg"],
+            ).pack(anchor="w")
 
             sub_parts = ["Online" if connected else "Offline"]
             if connected and p.get("transport"):
@@ -1145,39 +1500,40 @@ def launch_gui() -> None:
                 info,
                 text=" · ".join(sub_parts),
                 font=(font_family, 9),
-                fg=THEME["green"] if p.get("finder_mounted") else THEME["muted"],
+                fg=THEME["green"] if p.get("finder_mounted") else (THEME["amber"] if p.get("finder_error") else THEME["muted"]),
                 bg=row["bg"],
-                wraplength=340,
+                wraplength=s(360),
                 justify="left",
             ).pack(anchor="w")
 
             pid = str(p.get("peer_id", ""))
             pname = str(p.get("name", "Phone"))
+            btn_box = tk.Frame(row, bg=row["bg"])
+            btn_box.pack(side="right")
             if connected:
-                tk.Button(
-                    row,
+                styled_button(
+                    btn_box,
                     text="Reveal" if p.get("finder_mounted") else "Open in Explorer",
                     command=lambda d=pid: open_peer_explorer(d),
-                    font=(font_family, 9, "bold"),
-                    fg=THEME["white"],
                     bg=THEME["obsidian"],
-                    relief="flat",
+                    fg=THEME["white"],
+                    hover_bg=THEME["charcoal_hover"],
+                    font_size=9,
                     padx=10,
                     pady=4,
-                    cursor="hand2",
-                ).pack(side="right", padx=(6, 0))
-            tk.Button(
-                row,
+                ).pack(side="left")
+            styled_button(
+                btn_box,
                 text="Unlink",
                 command=lambda d=pid, n=pname: revoke_peer(d, n),
-                font=(font_family, 9),
-                fg=THEME["danger"],
                 bg=THEME["danger_soft"],
-                relief="flat",
-                padx=8,
+                fg=THEME["danger"],
+                hover_bg=THEME["linen_hover"],
+                font_size=9,
+                bold=False,
+                padx=9,
                 pady=4,
-                cursor="hand2",
-            ).pack(side="right", padx=(6, 0))
+            ).pack(side="left", padx=(s(6), 0))
 
     last_peer_sig = ""
     last_clip_sig = ""
@@ -1198,8 +1554,17 @@ def launch_gui() -> None:
             text="Online" if online else "Starting...",
             bg=THEME["green"] if online else THEME["brown"],
         )
-        device_lbl.configure(text=f"{snap.get('mac_name', '')}  ·  :{snap.get('port', 8765)}")
-        pin_val_lbl.configure(text=str((snap.get("pairing") or {}).get("pin") or "------"))
+        device_lbl.configure(text=f"{snap.get('mac_name', '')}  ·  http://127.0.0.1:{snap.get('port', 8765)}")
+
+        roots_cnt = len(snap.get("roots") or [])
+        wd_port = snap.get("webdav_port")
+        relay_state = "Relay Connected" if snap.get("relay_connected") else ("Relay Configured" if snap.get("relay_url") else "LAN / Hotspot")
+        wd_text = f"WebDAV :{wd_port}" if wd_port else "WebDAV Off"
+        telemetry_lbl.configure(text=f"{roots_cnt} Shared Folders   ·   {wd_text}   ·   {relay_state}")
+
+        raw_pin = str((snap.get("pairing") or {}).get("pin") or "------")
+        fmt_pin = f"{raw_pin[:3]} {raw_pin[3:]}" if len(raw_pin) == 6 else raw_pin
+        pin_val_lbl.configure(text=fmt_pin)
         update_qr_display()
 
         peers = snap.get("peers") or []
@@ -1216,9 +1581,9 @@ def launch_gui() -> None:
             for item in hist[:12]:
                 preview = str(item.get("text", "")).replace("\n", " ")[:90]
                 src = str(item.get("source_name", "Device"))
-                clip_hist_list.insert("end", f"[{src}]  {preview}")
+                clip_hist_list.insert("end", f" [{src}]  {preview}")
             if hist:
-                clip_source_lbl.configure(text=f"Latest from {hist[0].get('source_name', 'Device')}")
+                clip_source_lbl.configure(text=f"Latest from {hist[0].get('source_name', 'Device')} (click to copy)")
 
     def tick() -> None:
         refresh_ui_now()
@@ -1247,9 +1612,9 @@ def main(argv: list[str] | None = None) -> None:
         try:
             run_smoke_test(out_path)
         except Exception as exc:
-            if out_path is not None:
-                import traceback
+            import traceback
 
+            if out_path is not None:
                 out_path.parent.mkdir(parents=True, exist_ok=True)
                 out_path.write_text(f"FAIL {exc}\n{traceback.format_exc()}", encoding="utf-8")
             raise
