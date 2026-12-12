@@ -175,14 +175,26 @@ final class NoBordersHubClient: ObservableObject {
         }
 
         let home = FileManager.default.homeDirectoryForCurrentUser
-        let defaultRepo = home.appendingPathComponent("no borders")
-        let defaultPy = defaultRepo.appendingPathComponent(".venv/bin/python")
-        if FileManager.default.fileExists(atPath: defaultPy.path) {
-            return BundledHubConfig(
-                repoDir: defaultRepo.path,
-                pythonPath: defaultPy.path,
-                apkPath: defaultRepo.appendingPathComponent("noborders/web/downloads/NoBorders.apk").path
-            )
+        let bundleParent = Bundle.main.bundleURL.deletingLastPathComponent()
+        let repoCandidates = [
+            bundleParent,
+            home.appendingPathComponent("no borders"),
+            home.appendingPathComponent("NoBorders"),
+        ]
+        for repo in repoCandidates {
+            let py = repo.appendingPathComponent(".venv/bin/python")
+            if FileManager.default.fileExists(atPath: py.path) {
+                return BundledHubConfig(
+                    repoDir: repo.path,
+                    pythonPath: py.path,
+                    apkPath: repo.appendingPathComponent("noborders/web/downloads/NoBorders.apk").path
+                )
+            }
+        }
+        for sysPy in ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"] {
+            if FileManager.default.fileExists(atPath: sysPy) {
+                return BundledHubConfig(repoDir: home.path, pythonPath: sysPy, apkPath: nil)
+            }
         }
         return nil
     }

@@ -23,8 +23,9 @@ echo "Generating NoBorders.app icon..."
 .venv/bin/python "$ROOT_DIR/noborders/mac/app/make_icon.py" "$RESOURCES_DIR/AppIcon.icns"
 
 echo "Compiling NoBorders native macOS app..."
+ARCH="$(uname -m)"
 swiftc -O -parse-as-library \
-  -target arm64-apple-macos13.0 \
+  -target "${ARCH}-apple-macos13.0" \
   -framework AppKit \
   -framework SwiftUI \
   -framework CoreImage \
@@ -92,12 +93,12 @@ if command -v codesign >/dev/null 2>&1; then
   codesign --force --deep --sign - "$APP_BUNDLE" >/dev/null 2>&1 || true
 fi
 
-if [[ -w /Applications ]]; then
+if [[ "${1:-}" != "--no-install" && "${NOBORDERS_NO_INSTALL:-0}" != "1" && -w /Applications ]]; then
   rm -rf "/Applications/NoBorders.app"
   ditto "$APP_BUNDLE" "/Applications/NoBorders.app"
   echo "Installed: /Applications/NoBorders.app"
 else
-  echo "Skipped /Applications install (/Applications not writable)"
+  echo "Skipped /Applications install"
 fi
 
 echo "Built: $APP_BUNDLE"

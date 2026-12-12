@@ -4,14 +4,14 @@
 
 **Your phone in Finder. Your Mac in your pocket. Zero cables, zero cloud limits.**
 
-[![macOS App](https://img.shields.io/badge/macOS-NoBorders.app-110F0D?style=for-the-badge&logo=apple&logoColor=white)](#-step-1--open-nobordersapp-on-mac)
-[![Android](https://img.shields.io/badge/Android-NoBorders.apk-7D4E2D?style=for-the-badge&logo=android&logoColor=white)](#-step-2--link-your-phone)
-[![iOS](https://img.shields.io/badge/iOS-SwiftUI%20%2B%20QuickLook-1E1A16?style=for-the-badge&logo=swift&logoColor=C69A72)](#-iphone--zero-install-browser)
+[![macOS App](https://img.shields.io/badge/macOS-NoBorders.app-110F0D?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/devshub37/NoBorders/releases/latest)
+[![Android](https://img.shields.io/badge/Android-NoBorders.apk-7D4E2D?style=for-the-badge&logo=android&logoColor=white)](https://github.com/devshub37/NoBorders/releases/latest)
+[![GitHub Release](https://img.shields.io/github/v/release/devshub37/NoBorders?style=for-the-badge&color=C69A72&labelColor=1E1A16)](https://github.com/devshub37/NoBorders/releases/latest)
 [![Encryption](https://img.shields.io/badge/E2EE-ECDH%20P--256%20%2B%20AES--GCM-2D6A4F?style=for-the-badge)](#-under-the-hood-speed-sleep--security)
 
 *Wirelessly browse, stream, preview, edit, and sync files and clipboard between your **Mac**, **Android**, and **iPhone** — over the same Wi-Fi, your phone's hotspot, or completely different networks.*
 
-[Connect in 30s](#-connect-in-30-seconds) · [How It Works](#-how-it-works) · [Speed & Sleep](#-under-the-hood-speed-sleep--security) · [Cross-Network Relay](#-different-wi-fi-or-cellular-relay) · [Build & Dev](#-build--development)
+[Download Latest Release](https://github.com/devshub37/NoBorders/releases/latest) · [Connect in 30s](#-connect-in-30-seconds) · [How It Works](#-how-it-works) · [Speed & Sleep](#-under-the-hood-speed-sleep--security) · [Cross-Network Relay](#-different-wi-fi-or-cellular-relay) · [Build & Dev](#-build--development)
 
 </div>
 
@@ -82,7 +82,7 @@ flowchart LR
 
 ### 🖥 Step 1 — Open `NoBorders.app` on Mac
 
-If `/Applications/NoBorders.app` isn't built yet, package and install it once:
+Download `NoBorders-macOS.zip` from **[GitHub Releases](https://github.com/devshub37/NoBorders/releases/latest)** (with `pip install git+https://github.com/devshub37/NoBorders.git`), or build & install locally in one command:
 
 ```bash
 chmod +x scripts/build-mac-app.sh
