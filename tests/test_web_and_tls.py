@@ -17,7 +17,7 @@ from noborders.phone.agent import PhonePeerAgent
 
 
 @pytest.mark.asyncio
-async def test_web_ui_upload_zip_qr_and_local_tls(tmp_path: Path):
+async def test_web_ui_upload_zip_qr_and_local_tls(tmp_path: Path, monkeypatch):
     mac_root = tmp_path / "mac_home"
     mac_root.mkdir()
     phone_root = tmp_path / "phone_root"
@@ -188,6 +188,11 @@ async def test_web_ui_upload_zip_qr_and_local_tls(tmp_path: Path):
             ) as r:
                 assert r.status == 200
                 assert all(item["root_id"] != added_id for item in (await r.json())["roots"])
+
+            if hub._apk_path() is None:
+                fake_apk = tmp_path / "NoBorders.apk"
+                fake_apk.write_bytes(b"PK\x03\x04dummy-apk")
+                monkeypatch.setattr(hub, "_apk_path", lambda: fake_apk)
 
             async with session.get(f"{base}/api/health") as r:
                 assert r.status == 200
