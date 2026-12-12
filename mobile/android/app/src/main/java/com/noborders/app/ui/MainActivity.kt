@@ -979,8 +979,10 @@ fun NoBordersApp(
                         Button(
                             onClick = {
                                 val opts = ScanOptions().apply {
+                                    setCaptureActivity(PortraitCaptureActivity::class.java)
                                     setDesiredBarcodeFormats(ScanOptions.QR_CODE)
                                     setPrompt("Scan the QR on your Mac")
+                                    setOrientationLocked(true)
                                     setBeepEnabled(false)
                                 }
                                 qrLauncher.launch(opts)
