@@ -22,7 +22,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e . pytest pyflakes
+          pip install -e . pytest pytest-asyncio pyflakes
       - name: Lint and test
         run: |
           python -m pyflakes noborders tests
@@ -36,10 +36,18 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - uses: android-actions/setup-android@v3
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.10.2"
+      - name: Ensure Android SDK 35 licenses accepted
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMGR="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKMGR" ]; then
+            yes | "$SDKMGR" --licenses >/dev/null || true
+            "$SDKMGR" "platforms;android-35" "build-tools;35.0.0" >/dev/null || true
+          fi
       - name: Build Android APK
         working-directory: mobile/android
         run: gradle assembleDebug --no-daemon
