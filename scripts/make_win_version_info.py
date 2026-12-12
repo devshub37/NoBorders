@@ -9,8 +9,8 @@ from pathlib import Path
 TEMPLATE = """# UTF-8
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(0, 2, 1, 0),
-    prodvers=(0, 2, 1, 0),
+    filevers=(0, 2, 2, 0),
+    prodvers=(0, 2, 2, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -25,12 +25,12 @@ VSVersionInfo(
         [
           StringStruct(u'CompanyName', u'NoBorders'),
           StringStruct(u'FileDescription', u'NoBorders Desktop Storage & Clipboard Hub'),
-          StringStruct(u'FileVersion', u'0.2.1.0'),
+          StringStruct(u'FileVersion', u'0.2.2.0'),
           StringStruct(u'InternalName', u'NoBorders'),
           StringStruct(u'LegalCopyright', u'Open Source (NoBorders)'),
           StringStruct(u'OriginalFilename', u'NoBorders.exe'),
           StringStruct(u'ProductName', u'NoBorders'),
-          StringStruct(u'ProductVersion', u'0.2.1.0')
+          StringStruct(u'ProductVersion', u'0.2.2.0')
         ]
       )
     ]),

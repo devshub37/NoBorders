@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "noborders"
-version = "0.2.1"
+version = "0.2.2"
 description = "Cross-network bidirectional storage sharing, Finder/Explorer mount, and shared clipboard between Mac, Windows, Android, and iPhone"
 requires-python = ">=3.11"
 dependencies = [
@@ -23,6 +23,9 @@ noborders-phone = "noborders.phone.agent:main"
 
 [tool.setuptools.packages.find]
 include = ["noborders*"]
+
+[tool.setuptools.package-data]
+noborders = ["web/*", "web/downloads/*"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
