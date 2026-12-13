@@ -490,7 +490,7 @@ class HybridConnectionManager private constructor(private val context: Context) 
         }
     }
 
-    private fun completePair(
+    private suspend fun completePair(
         pin: String?,
         pairToken: String?,
         macUrl: String?,
@@ -1387,6 +1387,7 @@ class HybridConnectionManager private constructor(private val context: Context) 
                     if (existingLen > 0L) {
                         reqBuilder.header("Range", "bytes=$existingLen-")
                     }
+                    var shouldRetryFresh = false
                     httpClient.newCall(reqBuilder.build()).execute().use { resp ->
                         if (resp.code == 416) {
                             val rangeTotal = parseTotalFromContentRange(resp.header("Content-Range"))
@@ -1398,7 +1399,8 @@ class HybridConnectionManager private constructor(private val context: Context) 
                                 return
                             }
                             partFile.delete()
-                            continue
+                            shouldRetryFresh = true
+                            return@use
                         }
                         if (resp.isSuccessful) {
                             val body = resp.body ?: throw IllegalStateException("Empty body")
@@ -1429,7 +1431,9 @@ class HybridConnectionManager private constructor(private val context: Context) 
                             return
                         }
                     }
-                    break
+                    if (!shouldRetryFresh) {
+                        break
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
