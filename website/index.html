@@ -3,11 +3,11 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="theme-color" content="#221409" />
+  <meta name="theme-color" content="#141923" />
   <title>NoBorders — Your Phone in Finder &amp; Explorer. Your Computer in Your Pocket.</title>
-  <meta name="description" content="Wirelessly browse, stream, preview, edit, and sync files and clipboard between macOS, Windows, Android, and iPhone — over Wi-Fi, hotspot, or encrypted relay." />
-  <meta property="og:title" content="NoBorders — Zero Cables. Zero Cloud Limits." />
-  <meta property="og:description" content="Mount your phone directly in macOS Finder or Windows File Explorer, sync text and image clipboard two-way, and stream 4K video over direct LAN or E2EE relay." />
+  <meta name="description" content="Browse your phone like an external drive on Mac or Windows, copy-paste text and photos across Android and iPhone, and stream videos straight over Wi-Fi." />
+  <meta property="og:title" content="NoBorders — Break the Border Between Your Devices" />
+  <meta property="og:description" content="Connect macOS, Windows, Android, and iPhone wirelessly with zero cables and zero cloud limits." />
   <meta property="og:type" content="website" />
   <meta name="twitter:card" content="summary_large_image" />
   <link rel="icon" href="favicon.svg" type="image/svg+xml" />
@@ -19,7 +19,7 @@
 <body>
   <a class="skip-link" href="#hero-stage">Skip to content</a>
 
-  <!-- Floating Navigation (Loopsii morphing pill + Port Research MENU drawer trigger) -->
+  <!-- Floating Top Navigation Pill + Top-Right GitHub Repo Link -->
   <header class="top-nav" id="topNav">
     <div class="nav-pill" id="navPill">
       <a class="nav-brand" href="#top" aria-label="NoBorders home">
@@ -36,13 +36,17 @@
 
       <nav class="nav-links" aria-label="Primary navigation">
         <a href="#how-to-use" class="nav-link">How to Use</a>
-        <a href="#speed" class="nav-link">Speed</a>
         <a href="#features" class="nav-link">Features</a>
         <a href="#downloads" class="nav-link">Downloads</a>
+        <a href="#install-guide" class="nav-link">Install Guide</a>
         <a href="#faq" class="nav-link">FAQ</a>
       </nav>
 
       <div class="nav-actions">
+        <a href="https://github.com/devshub37/NoBorders" target="_blank" rel="noopener" class="pill-btn pill-github nav-gh-btn" aria-label="NoBorders GitHub Repository">
+          <img src="assets/icons/github-icon.svg" alt="" width="16" height="16" class="gh-icon" />
+          <span class="gh-label">GITHUB</span>
+        </a>
         <a href="#downloads" class="pill-btn pill-coral nav-dl-btn">
           <span>GET APPS</span>
           <span aria-hidden="true">↓</span>
@@ -55,7 +59,7 @@
     </div>
   </header>
 
-  <!-- Full-Screen Pastel Pink Menu Drawer (Port Research aesthetic) -->
+  <!-- Full-Screen Pastel Pink Menu Drawer -->
   <div class="menu-drawer" id="menuDrawer" aria-hidden="true">
     <div class="menu-drawer-top">
       <div class="drawer-brand">NOBORDERS · v0.3.0</div>
@@ -68,52 +72,36 @@
     <div class="menu-drawer-grid">
       <div class="menu-big-links">
         <a href="#downloads" class="drawer-big-pill" data-drawer-link>DOWNLOAD APPS →</a>
+        <a href="#install-guide" class="drawer-big-pill" data-drawer-link>INSTALL &amp; SAFETY GUIDE →</a>
         <a href="#how-to-use" class="drawer-big-pill" data-drawer-link>HOW TO USE WHEEL →</a>
-        <a href="#features" class="drawer-big-pill" data-drawer-link>FEATURES &amp; E2EE →</a>
         <a href="#faq" class="drawer-big-pill" data-drawer-link>6 HONEST ANSWERS →</a>
       </div>
 
       <div class="menu-drawer-side">
         <div class="drawer-duo" aria-hidden="true">
-          <!-- Animated Mac Finder + Android icons inside drawer -->
-          <svg class="char-finder char-bob" width="88" height="88" viewBox="0 0 256 256">
-            <defs>
-              <linearGradient id="finderGradDrawer" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="#35B2FF" />
-                <stop offset="100%" stop-color="#0968F0" />
-              </linearGradient>
-              <linearGradient id="finderLightDrawer" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="#FAFCFF" />
-                <stop offset="100%" stop-color="#CFE6FD" />
-              </linearGradient>
-              <clipPath id="finderClipDrawer"><rect x="14" y="14" width="228" height="228" rx="52" /></clipPath>
-            </defs>
-            <g clip-path="url(#finderClipDrawer)">
-              <rect x="14" y="14" width="228" height="228" fill="url(#finderGradDrawer)" />
-              <path d="M136 14 L242 14 L242 242 L136 242 L136 154 L112 154 C110 112 117 62 136 14 Z" fill="url(#finderLightDrawer)" />
-              <path d="M136 14 C117 62 110 112 112 154 L136 154 L136 242" fill="none" stroke="#10499A" stroke-opacity="0.22" stroke-width="5" stroke-linejoin="round" />
-            </g>
-            <rect x="14" y="14" width="228" height="228" rx="52" fill="none" stroke="#132238" stroke-width="8" />
-            <g class="char-eyes">
-              <rect x="74" y="80" width="15" height="36" rx="7.5" fill="#132238" />
-              <rect x="167" y="80" width="15" height="36" rx="7.5" fill="#132238" />
-            </g>
-            <path d="M56 158 Q128 214 200 158" fill="none" stroke="#132238" stroke-width="13" stroke-linecap="round" />
-          </svg>
+          <div class="os-tile-row">
+            <span class="os-badge-tile">
+              <svg width="34" height="34" viewBox="0 0 256 256">
+                <rect x="14" y="14" width="228" height="228" rx="52" fill="#1C8DFF" stroke="#132238" stroke-width="10" />
+                <path d="M136 14 L242 14 L242 242 L136 242 L136 154 L112 154 C110 112 117 62 136 14 Z" fill="#EDF6FF" />
+                <rect x="74" y="80" width="16" height="34" rx="8" fill="#132238" />
+                <rect x="166" y="80" width="16" height="34" rx="8" fill="#132238" />
+                <path d="M58 158 Q128 210 198 158" fill="none" stroke="#132238" stroke-width="14" stroke-linecap="round" />
+              </svg>
+            </span>
+            <span class="os-badge-tile">
+              <img src="assets/icons/microsoft-windows-icon.svg" alt="" width="30" height="30" />
+            </span>
+          </div>
           <span class="drawer-link-arrow">⇄</span>
-          <svg class="char-android char-bob-delay" width="96" height="84" viewBox="0 0 256 196">
-            <path d="M40 70 C54 28 90 12 128 12 C166 12 202 28 216 70 L218 144 C218 156 208 164 196 164 L60 164 C48 164 38 156 38 144 Z" fill="#34A853" stroke="#132218" stroke-width="8" stroke-linejoin="round" />
-            <g class="android-antennas">
-              <line x1="78" y1="36" x2="54" y2="8" stroke="#34A853" stroke-width="12" stroke-linecap="round" />
-              <line x1="78" y1="36" x2="54" y2="8" stroke="#132218" stroke-width="4" stroke-linecap="round" opacity="0.25" />
-              <line x1="178" y1="36" x2="202" y2="8" stroke="#34A853" stroke-width="12" stroke-linecap="round" />
-            </g>
-            <g class="char-eyes">
-              <ellipse cx="86" cy="84" rx="11" ry="15" transform="rotate(14 86 84)" fill="#132218" />
-              <ellipse cx="170" cy="84" rx="11" ry="15" transform="rotate(-14 170 84)" fill="#132218" />
-            </g>
-            <path d="M98 124 Q128 142 158 124" fill="none" stroke="#132218" stroke-width="9" stroke-linecap="round" />
-          </svg>
+          <div class="os-tile-row">
+            <span class="os-badge-tile">
+              <img src="assets/icons/android-icon.svg" alt="" width="36" height="22" />
+            </span>
+            <span class="os-badge-tile">
+              <img src="assets/icons/ios.svg" alt="" width="36" height="18" />
+            </span>
+          </div>
         </div>
 
         <p class="drawer-tagline">Your phone in Finder or Explorer. Your Mac or Windows PC in your pocket. Zero cables, zero cloud limits.</p>
@@ -121,65 +109,65 @@
         <div class="drawer-sub-links">
           <a href="https://github.com/devshub37/NoBorders/releases/latest" target="_blank" rel="noopener">Latest Release (v0.3.0)</a>
           <a href="https://github.com/devshub37/NoBorders" target="_blank" rel="noopener">GitHub Repository</a>
-          <a href="#how-to-use" data-drawer-link>30-Second Setup</a>
-          <a href="#downloads" data-drawer-link>macOS · Windows · Android · iOS</a>
+          <a href="#how-to-use" data-drawer-link>Quick Setup</a>
+          <a href="#install-guide" data-drawer-link>Safety &amp; Install Guide</a>
         </div>
       </div>
     </div>
   </div>
 
   <main id="top">
-    <!-- SECTION 1: HERO THEATER CURTAIN STAGE (Port Research Curtain Reveal + Mac Finder & Android Characters) -->
+    <!-- SECTION 1: BORDER-BREAK HERO (Desktop vs Mobile smash through the border wall on scroll) -->
     <section class="hero-stage-track" id="hero">
       <div class="hero-sticky" id="heroSticky">
-        <!-- Revealed Stage Layer Behind the Curtains -->
+        <!-- Revealed Stage Layer (visible once the border shatters) -->
         <div class="stage-revealed" id="hero-stage">
           <div class="stage-sunburst" aria-hidden="true"></div>
           <div class="stage-orbit" aria-hidden="true"></div>
 
-          <!-- Floating animated file & clipboard packets -->
           <div class="stage-packets" aria-hidden="true">
-            <span class="packet-chip packet-1">IMG_4092.HEIC</span>
+            <span class="packet-chip packet-1">Photos &amp; 4K Video</span>
             <span class="packet-chip packet-2">~/NoBorders Drives</span>
-            <span class="packet-chip packet-3">AES-256-GCM</span>
-            <span class="packet-chip packet-4">1 MB × 6 RPC</span>
+            <span class="packet-chip packet-3">Private &amp; Encrypted</span>
+            <span class="packet-chip packet-4">Shared Clipboard</span>
           </div>
 
           <div class="stage-content">
-            <!-- Animated Bridge: Mac Finder + Android flying across stage passing files -->
-            <div class="stage-actors" aria-label="Mac Finder icon and Android icon wirelessly exchanging files">
+            <!-- Animated Bridge: Mac Finder + Windows <-> Android + iOS -->
+            <div class="stage-actors" aria-label="Mac Finder, Windows, Android, and iOS icons connected wirelessly">
               <div class="actor-card actor-finder">
-                <svg class="char-finder char-float" viewBox="0 0 256 256" aria-hidden="true">
-                  <defs>
-                    <linearGradient id="finderGradStage" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stop-color="#3BB6FF" />
-                      <stop offset="100%" stop-color="#0765EE" />
-                    </linearGradient>
-                    <linearGradient id="finderLightStage" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stop-color="#FFFFFF" />
-                      <stop offset="100%" stop-color="#CBE4FF" />
-                    </linearGradient>
-                    <clipPath id="finderClipStage"><rect x="14" y="14" width="228" height="228" rx="52" /></clipPath>
-                  </defs>
-                  <g clip-path="url(#finderClipStage)">
-                    <rect x="14" y="14" width="228" height="228" fill="url(#finderGradStage)" />
-                    <path d="M136 14 L242 14 L242 242 L136 242 L136 154 L112 154 C110 112 117 62 136 14 Z" fill="url(#finderLightStage)" />
-                    <path d="M136 14 C117 62 110 112 112 154 L136 154 L136 242" fill="none" stroke="#10499A" stroke-opacity="0.22" stroke-width="5" stroke-linejoin="round" />
-                  </g>
-                  <rect x="14" y="14" width="228" height="228" rx="52" fill="none" stroke="#0B192E" stroke-width="8" />
-                  <g class="char-eyes">
-                    <rect x="74" y="78" width="16" height="36" rx="8" fill="#101B2E" />
-                    <rect x="166" y="78" width="16" height="36" rx="8" fill="#101B2E" />
-                  </g>
-                  <path d="M54 156 Q128 214 202 156" fill="none" stroke="#101B2E" stroke-width="13" stroke-linecap="round" />
-                  <!-- Little saddle-brown messenger bag strap just like Port Research pigeon -->
-                  <path d="M36 218 L220 184" stroke="#C69A72" stroke-width="8" stroke-linecap="round" opacity="0.9" />
-                  <rect x="146" y="190" width="66" height="44" rx="10" fill="#EC5D4F" stroke="#221409" stroke-width="5" transform="rotate(-10 178 212)" />
-                </svg>
-                <span class="actor-badge">MAC FINDER · EXPLORER</span>
+                <div class="actor-cluster">
+                  <svg class="char-finder char-float" viewBox="0 0 256 256" aria-hidden="true">
+                    <defs>
+                      <linearGradient id="finderGradStage" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stop-color="#3BB6FF" />
+                        <stop offset="100%" stop-color="#0765EE" />
+                      </linearGradient>
+                      <linearGradient id="finderLightStage" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stop-color="#FFFFFF" />
+                        <stop offset="100%" stop-color="#CBE4FF" />
+                      </linearGradient>
+                      <clipPath id="finderClipStage"><rect x="14" y="14" width="228" height="228" rx="52" /></clipPath>
+                    </defs>
+                    <g clip-path="url(#finderClipStage)">
+                      <rect x="14" y="14" width="228" height="228" fill="url(#finderGradStage)" />
+                      <path d="M136 14 L242 14 L242 242 L136 242 L136 154 L112 154 C110 112 117 62 136 14 Z" fill="url(#finderLightStage)" />
+                      <path d="M136 14 C117 62 110 112 112 154 L136 154 L136 242" fill="none" stroke="#10499A" stroke-opacity="0.22" stroke-width="5" stroke-linejoin="round" />
+                    </g>
+                    <rect x="14" y="14" width="228" height="228" rx="52" fill="none" stroke="#0B192E" stroke-width="8" />
+                    <g class="char-eyes">
+                      <rect x="74" y="78" width="16" height="36" rx="8" fill="#101B2E" />
+                      <rect x="166" y="78" width="16" height="36" rx="8" fill="#101B2E" />
+                    </g>
+                    <path d="M54 156 Q128 214 202 156" fill="none" stroke="#101B2E" stroke-width="13" stroke-linecap="round" />
+                  </svg>
+                  <span class="companion-pill companion-win" title="Windows 10 / 11">
+                    <img src="assets/icons/microsoft-windows-icon.svg" alt="" width="24" height="24" />
+                  </span>
+                </div>
+                <span class="actor-badge">MAC FINDER · WINDOWS</span>
               </div>
 
-              <!-- Animated Data Beam between Finder & Android -->
               <div class="bridge-beam" aria-hidden="true">
                 <svg class="beam-svg" viewBox="0 0 260 110">
                   <path d="M14 68 Q130 8 246 68" fill="none" stroke="#FDADCA" stroke-width="3.5" stroke-dasharray="8 9" class="beam-dash" />
@@ -189,37 +177,41 @@
                     <path d="M-12 -3 L12 -3 M-12 6 L4 6" stroke="#EC5D4F" stroke-width="3" stroke-linecap="round" />
                   </g>
                 </svg>
-                <div class="beam-tag">ECDH P-256 · UDP 8767</div>
+                <div class="beam-tag">DIRECT WI-FI LINK</div>
               </div>
 
               <div class="actor-card actor-android">
-                <svg class="char-android char-float-alt" viewBox="0 0 256 220" aria-hidden="true">
-                  <!-- Official Android mascot head & playful messenger carry -->
-                  <g class="android-antennas">
-                    <line x1="76" y1="42" x2="50" y2="12" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
-                    <line x1="180" y1="42" x2="206" y2="12" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
-                  </g>
-                  <path d="M22 148 C22 72 68 34 128 34 C188 34 234 72 234 148 Z" fill="#34A853" stroke="#0E2414" stroke-width="8" stroke-linejoin="round" />
-                  <g class="char-eyes">
-                    <ellipse cx="82" cy="100" rx="13" ry="17" transform="rotate(14 82 100)" fill="#132218" />
-                    <ellipse cx="174" cy="100" rx="13" ry="17" transform="rotate(-14 174 100)" fill="#132218" />
-                  </g>
-                  <!-- Messenger bag + file report -->
-                  <rect x="34" y="148" width="188" height="46" rx="18" fill="#2A8C44" stroke="#0E2414" stroke-width="7" />
-                  <rect x="86" y="156" width="84" height="30" rx="8" fill="#F8F5F0" stroke="#221409" stroke-width="4" />
-                  <text x="128" y="176" text-anchor="middle" fill="#221409" font-family="Archivo, sans-serif" font-weight="900" font-size="14">4K + ZIP</text>
-                </svg>
-                <span class="actor-badge">ANDROID · IPHONE</span>
+                <div class="actor-cluster">
+                  <svg class="char-android char-float-alt" viewBox="0 0 256 220" aria-hidden="true">
+                    <g class="android-antennas">
+                      <line x1="76" y1="42" x2="50" y2="12" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
+                      <line x1="180" y1="42" x2="206" y2="12" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
+                    </g>
+                    <path d="M22 148 C22 72 68 34 128 34 C188 34 234 72 234 148 Z" fill="#34A853" stroke="#0E2414" stroke-width="8" stroke-linejoin="round" />
+                    <g class="char-eyes">
+                      <ellipse cx="82" cy="100" rx="13" ry="17" transform="rotate(14 82 100)" fill="#132218" />
+                      <ellipse cx="174" cy="100" rx="13" ry="17" transform="rotate(-14 174 100)" fill="#132218" />
+                    </g>
+                    <rect x="34" y="148" width="188" height="46" rx="18" fill="#2A8C44" stroke="#0E2414" stroke-width="7" />
+                    <rect x="86" y="156" width="84" height="30" rx="8" fill="#F8F5F0" stroke="#221409" stroke-width="4" />
+                    <text x="128" y="176" text-anchor="middle" fill="#221409" font-family="Archivo, sans-serif" font-weight="900" font-size="14">4K + ZIP</text>
+                  </svg>
+                  <span class="companion-pill companion-ios" title="iPhone & iPad">
+                    <img src="assets/icons/apple.svg" alt="" width="15" height="18" />
+                    <img src="assets/icons/ios.svg" alt="" width="24" height="12" />
+                  </span>
+                </div>
+                <span class="actor-badge">ANDROID · IPHONE &amp; IPAD</span>
               </div>
             </div>
 
             <div class="stage-copy">
-              <div class="stage-kicker">v0.3.0 OPEN SOURCE · MAC · WINDOWS · ANDROID · IPHONE</div>
+              <div class="stage-kicker">v0.3.0 FREE &amp; OPEN SOURCE · MAC · WINDOWS · ANDROID · IPHONE</div>
               <h1 class="stage-headline">
-                YOUR PHONE IN FINDER &amp; EXPLORER. YOUR COMPUTER IN YOUR <span class="serif-accent">pocket</span>
+                YOUR PHONE IN FINDER. YOUR COMPUTER IN YOUR <span class="serif-accent">pocket.</span>
               </h1>
               <p class="stage-sub">
-                Wirelessly mount your phone as a native drive, sync text &amp; image clipboard two-way, and stream 4K video at full LAN speed — or anywhere over encrypted relay.
+                Browse your phone like an external drive on Mac or Windows, copy-paste text and photos across devices, and stream videos straight over Wi-Fi — with no cables and no cloud limits.
               </p>
               <div class="stage-ctas">
                 <a href="#downloads" class="pill-btn pill-coral pill-lg">DOWNLOAD APPS →</a>
@@ -247,133 +239,147 @@
           </div>
         </div>
 
-        <!-- Theater Curtains Layer (Closed on initial load, parts cleanly as user scrolls) -->
-        <div class="curtain-layer" id="curtainLayer" aria-hidden="true">
-          <!-- Left & Right Pleated Coral Curtains -->
-          <div class="curtain-half curtain-left" id="curtainLeft"></div>
-          <div class="curtain-half curtain-right" id="curtainRight"></div>
+        <!-- Animated Border Barrier Layer (Finder + Windows on Left, Android + iOS on Right) -->
+        <div class="border-layer" id="borderLayer" aria-hidden="true">
+          <div class="arena-side arena-left"></div>
+          <div class="arena-side arena-right"></div>
 
-          <!-- Top Scalloped Pink Valance with Brand Mark -->
-          <div class="curtain-valance">
-            <div class="valance-wordmark">NO BORDERS</div>
-            <svg class="valance-scallops" viewBox="0 0 1440 84" preserveAspectRatio="none">
-              <path d="M0,0 L1440,0 L1440,34 Q1320,82 1200,34 Q1080,82 960,34 Q840,82 720,34 Q600,82 480,34 Q360,82 240,34 Q120,82 0,34 Z" fill="#FDADCA" />
-              <path d="M1440,34 Q1320,82 1200,34 Q1080,82 960,34 Q840,82 720,34 Q600,82 480,34 Q360,82 240,34 Q120,82 0,34" fill="none" stroke="#FFFFFF" stroke-opacity="0.45" stroke-width="3" />
-            </svg>
-          </div>
-
-          <!-- Stage Floor & Wireless Ignition Fuse -->
-          <div class="curtain-floor">
-            <svg class="fuse-svg" viewBox="0 0 600 130" preserveAspectRatio="xMidYMid meet">
-              <path d="M120 55 C160 115, 230 112, 300 96 C370 112, 440 115, 480 55" fill="none" stroke="#EC5D4F" stroke-width="7" stroke-linecap="round" />
-              <path d="M120 55 C160 115, 230 112, 300 96 C370 112, 440 115, 480 55" fill="none" stroke="#A6FF80" stroke-width="3" stroke-dasharray="10 14" class="fuse-pulse" />
-              <circle cx="300" cy="96" r="10" fill="#A6FF80" class="fuse-spark-core" />
-            </svg>
-          </div>
-
-          <!-- Left Curtain Mascot: Mac Finder Icon wearing black tie holding lit match (replaces left pigeon!) -->
-          <div class="curtain-actor curtain-actor-left" id="curtainFinder">
-            <div class="match-arm match-arm-left">
-              <div class="match-stick"></div>
-              <div class="match-flame"><span class="flame-inner"></span></div>
+          <!-- Center Physical Border Barrier + Fracture Lines + Shatter Shards -->
+          <div class="border-wall" id="borderWall">
+            <div class="wall-half wall-half-top">
+              <div class="wall-stripe"></div>
+              <span class="wall-label">CABLES · PAYWALLS</span>
             </div>
-            <svg class="curtain-icon-svg" viewBox="0 0 280 295">
-              <defs>
-                <linearGradient id="finderGradCur" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stop-color="#35B2FF" />
-                  <stop offset="100%" stop-color="#0968F0" />
-                </linearGradient>
-                <linearGradient id="finderLightCur" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stop-color="#FFFFFF" />
-                  <stop offset="100%" stop-color="#CFE6FD" />
-                </linearGradient>
-                <clipPath id="finderClipCur"><rect x="26" y="16" width="228" height="228" rx="54" /></clipPath>
-              </defs>
-              <!-- Little red stage feet like the pigeons -->
-              <path d="M96 244 L80 278 M96 244 L98 280 M96 244 L114 276" stroke="#EC5D4F" stroke-width="10" stroke-linecap="round" />
-              <path d="M184 244 L168 276 M184 244 L186 280 M184 244 L202 278" stroke="#EC5D4F" stroke-width="10" stroke-linecap="round" />
-              <g clip-path="url(#finderClipCur)">
-                <rect x="26" y="16" width="228" height="228" fill="url(#finderGradCur)" />
-                <path d="M148 16 L254 16 L254 244 L148 244 L148 156 L124 156 C122 114 129 64 148 16 Z" fill="url(#finderLightCur)" />
-                <path d="M148 16 C129 64 122 114 124 156 L148 156 L148 244" fill="none" stroke="#10499A" stroke-opacity="0.22" stroke-width="5" stroke-linejoin="round" />
-              </g>
-              <rect x="26" y="16" width="228" height="228" rx="54" fill="none" stroke="#221409" stroke-width="9" />
-              <g class="char-eyes">
-                <rect x="86" y="80" width="16" height="36" rx="8" fill="#132238" />
-                <rect x="178" y="80" width="16" height="36" rx="8" fill="#132238" />
-              </g>
-              <path d="M68 158 Q140 212 212 158" fill="none" stroke="#132238" stroke-width="13" stroke-linecap="round" />
-              <!-- Cheeky black tie matching Port Research's pigeons -->
-              <polygon points="140,188 128,204 140,262 152,204" fill="#110F0D" stroke="#221409" stroke-width="3" />
-              <polygon points="128,184 152,184 145,198 135,198" fill="#110F0D" />
-            </svg>
-          </div>
-
-          <!-- Right Curtain Mascot: Android Icon wearing black tie holding lit match (replaces right pigeon!) -->
-          <div class="curtain-actor curtain-actor-right" id="curtainAndroid">
-            <div class="match-arm match-arm-right">
-              <div class="match-stick"></div>
-              <div class="match-flame"><span class="flame-inner"></span></div>
+            <div class="wall-half wall-half-bottom">
+              <div class="wall-stripe"></div>
+              <span class="wall-label">OS BOUNDARIES</span>
             </div>
-            <svg class="curtain-icon-svg" viewBox="0 0 280 295">
-              <!-- Little red stage feet -->
-              <path d="M98 244 L82 278 M98 244 L100 280 M98 244 L116 276" stroke="#EC5D4F" stroke-width="10" stroke-linecap="round" />
-              <path d="M182 244 L166 276 M182 244 L184 280 M182 244 L200 278" stroke="#EC5D4F" stroke-width="10" stroke-linecap="round" />
-              <g class="android-antennas">
-                <line x1="88" y1="54" x2="62" y2="18" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
-                <line x1="192" y1="54" x2="218" y2="18" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
-              </g>
-              <!-- Plump Android Mascot Body + Head -->
-              <path d="M36 144 C36 68 80 34 140 34 C200 34 244 68 244 144 Z" fill="#34A853" stroke="#132218" stroke-width="9" stroke-linejoin="round" />
-              <rect x="42" y="148" width="196" height="96" rx="34" fill="#34A853" stroke="#132218" stroke-width="9" />
-              <line x1="42" y1="146" x2="238" y2="146" stroke="#132218" stroke-width="7" />
-              <g class="char-eyes">
-                <ellipse cx="94" cy="96" rx="13" ry="17" transform="rotate(14 94 96)" fill="#132218" />
-                <ellipse cx="186" cy="96" rx="13" ry="17" transform="rotate(-14 186 96)" fill="#132218" />
-              </g>
-              <!-- Cheeky black tie matching Port Research's pigeons -->
-              <polygon points="140,152 127,168 140,236 153,168" fill="#110F0D" stroke="#221409" stroke-width="3" />
-              <polygon points="127,148 153,148 146,162 134,162" fill="#110F0D" />
+
+            <div class="wall-core">
+              <div class="impact-ring impact-ring-1"></div>
+              <div class="impact-ring impact-ring-2"></div>
+              <div class="impact-flash"></div>
+              <div class="wall-seal">BORDER</div>
+            </div>
+
+            <svg class="wall-cracks" viewBox="0 0 180 600" preserveAspectRatio="none">
+              <path d="M90 0 L78 85 L104 165 L74 245 L108 300 L72 355 L102 435 L78 515 L90 600" fill="none" stroke="#A6FF80" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" class="crack-main" />
+              <path d="M108 300 L28 248 M108 300 L158 238 M74 245 L18 290 M102 435 L162 470 M72 355 L22 395" fill="none" stroke="#FDADCA" stroke-width="4" stroke-linecap="round" class="crack-branch" />
             </svg>
+
+            <div class="wall-shards">
+              <span class="shard s1"></span>
+              <span class="shard s2"></span>
+              <span class="shard s3"></span>
+              <span class="shard s4"></span>
+              <span class="shard s5"></span>
+              <span class="shard s6"></span>
+              <span class="shard s7"></span>
+              <span class="shard s8"></span>
+              <span class="shard s9"></span>
+              <span class="shard s10"></span>
+              <span class="shard s11"></span>
+              <span class="shard s12"></span>
+            </div>
           </div>
 
-          <!-- Center Stage Intro Tag + Bottom-Left Action Pills (exact Port Research curtain silhouette) -->
-          <div class="curtain-center-badge" id="curtainBadge">
-            <span class="curtain-eyebrow">NO CABLES · NO CLOUD PAYWALLS</span>
-            <h2>LINK YOUR PHONE &amp; COMPUTER</h2>
+          <!-- Top Centered Title & CTAs cleanly spaced above the collision arena -->
+          <div class="border-intro-copy" id="borderIntroCopy">
+            <span class="border-eyebrow">MAC · WINDOWS · ANDROID · IPHONE</span>
+            <h2>BREAK THE BORDER <span class="serif-accent">between devices</span></h2>
+            <p class="border-lead">Computers on the left. Phones on the right. Scroll to smash the wall and enter.</p>
+            <div class="border-cta-row">
+              <button type="button" class="pill-btn pill-lime pill-hero" id="scrollOpenBtn">
+                <span>SCROLL TO BREAK</span>
+                <span aria-hidden="true">↓</span>
+              </button>
+              <a href="#downloads" class="pill-btn pill-coral pill-hero">
+                <span>DOWNLOAD APPS</span>
+                <span aria-hidden="true">→</span>
+              </a>
+            </div>
           </div>
 
-          <div class="curtain-cta-stack" id="curtainCtas">
-            <button type="button" class="pill-btn pill-lime pill-hero" id="scrollOpenBtn">
-              <span>SCROLL TO LINK</span>
-              <span aria-hidden="true">↓</span>
-            </button>
-            <a href="#downloads" class="pill-btn pill-coral pill-hero">
-              <span>DOWNLOAD APPS</span>
-              <span aria-hidden="true">→</span>
-            </a>
+          <!-- Left Chargers: Mac Finder Icon + Windows Badge -->
+          <div class="border-actor border-actor-left" id="borderFinder">
+            <div class="speed-lines speed-lines-left"><span></span><span></span><span></span></div>
+            <div class="border-actor-visual">
+              <svg class="border-icon-svg" viewBox="0 0 280 280">
+                <defs>
+                  <linearGradient id="finderGradBorder" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="#3BB6FF" />
+                    <stop offset="100%" stop-color="#0765EE" />
+                  </linearGradient>
+                  <linearGradient id="finderLightBorder" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="#FFFFFF" />
+                    <stop offset="100%" stop-color="#CBE4FF" />
+                  </linearGradient>
+                  <clipPath id="finderClipBorder"><rect x="26" y="22" width="228" height="228" rx="54" /></clipPath>
+                </defs>
+                <g clip-path="url(#finderClipBorder)">
+                  <rect x="26" y="22" width="228" height="228" fill="url(#finderGradBorder)" />
+                  <path d="M148 22 L254 22 L254 250 L148 250 L148 162 L124 162 C122 120 129 70 148 22 Z" fill="url(#finderLightBorder)" />
+                  <path d="M148 22 C129 70 122 120 124 162 L148 162 L148 250" fill="none" stroke="#10499A" stroke-opacity="0.22" stroke-width="5" stroke-linejoin="round" />
+                </g>
+                <rect x="26" y="22" width="228" height="228" rx="54" fill="none" stroke="#221409" stroke-width="9" />
+                <g class="char-eyes">
+                  <rect x="92" y="86" width="16" height="36" rx="8" fill="#132238" />
+                  <rect x="184" y="86" width="16" height="36" rx="8" fill="#132238" />
+                </g>
+                <path d="M72 164 Q142 214 214 164" fill="none" stroke="#132238" stroke-width="13" stroke-linecap="round" />
+              </svg>
+              <div class="sidekick-badge sidekick-win">
+                <img src="assets/icons/microsoft-windows-icon.svg" alt="" width="28" height="28" />
+              </div>
+            </div>
+            <span class="border-actor-tag tag-finder">MAC FINDER · WINDOWS</span>
+          </div>
+
+          <!-- Right Chargers: Android Icon + iOS Badge -->
+          <div class="border-actor border-actor-right" id="borderAndroid">
+            <div class="speed-lines speed-lines-right"><span></span><span></span><span></span></div>
+            <div class="border-actor-visual">
+              <svg class="border-icon-svg" viewBox="0 0 280 280">
+                <g class="android-antennas">
+                  <line x1="88" y1="68" x2="60" y2="30" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
+                  <line x1="192" y1="68" x2="220" y2="30" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
+                </g>
+                <path d="M36 164 C36 86 80 50 140 50 C200 50 244 86 244 164 Z" fill="#34A853" stroke="#132218" stroke-width="9" stroke-linejoin="round" />
+                <rect x="42" y="168" width="196" height="78" rx="30" fill="#34A853" stroke="#132218" stroke-width="9" />
+                <line x1="42" y1="166" x2="238" y2="166" stroke="#132218" stroke-width="7" />
+                <g class="char-eyes">
+                  <ellipse cx="90" cy="112" rx="13" ry="17" transform="rotate(14 90 112)" fill="#132218" />
+                  <ellipse cx="182" cy="112" rx="13" ry="17" transform="rotate(-14 182 112)" fill="#132218" />
+                </g>
+              </svg>
+              <div class="sidekick-badge sidekick-ios">
+                <img src="assets/icons/apple.svg" alt="" width="16" height="20" />
+                <img src="assets/icons/ios.svg" alt="" width="28" height="14" />
+              </div>
+            </div>
+            <span class="border-actor-tag tag-android">ANDROID · IPHONE &amp; IPAD</span>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- SECTION 2: CORAL DUAL-ROW MARQUEE (Port Research style) -->
-    <section class="marquee-band" aria-label="Supported platforms and protocols">
+    <!-- SECTION 2: CORAL DUAL-ROW MARQUEE -->
+    <section class="marquee-band" aria-label="Supported platforms and benefits">
       <div class="marquee-row marquee-solid">
         <div class="marquee-track marquee-left">
-          <span>MACOS FINDER <i class="star">✦</i> WINDOWS EXPLORER <i class="star">✦</i> ANDROID APK <i class="star">✦</i> IPHONE &amp; IPAD <i class="star">✦</i> ZERO CABLES <i class="star">✦</i></span>
-          <span>MACOS FINDER <i class="star">✦</i> WINDOWS EXPLORER <i class="star">✦</i> ANDROID APK <i class="star">✦</i> IPHONE &amp; IPAD <i class="star">✦</i> ZERO CABLES <i class="star">✦</i></span>
+          <span>MACOS FINDER <i class="star">✦</i> WINDOWS EXPLORER <i class="star">✦</i> ANDROID APP <i class="star">✦</i> IPHONE &amp; IPAD <i class="star">✦</i> ZERO CABLES <i class="star">✦</i></span>
+          <span>MACOS FINDER <i class="star">✦</i> WINDOWS EXPLORER <i class="star">✦</i> ANDROID APP <i class="star">✦</i> IPHONE &amp; IPAD <i class="star">✦</i> ZERO CABLES <i class="star">✦</i></span>
         </div>
       </div>
       <div class="marquee-row marquee-outline">
         <div class="marquee-track marquee-right">
-          <span>PINNED LAN TLS <i class="star">✦</i> 1 MB × 6 PIPELINED RPC <i class="star">✦</i> TWO-WAY CLIPBOARD <i class="star">✦</i> AES-256-GCM <i class="star">✦</i> ENCRYPTED RELAY <i class="star">✦</i></span>
-          <span>PINNED LAN TLS <i class="star">✦</i> 1 MB × 6 PIPELINED RPC <i class="star">✦</i> TWO-WAY CLIPBOARD <i class="star">✦</i> AES-256-GCM <i class="star">✦</i> ENCRYPTED RELAY <i class="star">✦</i></span>
+          <span>PRIVATE &amp; ENCRYPTED <i class="star">✦</i> FULL WI-FI SPEED <i class="star">✦</i> SHARED CLIPBOARD <i class="star">✦</i> NO CLOUD LIMITS <i class="star">✦</i> WORKS ANYWHERE <i class="star">✦</i></span>
+          <span>PRIVATE &amp; ENCRYPTED <i class="star">✦</i> FULL WI-FI SPEED <i class="star">✦</i> SHARED CLIPBOARD <i class="star">✦</i> NO CLOUD LIMITS <i class="star">✦</i> WORKS ANYWHERE <i class="star">✦</i></span>
         </div>
       </div>
     </section>
 
-    <!-- SECTION 3: INTERACTIVE PINK POINT-OF-VIEW GATE (Port Research style) -->
+    <!-- SECTION 3: INTERACTIVE PINK DECISION GATE -->
     <section class="gate-section" id="gate">
       <div class="container gate-inner">
         <div class="gate-eyebrow">QUICK QUESTION BEFORE YOU PLUG IN ANOTHER USB CABLE</div>
@@ -384,13 +390,13 @@
         <div class="gate-choices">
           <button type="button" class="gate-choice" id="gateYesBtn" data-choice="yes">
             <span class="choice-serif">YES</span>
-            <span class="choice-sub">(Rescue me — show me how it works)</span>
+            <span class="choice-sub">Show me how to link my devices in 30 seconds</span>
             <span class="choice-arrow choice-arrow-down" aria-hidden="true">↓</span>
           </button>
 
           <button type="button" class="gate-choice" id="gateNoBtn" data-choice="cloud">
             <span class="choice-serif">I USE CLOUD</span>
-            <span class="choice-sub">(Wait… why pay to upload 6 inches away?)</span>
+            <span class="choice-sub">Wait… why pay to upload 6 inches away?</span>
             <span class="choice-arrow choice-arrow-right" aria-hidden="true">→</span>
           </button>
         </div>
@@ -401,64 +407,74 @@
         </div>
       </div>
 
-      <!-- Peeking Finder & Android Icons at Bottom Edge of Gate (tilting on button hover!) -->
+      <!-- Peeking All-4 OS Icons (Mac Finder, Windows, Android, iOS) -->
       <div class="gate-peekers" id="gatePeekers" aria-hidden="true">
-        <svg class="peeker peeker-finder" width="128" height="106" viewBox="0 0 256 210">
-          <defs>
-            <linearGradient id="finderGradGate" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stop-color="#35B2FF" />
-              <stop offset="100%" stop-color="#0968F0" />
-            </linearGradient>
-            <linearGradient id="finderLightGate" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stop-color="#FFFFFF" />
-              <stop offset="100%" stop-color="#CFE6FD" />
-            </linearGradient>
-            <clipPath id="finderClipGate"><rect x="14" y="14" width="228" height="228" rx="52" /></clipPath>
-          </defs>
-          <g clip-path="url(#finderClipGate)">
-            <rect x="14" y="14" width="228" height="228" fill="url(#finderGradGate)" />
-            <path d="M136 14 L242 14 L242 242 L136 242 L136 154 L112 154 C110 112 117 62 136 14 Z" fill="url(#finderLightGate)" />
-          </g>
-          <rect x="14" y="14" width="228" height="228" rx="52" fill="none" stroke="#221409" stroke-width="8" />
-          <g class="char-eyes">
-            <rect x="74" y="78" width="16" height="36" rx="8" fill="#132238" />
-            <rect x="166" y="78" width="16" height="36" rx="8" fill="#132238" />
-          </g>
-          <path d="M62 158 Q128 206 194 158" fill="none" stroke="#132238" stroke-width="12" stroke-linecap="round" />
-        </svg>
-
-        <svg class="peeker peeker-android" width="142" height="106" viewBox="0 0 256 170">
-          <g class="android-antennas">
-            <line x1="78" y1="44" x2="52" y2="10" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
-            <line x1="178" y1="44" x2="204" y2="10" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
-          </g>
-          <path d="M22 170 C22 86 68 40 128 40 C188 40 234 86 234 170 Z" fill="#34A853" stroke="#132218" stroke-width="8" />
-          <g class="char-eyes">
-            <ellipse cx="82" cy="112" rx="13" ry="17" transform="rotate(14 82 112)" fill="#132218" />
-            <ellipse cx="174" cy="112" rx="13" ry="17" transform="rotate(-14 174 112)" fill="#132218" />
-          </g>
-        </svg>
+        <div class="peeker peeker-left">
+          <svg width="106" height="92" viewBox="0 0 256 210">
+            <defs>
+              <linearGradient id="finderGradGate" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#35B2FF" />
+                <stop offset="100%" stop-color="#0968F0" />
+              </linearGradient>
+              <linearGradient id="finderLightGate" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#FFFFFF" />
+                <stop offset="100%" stop-color="#CFE6FD" />
+              </linearGradient>
+              <clipPath id="finderClipGate"><rect x="14" y="14" width="228" height="228" rx="52" /></clipPath>
+            </defs>
+            <g clip-path="url(#finderClipGate)">
+              <rect x="14" y="14" width="228" height="228" fill="url(#finderGradGate)" />
+              <path d="M136 14 L242 14 L242 242 L136 242 L136 154 L112 154 C110 112 117 62 136 14 Z" fill="url(#finderLightGate)" />
+            </g>
+            <rect x="14" y="14" width="228" height="228" rx="52" fill="none" stroke="#221409" stroke-width="8" />
+            <g class="char-eyes">
+              <rect x="74" y="78" width="16" height="36" rx="8" fill="#132238" />
+              <rect x="166" y="78" width="16" height="36" rx="8" fill="#132238" />
+            </g>
+            <path d="M62 158 Q128 206 194 158" fill="none" stroke="#132238" stroke-width="12" stroke-linecap="round" />
+          </svg>
+        </div>
+        <div class="peeker peeker-left-win">
+          <div class="peeker-tile"><img src="assets/icons/microsoft-windows-icon.svg" alt="" width="34" height="34" /></div>
+        </div>
+        <div class="peeker peeker-right-ios">
+          <div class="peeker-tile">
+            <img src="assets/icons/apple.svg" alt="" width="20" height="24" />
+            <img src="assets/icons/ios.svg" alt="" width="30" height="15" />
+          </div>
+        </div>
+        <div class="peeker peeker-right">
+          <svg width="118" height="92" viewBox="0 0 256 170">
+            <g class="android-antennas">
+              <line x1="78" y1="44" x2="52" y2="10" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
+              <line x1="178" y1="44" x2="204" y2="10" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
+            </g>
+            <path d="M22 170 C22 86 68 40 128 40 C188 40 234 86 234 170 Z" fill="#34A853" stroke="#132218" stroke-width="8" />
+            <g class="char-eyes">
+              <ellipse cx="82" cy="112" rx="13" ry="17" transform="rotate(14 82 112)" fill="#132218" />
+              <ellipse cx="174" cy="112" rx="13" ry="17" transform="rotate(-14 174 112)" fill="#132218" />
+            </g>
+          </svg>
+        </div>
       </div>
     </section>
 
-    <!-- SECTION 4: SEMICIRCULAR ROTATIONAL SCROLLING WHEEL — HOW TO USE NOBORDERS (Loopsii Effect!) -->
+    <!-- SECTION 4: SEMICIRCULAR ROTATIONAL SCROLLING WHEEL (Loopsii Effect!) -->
     <section class="wheel-section" id="how-to-use" aria-label="How to use NoBorders step-by-step rotational guide">
       <div class="wheel-pin grid-paper" id="wheelPin">
         <div class="wheel-intro">
           <p class="wheel-kicker serif-accent">How to use NoBorders</p>
           <h2 class="wheel-heading">Zero cables. Four steps to link every device.</h2>
 
-          <!-- Interactive step pills so users can either scroll OR jump cleanly to any step -->
           <div class="wheel-controls" role="tablist" aria-label="Setup steps">
-            <button type="button" class="wheel-tab is-active" data-step-target="0" role="tab" aria-selected="true">01 · Hub</button>
+            <button type="button" class="wheel-tab is-active" data-step-target="0" role="tab" aria-selected="true">01 · Open</button>
             <button type="button" class="wheel-tab" data-step-target="1" role="tab" aria-selected="false">02 · Scan</button>
-            <button type="button" class="wheel-tab" data-step-target="2" role="tab" aria-selected="false">03 · Mount</button>
+            <button type="button" class="wheel-tab" data-step-target="2" role="tab" aria-selected="false">03 · Browse</button>
             <button type="button" class="wheel-tab" data-step-target="3" role="tab" aria-selected="false">04 · Sync</button>
           </div>
         </div>
 
         <div class="wheel-stage" id="wheelStage">
-          <!-- Giant Circular Tick Arc + Glowing Active Segment (exact Loopsii geometry) -->
           <svg class="wheel-ring" id="wheelRing" viewBox="0 0 2700 2700" aria-hidden="true">
             <defs>
               <linearGradient id="wheelLitGrad" gradientUnits="userSpaceOnUse" x1="1150" y1="0" x2="1550" y2="0">
@@ -471,10 +487,9 @@
             <circle cx="1350" cy="1350" r="1340" fill="none" stroke="url(#wheelLitGrad)" stroke-width="26" stroke-dasharray="2 10.02" class="wheel-ticks-lit" />
           </svg>
 
-          <!-- 4 Rotating Step Cards along the Semicircle -->
           <div class="wheel-hub" id="wheelHub">
 
-            <!-- CARD 01: START DESKTOP HUB -->
+            <!-- CARD 01: OPEN ON COMPUTER -->
             <article class="wheel-card" style="--i: 0; --card-accent: #7EB5D6;" data-step-index="0">
               <div class="wheel-card-top" style="background: #7EB5D6;">
                 <span class="wheel-step-tag">STEP</span>
@@ -484,22 +499,21 @@
                 </div>
                 <span class="wheel-badge serif-accent">Desktop</span>
 
-                <!-- Custom NoBorders Animation inside Step 01: Live QR + 6-digit PIN Hub -->
                 <div class="mini-anim mini-hub" aria-hidden="true">
                   <div class="mini-qr-grid">
                     <span></span><span></span><span></span><span></span>
                     <span></span><span></span><span></span><span></span>
                     <span></span><span></span><span></span><span></span>
                   </div>
-                  <div class="mini-pin-pill">482 910</div>
+                  <div class="mini-pin-pill">PIN 482 910</div>
                 </div>
               </div>
               <div class="wheel-card-body">
-                <h3>Launch NoBorders on Mac or Windows</h3>
+                <h3>Open NoBorders on Mac or Windows</h3>
                 <ul>
-                  <li>Open <strong>NoBorders.app</strong> on macOS or <strong>NoBorders.exe</strong> on Windows 10/11.</li>
-                  <li>Your live QR code, 6-digit PIN, and shared drives open instantly — zero terminal setup.</li>
-                  <li>Expose Desktop, Downloads, external <code>/Volumes</code>, or Windows drive letters.</li>
+                  <li>Double-click <strong>NoBorders</strong> on your Mac or Windows PC.</li>
+                  <li>A QR code and 6-digit PIN appear right away — no commands needed.</li>
+                  <li>Pick which folders or external drives you want your phone to see.</li>
                 </ul>
               </div>
             </article>
@@ -514,26 +528,26 @@
                 </div>
                 <span class="wheel-badge serif-accent">Link</span>
 
-                <!-- Custom NoBorders Animation inside Step 02: Android QR laser scan + UDP ping -->
                 <div class="mini-anim mini-scan" aria-hidden="true">
                   <div class="scan-reticle">
                     <div class="scan-laser"></div>
-                    <img src="assets/icons/android-icon.svg" alt="" width="28" height="17" />
+                    <img src="assets/icons/android-icon.svg" alt="" width="24" height="14" />
+                    <img src="assets/icons/ios.svg" alt="" width="22" height="11" class="ic-invert" />
                   </div>
-                  <div class="udp-pulse">UDP 8767</div>
+                  <div class="udp-pulse">AUTO FIND</div>
                 </div>
               </div>
               <div class="wheel-card-body">
-                <h3>Scan QR or Enter the 6-Digit PIN</h3>
+                <h3>Scan the QR Code With Android or iPhone</h3>
                 <ul>
-                  <li>Tap <strong>Scan QR Code</strong> in NoBorders Android or iOS — or point stock iOS Camera for Safari Web UI.</li>
-                  <li>Auto-discovers your computer on Wi-Fi or Hotspot over UDP <code>8767</code>.</li>
-                  <li>Switches to encrypted <code>noborders-relay</code> (<code>wss://</code>) on different Wi-Fi or cellular.</li>
+                  <li>Open the app on Android or iPhone — or point your regular iPhone camera.</li>
+                  <li>Finds your computer automatically over the same Wi-Fi or hotspot.</li>
+                  <li>Still works smoothly on mobile data when you leave home.</li>
                 </ul>
               </div>
             </article>
 
-            <!-- CARD 03: AUTO-MOUNT IN FINDER & EXPLORER -->
+            <!-- CARD 03: BROWSE IN FINDER & EXPLORER -->
             <article class="wheel-card" style="--i: 2; --card-accent: #89B886;" data-step-index="2">
               <div class="wheel-card-top" style="background: #89B886;">
                 <span class="wheel-step-tag">STEP</span>
@@ -541,28 +555,28 @@
                   <span class="wheel-num wheel-num-a" data-reel="0">0</span>
                   <span class="wheel-num wheel-num-b" data-reel="3">3</span>
                 </div>
-                <span class="wheel-badge serif-accent">Mount</span>
+                <span class="wheel-badge serif-accent">Browse</span>
 
-                <!-- Custom NoBorders Animation inside Step 03: Mac Finder Drive Mounting -->
                 <div class="mini-anim mini-mount" aria-hidden="true">
-                  <div class="mini-finder-tile">
-                    <svg width="28" height="28" viewBox="0 0 256 256">
+                  <div class="mini-os-pair">
+                    <svg class="mini-finder-tile" width="24" height="24" viewBox="0 0 256 256">
                       <rect x="14" y="14" width="228" height="228" rx="52" fill="#1C8DFF" stroke="#132238" stroke-width="10" />
                       <path d="M136 14 L242 14 L242 242 L136 242 L136 154 L112 154 C110 112 117 62 136 14 Z" fill="#EDF6FF" />
                       <rect x="74" y="80" width="16" height="34" rx="8" fill="#132238" />
                       <rect x="166" y="80" width="16" height="34" rx="8" fill="#132238" />
                       <path d="M58 158 Q128 210 198 158" fill="none" stroke="#132238" stroke-width="14" stroke-linecap="round" />
                     </svg>
+                    <img src="assets/icons/microsoft-windows-icon.svg" alt="" width="22" height="22" />
                   </div>
-                  <div class="mini-drive-pill">~/NoBorders Drives</div>
+                  <div class="mini-drive-pill">Phone Mounted</div>
                 </div>
               </div>
               <div class="wheel-card-body">
-                <h3>Browse Your Phone in Finder &amp; Explorer</h3>
+                <h3>Open Your Phone in Finder or Explorer</h3>
                 <ul>
-                  <li>Phone storage pops open at <code>~/NoBorders Drives/&lt;Phone&gt;</code> in macOS Finder.</li>
-                  <li>Maps as a network drive letter in Windows File Explorer via WebDAV <code>:8769</code>.</li>
-                  <li>Drag, drop, rename, stream videos, and delete safely to Trash or Recycle Bin.</li>
+                  <li>Your phone appears right inside Mac Finder or Windows File Explorer.</li>
+                  <li>Drag, drop, rename, or watch full-size videos straight off your phone.</li>
+                  <li>Deleted items go safely to Trash or Recycle Bin so mistakes stay reversible.</li>
                 </ul>
               </div>
             </article>
@@ -577,20 +591,19 @@
                 </div>
                 <span class="wheel-badge serif-accent">Live</span>
 
-                <!-- Custom NoBorders Animation inside Step 04: 6x Pipeline + E2EE Clipboard -->
                 <div class="mini-anim mini-sync" aria-hidden="true">
                   <div class="mini-bars">
                     <span></span><span></span><span></span><span></span><span></span><span></span>
                   </div>
-                  <div class="mini-e2ee-tag">AES-256-GCM</div>
+                  <div class="mini-e2ee-tag">PRIVATE SYNC</div>
                 </div>
               </div>
               <div class="wheel-card-body">
-                <h3>Sync Clipboard &amp; Stream at Wire Speed</h3>
+                <h3>Copy, Paste &amp; Share Across Every OS</h3>
                 <ul>
-                  <li>Native two-way <strong>text + image clipboard</strong> sync across Mac, Windows, Android &amp; iOS.</li>
-                  <li><strong>1 MB × 6</strong> sliding-window pipelined RPC + resumable <code>.noborders.part</code> uploads.</li>
-                  <li>Per-device <strong>Full Access / View Only</strong> toggles with pinned LAN TLS &amp; ECDH P-256.</li>
+                  <li>Copy text or screenshots on Mac or Windows and paste right on Android or iPhone.</li>
+                  <li>Large uploads keep running when locked and resume if Wi-Fi drops.</li>
+                  <li>Lock any guest phone to <strong>View Only</strong> mode with one tap.</li>
                 </ul>
               </div>
             </article>
@@ -600,41 +613,39 @@
       </div>
     </section>
 
-    <!-- SECTION 5: BUILT FOR WIRE SPEED + PORTABLE / TRAVELS FURTHER (Port Research Storytelling Sequence) -->
+    <!-- SECTION 5: BUILT FOR REAL LIFE + WIRELESS DRIVE + TRAVELS FURTHER -->
     <section class="speed-section" id="speed">
-      <!-- Part A: Cream Survey / Anti-Lag Architecture (Port Research Survey + Red Hand-Drawn Chart aesthetic) -->
       <div class="speed-cream observe-reveal">
         <div class="container speed-split">
           <div class="speed-visual-sheet">
             <div class="sheet-paper">
               <div class="sheet-header-row">
-                <span class="sheet-label">TRANSFER PIPELINE</span>
+                <span class="sheet-label">HOW YOUR FILES MOVE</span>
                 <span class="sheet-stamp">ZERO<br />CLOUD</span>
               </div>
 
-              <!-- Animated Red Hand-Drawn Benchmark Chart -->
-              <div class="chart-bars" aria-label="NoBorders transport performance comparison">
+              <div class="chart-bars" aria-label="NoBorders speed and reliability highlights">
                 <div class="chart-row">
-                  <div class="chart-meta"><span>Direct Pinned LAN HTTP / Range</span><strong>WIRE SPEED</strong></div>
+                  <div class="chart-meta"><span>Direct Wi-Fi &amp; Hotspot Transfers</span><strong>FULL WI-FI SPEED</strong></div>
                   <div class="chart-track"><div class="chart-fill" style="--w: 96%;"></div></div>
                 </div>
                 <div class="chart-row">
-                  <div class="chart-meta"><span>1 MB × 6 Sliding-Window WebDAV</span><strong>6× PIPELINED</strong></div>
+                  <div class="chart-meta"><span>Fast Folder Browsing &amp; Streaming</span><strong>SMOOTH PLAYBACK</strong></div>
                   <div class="chart-track"><div class="chart-fill" style="--w: 88%;"></div></div>
                 </div>
                 <div class="chart-row">
-                  <div class="chart-meta"><span>Resumable .noborders.part Uploads</span><strong>CRASH-SAFE</strong></div>
-                  <div class="chart-track"><div class="chart-fill" style="--w: 81%;"></div></div>
+                  <div class="chart-meta"><span>Auto-Resume Interrupted Uploads</span><strong>NEVER RESTARTS</strong></div>
+                  <div class="chart-track"><div class="chart-fill" style="--w: 82%;"></div></div>
                 </div>
                 <div class="chart-row">
-                  <div class="chart-meta"><span>Encrypted Relay (Different Wi-Fi / 5G)</span><strong>E2EE WSS</strong></div>
-                  <div class="chart-track"><div class="chart-fill" style="--w: 72%;"></div></div>
+                  <div class="chart-meta"><span>Away From Home (Mobile Data / Other Wi-Fi)</span><strong>PRIVATE TUNNEL</strong></div>
+                  <div class="chart-track"><div class="chart-fill" style="--w: 74%;"></div></div>
                 </div>
               </div>
 
-              <!-- Mac Finder & Android Standing Beside the Sheet (replacing standing pigeon!) -->
+              <!-- All 4 OS Mascots beside the report sheet -->
               <div class="sheet-mascots" aria-hidden="true">
-                <svg class="char-finder char-sway" width="96" height="96" viewBox="0 0 256 256">
+                <svg class="char-finder char-sway" width="84" height="84" viewBox="0 0 256 256">
                   <defs>
                     <linearGradient id="finderGradSheet" x1="0" y1="0" x2="0" y2="1">
                       <stop offset="0%" stop-color="#35B2FF" />
@@ -657,8 +668,12 @@
                   </g>
                   <path d="M58 158 Q128 210 198 158" fill="none" stroke="#132238" stroke-width="13" stroke-linecap="round" />
                 </svg>
-
-                <svg class="char-android char-sway-alt" width="106" height="72" viewBox="0 0 256 165">
+                <span class="sheet-os-pill"><img src="assets/icons/microsoft-windows-icon.svg" alt="" width="30" height="30" /></span>
+                <span class="sheet-os-pill">
+                  <img src="assets/icons/apple.svg" alt="" width="20" height="24" />
+                  <img src="assets/icons/ios.svg" alt="" width="28" height="14" />
+                </span>
+                <svg class="char-android char-sway-alt" width="92" height="62" viewBox="0 0 256 165">
                   <g class="android-antennas">
                     <line x1="78" y1="42" x2="52" y2="10" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
                     <line x1="178" y1="42" x2="204" y2="10" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
@@ -674,52 +689,52 @@
           </div>
 
           <div class="speed-copy">
-            <div class="big-pink-label">BUILT FOR</div>
-            <h2 class="speed-headline">WIRE SPEED &amp; ZERO SLEEP DROPS</h2>
+            <div class="big-pink-label">BUILT FOR REAL LIFE</div>
+            <h2 class="speed-headline">FAST TRANSFERS, EVEN WITH YOUR SCREEN LOCKED</h2>
             <p class="speed-lead">
-              No Base64 JSON overhead. LAN &amp; hotspot transfers stream raw binary HTTP with pinned TLS (<code>:8766</code>), hardware thumbnails, and Android wake-lock persistence so transfers finish even while your phone stays locked in your pocket.
+              Files travel directly between your phone and computer over Wi-Fi without stopping at cloud servers. Even if you lock your phone and slip it in your pocket, Android keeps the link awake and picks up interrupted uploads automatically.
             </p>
-            <p class="speed-italic serif-accent">Direct on your Wi-Fi. Encrypted across the internet.</p>
+            <p class="speed-italic serif-accent">Direct at home. Private everywhere else.</p>
           </div>
         </div>
       </div>
 
-      <!-- Part B: Terracotta "Wireless Drive" Suitcase & Rotating Seal (Port Research Portable Stage) -->
+      <!-- Part B: Terracotta "Wireless Drive" Suitcase & All 4 OS Badges -->
       <div class="portable-terracotta observe-reveal">
         <div class="container portable-inner">
           <div class="portable-head">
-            <h2>BY MOUNTING YOUR PHONE OVER WEBDAV, YOUR STORAGE BECOMES</h2>
-            <div class="sticker-word" aria-label="portable">
-              <span style="--si:0">p</span><span style="--si:1">o</span><span style="--si:2">r</span><span style="--si:3">t</span><span style="--si:4">a</span><span style="--si:5">b</span><span style="--si:6">l</span><span style="--si:7">e</span>
+            <h2>NO CABLES, NO DRIVES TO BUY — YOUR PHONE STORAGE BECOMES</h2>
+            <div class="sticker-word" aria-label="wireless">
+              <span style="--si:0">w</span><span style="--si:1">i</span><span style="--si:2">r</span><span style="--si:3">e</span><span style="--si:4">l</span><span style="--si:5">e</span><span style="--si:6">s</span><span style="--si:7">s</span>
             </div>
           </div>
 
           <div class="suitcase-stage">
-            <!-- Rotating Circular Seal -->
             <svg class="rotating-seal" viewBox="0 0 220 220" aria-hidden="true">
               <defs>
                 <path id="sealCircle" d="M 110, 110 m -84, 0 a 84,84 0 1,1 168,0 a 84,84 0 1,1 -168,0" />
               </defs>
               <text fill="#F8F5F0" font-family="Cormorant Garamond, serif" font-style="italic" font-size="22" letter-spacing="2">
-                <textPath href="#sealCircle">Mount the drive • Drag in Finder • Drop cables • </textPath>
+                <textPath href="#sealCircle">Open in Finder • Open in Explorer • Drop cables • </textPath>
               </text>
             </svg>
 
-            <!-- Illustrated NoBorders Suitcase / Portable Drive Box -->
             <div class="suitcase-box">
               <div class="suitcase-handle"></div>
               <div class="suitcase-strap strap-l"><span></span></div>
               <div class="suitcase-strap strap-r"><span></span></div>
               <div class="suitcase-content">
-                <svg width="64" height="64" viewBox="0 0 256 256" class="suitcase-finder" aria-hidden="true">
+                <svg width="56" height="56" viewBox="0 0 256 256" aria-hidden="true">
                   <rect x="14" y="14" width="228" height="228" rx="52" fill="#1E8EFF" stroke="#221409" stroke-width="10" />
                   <path d="M136 14 L242 14 L242 242 L136 242 L136 154 L112 154 C110 112 117 62 136 14 Z" fill="#EDF6FF" />
                   <rect x="74" y="80" width="16" height="34" rx="8" fill="#132238" />
                   <rect x="166" y="80" width="16" height="34" rx="8" fill="#132238" />
                   <path d="M58 158 Q128 210 198 158" fill="none" stroke="#132238" stroke-width="14" stroke-linecap="round" />
                 </svg>
-                <div class="suitcase-path-pill">~/NoBorders Drives/Phone</div>
-                <svg width="68" height="44" viewBox="0 0 256 150" class="suitcase-android" aria-hidden="true">
+                <span class="suitcase-os-pill"><img src="assets/icons/microsoft-windows-icon.svg" alt="" width="28" height="28" /></span>
+                <div class="suitcase-path-pill">~/NoBorders Drives</div>
+                <span class="suitcase-os-pill"><img src="assets/icons/ios.svg" alt="" width="34" height="17" /></span>
+                <svg width="62" height="40" viewBox="0 0 256 150" aria-hidden="true">
                   <path d="M40 140 C40 72 80 34 128 34 C176 34 216 72 216 140 Z" fill="#34A853" stroke="#221409" stroke-width="10" />
                   <line x1="80" y1="42" x2="56" y2="10" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
                   <line x1="176" y1="42" x2="200" y2="10" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
@@ -732,7 +747,7 @@
         </div>
       </div>
 
-      <!-- Part C: Sky Blue -> Lime -> Pink Resting Finale (Port Research sequence) -->
+      <!-- Part C: Sky Blue -> Pink Resting Finale -->
       <div class="sky-relay-band">
         <div class="container sky-inner">
           <div class="plane-flight" aria-hidden="true">
@@ -744,8 +759,8 @@
               </g>
             </svg>
           </div>
-          <h2>YOUR FILES TRAVEL FURTHER</h2>
-          <p>Same Wi-Fi, mobile hotspot, or completely different cellular networks through <code>noborders-relay</code> — always wrapped in ECDH P-256 + AES-256-GCM.</p>
+          <h2>WORKS ACROSS ROOMS OR ACROSS CITIES</h2>
+          <p>Use direct Wi-Fi or your phone’s hotspot at home, or stay connected across different networks — everything stays locked privately between your own devices.</p>
         </div>
       </div>
 
@@ -755,18 +770,22 @@
             <div class="thought-cluster">
               <span class="t-dot d1"></span>
               <span class="t-dot d2"></span>
-              <span class="t-cloud">Mounted &amp; Synced</span>
+              <span class="t-cloud">All 4 Platforms Linked</span>
             </div>
             <div class="resting-pair">
-              <svg class="char-breathe" width="132" height="132" viewBox="0 0 256 256">
+              <svg class="char-breathe" width="112" height="112" viewBox="0 0 256 256">
                 <rect x="14" y="14" width="228" height="228" rx="52" fill="#239CFF" stroke="#221409" stroke-width="9" />
                 <path d="M136 14 L242 14 L242 242 L136 242 L136 154 L112 154 C110 112 117 62 136 14 Z" fill="#EDF6FF" />
-                <!-- Happy closed eyes -->
                 <path d="M68 100 Q84 86 100 100" fill="none" stroke="#132238" stroke-width="11" stroke-linecap="round" />
                 <path d="M156 100 Q172 86 188 100" fill="none" stroke="#132238" stroke-width="11" stroke-linecap="round" />
                 <path d="M58 158 Q128 212 198 158" fill="none" stroke="#132238" stroke-width="13" stroke-linecap="round" />
               </svg>
-              <svg class="char-breathe-delay" width="144" height="106" viewBox="0 0 256 170">
+              <span class="resting-tile"><img src="assets/icons/microsoft-windows-icon.svg" alt="" width="40" height="40" /></span>
+              <span class="resting-tile">
+                <img src="assets/icons/apple.svg" alt="" width="24" height="28" />
+                <img src="assets/icons/ios.svg" alt="" width="34" height="17" />
+              </span>
+              <svg class="char-breathe-delay" width="122" height="92" viewBox="0 0 256 170">
                 <line x1="78" y1="44" x2="52" y2="10" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
                 <line x1="178" y1="44" x2="204" y2="10" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
                 <path d="M22 156 C22 78 68 38 128 38 C188 38 234 78 234 156 Z" fill="#34A853" stroke="#132218" stroke-width="9" />
@@ -776,62 +795,61 @@
               </svg>
             </div>
           </div>
-          <a href="#features" class="resting-link serif-accent">see everything under the hood ↓</a>
+          <a href="#features" class="resting-link serif-accent">see everything it can do ↓</a>
         </div>
       </div>
     </section>
 
-    <!-- SECTION 6: PROOF & FEATURES STACKED CARDS (Port Research 01/06 Card Stack aesthetic) -->
+    <!-- SECTION 6: FEATURES STACKED CARDS (Clean everyday English) -->
     <section class="features-section" id="features">
       <div class="container">
         <div class="features-head">
           <h2 class="features-mega">FEATURES</h2>
-          <p class="features-sub serif-accent">built for everyday speed, privacy &amp; multi-device flow</p>
+          <p class="features-sub serif-accent">built for everyday speed, privacy &amp; simplicity</p>
         </div>
 
         <div class="feature-cards">
           <article class="feature-card card-pink">
-            <div class="feature-card-meta">01 / 06 · AUTO-MOUNT</div>
-            <h3>“MOUNT YOUR PHONE LIKE AN EXTERNAL SSD IN FINDER OR EXPLORER.”</h3>
-            <p>When your phone pairs, NoBorders mounts its storage at <code>~/NoBorders Drives/&lt;Phone&gt;</code> on macOS Finder or maps a drive letter in Windows File Explorer via WebDAV (:8769). Drag, drop, rename, and delete safely to Trash or Recycle Bin.</p>
+            <div class="feature-card-meta">01 / 06 · PHONE AS A DRIVE</div>
+            <h3>“OPEN YOUR PHONE IN FINDER OR FILE EXPLORER.”</h3>
+            <p>Once paired, your phone mounts automatically as a folder on Mac or a drive letter on Windows. Drag, drop, rename, and delete safely to Trash or Recycle Bin.</p>
           </article>
 
           <article class="feature-card card-espresso">
-            <div class="feature-card-meta">02 / 06 · RICH CLIPBOARD</div>
-            <h3>“TWO-WAY TEXT &amp; IMAGE CLIPBOARD SYNC ACROSS ALL FOUR OSES.”</h3>
-            <p>Copy a screenshot on Mac (<code>NSPasteboard</code>) and paste it on Android or Windows (<code>CF_DIB</code> + Unicode), or grab a link on iPhone and paste immediately on your desktop — all wrapped in AES-256-GCM.</p>
+            <div class="feature-card-meta">02 / 06 · SHARED CLIPBOARD</div>
+            <h3>“COPY ON ONE DEVICE, PASTE ON ANOTHER.”</h3>
+            <p>Copy a screenshot, image, or link on your Mac or Windows PC and paste it straight onto your Android or iPhone — or send text back the other way in one click.</p>
           </article>
 
           <article class="feature-card card-lime">
-            <div class="feature-card-meta">03 / 06 · BACKGROUND SURVIVAL</div>
-            <h3>“STAYS ALIVE WHILE LOCKED, SWIPED FROM RECENTS, AND AFTER REBOOT.”</h3>
-            <p>Android runs a foreground service holding <code>PARTIAL_WAKE_LOCK</code> + low-latency Wi-Fi locks and restarts on boot via <code>BootReceiver</code>. iOS maintains keepalive pings and auto-syncs clipboard on foreground.</p>
+            <div class="feature-card-meta">03 / 06 · STAYS CONNECTED</div>
+            <h3>“KEEPS WORKING EVEN WHEN YOUR PHONE LOCKS.”</h3>
+            <p>Android keeps your connection alive in the background, survives app swipes, and reconnects automatically if you restart your phone or switch Wi-Fi.</p>
           </article>
 
           <article class="feature-card card-coral">
-            <div class="feature-card-meta">04 / 06 · INSTANT STREAMING</div>
-            <h3>“PINCH-ZOOM PHOTOS, EDIT CODE INLINE &amp; STREAM 4K VIDEO INSTANTLY.”</h3>
-            <p>Browse desktop drives from your pocket, scrub movies over direct HTTP <code>Range</code> requests (<code>AVPlayerViewController</code> / Android video), preview PDFs in QuickLook, and upload folders via Android Share Sheet.</p>
+            <div class="feature-card-meta">04 / 06 · PHOTO &amp; VIDEO STREAMING</div>
+            <h3>“WATCH FULL VIDEOS &amp; ZOOM PHOTOS WITHOUT DOWNLOADING FIRST.”</h3>
+            <p>Browse your desktop folders from your pocket, pinch-zoom photos, scrub right into long videos over Wi-Fi, and send entire folders straight from Android’s Share menu.</p>
           </article>
 
           <article class="feature-card card-taupe">
-            <div class="feature-card-meta">05 / 06 · ACCESS CONTROL</div>
-            <h3>“PER-DEVICE VIEW-ONLY TOGGLES &amp; MULTI-HOST SWITCHING.”</h3>
-            <p>Hand a guest device <strong>View Only</strong> access while keeping <strong>Full Access</strong> for your own phone, switch smoothly between multiple saved Macs and Windows PCs, and drop folders straight from Windows Tray.</p>
+            <div class="feature-card-meta">05 / 06 · GUEST PROTECTION</div>
+            <h3>“SHARE READ-ONLY ACCESS OR SWITCH COMPUTERS EASILY.”</h3>
+            <p>Want to show photos to a friend without letting them edit files? Flip any linked device to <strong>View Only</strong> mode, and switch between saved Macs and PCs anytime.</p>
           </article>
 
           <article class="feature-card card-sky">
-            <div class="feature-card-meta">06 / 06 · ZERO-TRUST E2EE</div>
-            <h3>“ECDH P-256 + AES-256-GCM + PINNED LAN TLS BY DEFAULT.”</h3>
-            <p>Every session negotiates ephemeral ECDH P-256 keys via HKDF-SHA256, verifies local leaf certificates by SHA-256 fingerprint (<code>tls_cert_sha256</code>), stores hashed bearer tokens at <code>0600</code>, and blocks symlink escapes.</p>
+            <div class="feature-card-meta">06 / 06 · PRIVATE BY DESIGN</div>
+            <h3>“LOCKED WITH ENCRYPTION &amp; ONLY YOUR PAIRED DEVICES.”</h3>
+            <p>Nothing touches public cloud storage. Pairing uses a live QR code or 6-digit PIN, and every file and clipboard transfer stays privately encrypted between your devices.</p>
           </article>
         </div>
       </div>
     </section>
 
-    <!-- SECTION 7: DOWNLOAD ALL APPS (Port Research Tilted Lime Ticker + Dark 2x2 Card Grid!) -->
+    <!-- SECTION 7: DOWNLOADS + SAFETY AWARENESS + STEP-BY-STEP INSTALL GUIDES -->
     <section class="downloads-section" id="downloads">
-      <!-- Tilted -2deg Electric Lime Ribbon -->
       <div class="tilted-ribbon" aria-hidden="true">
         <div class="ribbon-track">
           <span>FREE &amp; OPEN SOURCE ✦ ZERO CLOUD LIMITS ✦ ZERO SUBSCRIPTIONS ✦ MAC • WINDOWS • ANDROID • IOS ✦ </span>
@@ -843,7 +861,18 @@
         <div class="downloads-header">
           <h2 class="downloads-mega">DOWNLOADS</h2>
           <p class="downloads-serif serif-accent">for every device</p>
-          <div class="downloads-badge">RELEASE v0.3.0 · MIT OPEN SOURCE · ZERO TERMINAL REQUIRED</div>
+          <div class="downloads-badge">VERSION 0.3.0 · 100% FREE &amp; OPEN SOURCE</div>
+        </div>
+
+        <!-- Safety Awareness Banner -->
+        <div class="safety-banner" id="safety-notice">
+          <div class="safety-shield" aria-hidden="true">✓ 100% SAFE</div>
+          <div class="safety-copy">
+            <h3>Why Mac, Windows, or Android might show a security warning — and why it’s completely safe to continue</h3>
+            <p>
+              Apple, Microsoft, and Google charge yearly developer fees for store badges. Because NoBorders is completely free and open source with zero ads or tracking, your device may show a standard <em>“unverified developer”</em> or <em>“install unknown app”</em> prompt the first time you open it. <strong>Do not worry — NoBorders is safe.</strong> All binaries are compiled automatically on GitHub from public code. Follow the easy step-by-step guide below each app!
+            </p>
+          </div>
         </div>
 
         <!-- 2x2 Vibrant App Download Grid -->
@@ -864,18 +893,18 @@
               </div>
               <span class="dl-file-tag">NoBorders-macOS.zip</span>
             </div>
-            <h3>MACOS DESKTOP HUB</h3>
+            <h3>MACOS APP</h3>
             <div class="dl-version">v0.3.0 · 417 KB · macOS 13+</div>
-            <p class="dl-desc">Native SwiftUI hub + menu bar helper that hosts your Mac &amp; mounts linked phones straight into Finder.</p>
+            <p class="dl-desc">Opens a clean Mac window with your pairing QR code and automatically mounts linked phones right inside Finder.</p>
             <ul class="dl-list">
-              <li>Auto-mounts at <code>~/NoBorders Drives/&lt;Phone&gt;</code></li>
-              <li>Live QR code, 6-digit PIN &amp; Relay toggle</li>
-              <li>Native <code>NSPasteboard</code> text + image clipboard sync</li>
-              <li>Safe macOS Trash deletion &amp; <code>qlmanage</code> thumbnails</li>
+              <li>Shows your phone inside Finder automatically</li>
+              <li>Live QR code &amp; 6-digit PIN ready on launch</li>
+              <li>Copy-paste text &amp; images between Mac and phone</li>
+              <li>Safe Trash support so files aren’t lost by mistake</li>
             </ul>
             <div class="dl-actions">
               <a href="https://github.com/devshub37/NoBorders/releases/latest/download/NoBorders-macOS.zip" class="pill-btn pill-dark">DOWNLOAD MACOS .ZIP ↓</a>
-              <button type="button" class="pill-btn pill-outline copy-cmd" data-copy="./scripts/build-mac-app.sh">Copy build cmd</button>
+              <button type="button" class="pill-btn pill-outline guide-jump" data-guide-target="mac">How to install ↓</button>
             </div>
           </article>
 
@@ -887,18 +916,18 @@
               </div>
               <span class="dl-file-tag">NoBorders-Windows.zip</span>
             </div>
-            <h3>WINDOWS 10 / 11 HUB</h3>
-            <div class="dl-version">v0.3.0 · 32.1 MB Bundle</div>
-            <p class="dl-desc">Zero-console <code>NoBorders.exe</code> desktop hub with System Tray support &amp; automatic File Explorer drive mapping.</p>
+            <h3>WINDOWS 10 / 11 APP</h3>
+            <div class="dl-version">v0.3.0 · 32.1 MB Zip</div>
+            <p class="dl-desc">Simple desktop app (<code>NoBorders.exe</code>) with system tray support that opens your phone in Windows File Explorer.</p>
             <ul class="dl-list">
-              <li>Maps phone as a network drive letter via <code>net use</code></li>
-              <li>Win32 <code>CF_DIB</code> image + Unicode clipboard sync</li>
-              <li>System Tray (<code>pystray</code>), Run-at-Startup &amp; <code>Send Files…</code></li>
-              <li>SmartScreen note: click <em>More info → Run anyway</em></li>
+              <li>Mounts your phone as a drive letter in File Explorer</li>
+              <li>Two-way text &amp; image clipboard sync</li>
+              <li>System tray icon &amp; optional start-with-Windows</li>
+              <li>Built-in Recycle Bin protection &amp; fast file send</li>
             </ul>
             <div class="dl-actions">
               <a href="https://github.com/devshub37/NoBorders/releases/latest/download/NoBorders-Windows.zip" class="pill-btn pill-dark">DOWNLOAD WINDOWS .ZIP ↓</a>
-              <button type="button" class="pill-btn pill-outline copy-cmd" data-copy="scripts\start-windows.bat">Copy source cmd</button>
+              <button type="button" class="pill-btn pill-outline guide-jump" data-guide-target="windows">How to install ↓</button>
             </div>
           </article>
 
@@ -910,18 +939,18 @@
               </div>
               <span class="dl-file-tag">NoBorders.apk</span>
             </div>
-            <h3>ANDROID NATIVE APP</h3>
+            <h3>ANDROID APP</h3>
             <div class="dl-version">v0.3.0 · 9.9 MB APK</div>
-            <p class="dl-desc">Jetpack Compose mobile client built to stay awake in the background &amp; stream directly over pinned LAN TLS.</p>
+            <p class="dl-desc">Native Android app that scans your computer’s QR code, stays awake in the background, and streams videos smoothly.</p>
             <ul class="dl-list">
-              <li>Vertical QR scanner &amp; 6-digit PIN link + UDP discovery</li>
-              <li><code>PARTIAL_WAKE_LOCK</code> + survives Recents swipe &amp; reboot</li>
-              <li>Android Share Sheet multi-file &amp; folder tree uploads</li>
-              <li>Multi-host switching &amp; pinned OkHttp TLS verify</li>
+              <li>Quick QR camera scanner or 6-digit PIN login</li>
+              <li>Stays alive when locked or swiped from recents</li>
+              <li>Send multiple photos or whole folders via Share Sheet</li>
+              <li>Switch easily between multiple saved Macs &amp; PCs</li>
             </ul>
             <div class="dl-actions">
               <a href="https://github.com/devshub37/NoBorders/releases/latest/download/NoBorders.apk" class="pill-btn pill-dark">DOWNLOAD ANDROID .APK ↓</a>
-              <a href="https://github.com/devshub37/NoBorders/releases/latest" target="_blank" rel="noopener" class="pill-btn pill-outline">Release notes →</a>
+              <button type="button" class="pill-btn pill-outline guide-jump" data-guide-target="android">How to install ↓</button>
             </div>
           </article>
 
@@ -934,37 +963,123 @@
               </div>
               <span class="dl-file-tag">NoBorders-iOS-Unsigned.ipa</span>
             </div>
-            <h3>IPHONE &amp; IPAD + WEB UI</h3>
-            <div class="dl-version">v0.3.0 · 529 KB IPA / Zero-Install Safari</div>
-            <p class="dl-desc">Native iOS app (sideload via AltStore / Sideloadly or Xcode) — or scan any QR with stock iOS Camera for instant Web UI.</p>
+            <h3>IPHONE &amp; IPAD</h3>
+            <div class="dl-version">v0.3.0 · 529 KB App / Zero-Install Safari</div>
+            <p class="dl-desc">Use the native iPhone app (sideload via AltStore or Sideloadly) — or just point your regular iPhone Camera at the QR code!</p>
             <ul class="dl-list">
-              <li><code>AVFoundation</code> QR scanner &amp; POSIX UDP <code>8767</code> discovery</li>
-              <li><code>AVPlayerViewController</code> pinned-TLS video streaming</li>
-              <li><code>PhotosPicker</code> uploads + <code>QuickLook</code> &amp; Share Sheet</li>
-              <li>Zero-install fallback: Mobile Safari at <code>:8765</code></li>
+              <li><strong>Zero-install option:</strong> scan QR with iPhone Camera for Safari</li>
+              <li>Native app supports QR scan &amp; background auto-find</li>
+              <li>Watch computer videos smoothly &amp; preview PDFs</li>
+              <li>Upload directly from iPhone Photos &amp; Files app</li>
             </ul>
             <div class="dl-actions">
               <a href="https://github.com/devshub37/NoBorders/releases/latest/download/NoBorders-iOS-Unsigned.ipa" class="pill-btn pill-dark">DOWNLOAD IOS .IPA ↓</a>
-              <button type="button" class="pill-btn pill-outline copy-cmd" data-copy="cd mobile/ios && xcodegen generate">Copy Xcode cmd</button>
+              <button type="button" class="pill-btn pill-outline guide-jump" data-guide-target="ios">How to install ↓</button>
             </div>
           </article>
         </div>
 
-        <!-- Optional Self-Hosted Relay & Python CLI Bar -->
+        <!-- Step-by-Step Installation Guide Panel -->
+        <div class="install-guide-box" id="install-guide">
+          <div class="install-guide-header">
+            <div>
+              <span class="install-kicker">STEP-BY-STEP INSTALL GUIDES</span>
+              <h3>How to install &amp; safely pass system warnings</h3>
+            </div>
+            <div class="install-tabs" role="tablist" aria-label="Platform installation guides">
+              <button type="button" class="install-tab is-active" data-guide="mac" role="tab" aria-selected="true">
+                <img src="assets/icons/apple.svg" alt="" width="14" height="17" class="tab-ic" />
+                <span>macOS</span>
+              </button>
+              <button type="button" class="install-tab" data-guide="windows" role="tab" aria-selected="false">
+                <img src="assets/icons/microsoft-windows-icon.svg" alt="" width="15" height="15" />
+                <span>Windows</span>
+              </button>
+              <button type="button" class="install-tab" data-guide="android" role="tab" aria-selected="false">
+                <img src="assets/icons/android-icon.svg" alt="" width="20" height="12" />
+                <span>Android</span>
+              </button>
+              <button type="button" class="install-tab" data-guide="ios" role="tab" aria-selected="false">
+                <img src="assets/icons/ios.svg" alt="" width="24" height="12" class="tab-ic" />
+                <span>iPhone &amp; iPad</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="install-panels">
+            <!-- macOS Guide -->
+            <div class="install-panel is-active" data-guide-panel="mac">
+              <ol class="install-steps">
+                <li><strong>Download &amp; unzip:</strong> Click <em>Download macOS .zip</em> above and double-click <code>NoBorders-macOS.zip</code> in Downloads to extract <strong>NoBorders.app</strong>.</li>
+                <li><strong>Move to Applications:</strong> Drag <strong>NoBorders.app</strong> into your <strong>Applications</strong> folder.</li>
+                <li><strong>If macOS shows a warning:</strong> Because this is a free open-source app without a paid Apple badge, macOS may say <em>“cannot check for malicious software.”</em> Click <strong>Done</strong>, open <strong>System Settings → Privacy &amp; Security</strong>, scroll down, and click <strong>Open Anyway</strong> (or right-click <strong>NoBorders.app → Open</strong>).</li>
+                <li><strong>Start pairing:</strong> Open NoBorders — your QR code and 6-digit PIN appear automatically!</li>
+              </ol>
+              <div class="install-tip">
+                <span>Want to build directly from source instead?</span>
+                <button type="button" class="pill-btn pill-lime copy-cmd" data-copy="./scripts/build-mac-app.sh">Copy: ./scripts/build-mac-app.sh</button>
+              </div>
+            </div>
+
+            <!-- Windows Guide -->
+            <div class="install-panel" data-guide-panel="windows" hidden>
+              <ol class="install-steps">
+                <li><strong>Download &amp; extract:</strong> Click <em>Download Windows .zip</em>, right-click <code>NoBorders-Windows.zip</code>, and select <strong>Extract All…</strong>.</li>
+                <li><strong>Launch the app:</strong> Open the extracted <code>NoBorders</code> folder and double-click <strong>NoBorders.exe</strong>.</li>
+                <li><strong>If Windows shows “Windows protected your PC”:</strong> Don’t worry — this only means the free open-source release isn’t commercially signed. Click <strong>More info</strong> and then click <strong>Run anyway</strong> (only needed once!).</li>
+                <li><strong>Optional File Explorer auto-mount:</strong> If your phone doesn’t show up as a drive letter automatically, press <code>Win + R</code>, type <code>services.msc</code>, find <strong>WebClient</strong>, and click <strong>Start</strong> (or click <strong>Open Web UI</strong> inside NoBorders).</li>
+              </ol>
+              <div class="install-tip">
+                <span>Prefer running directly from Python without downloading binaries?</span>
+                <button type="button" class="pill-btn pill-lime copy-cmd" data-copy="scripts\start-windows.bat">Copy: scripts\start-windows.bat</button>
+              </div>
+            </div>
+
+            <!-- Android Guide -->
+            <div class="install-panel" data-guide-panel="android" hidden>
+              <ol class="install-steps">
+                <li><strong>Download on your phone:</strong> Tap <em>Download Android .apk</em> in your phone’s browser to save <code>NoBorders.apk</code>.</li>
+                <li><strong>Allow browser install:</strong> Tap the downloaded file. If Android asks to <em>“Allow from this source”</em>, tap <strong>Settings</strong> and toggle it on — this is normal for apps installed outside Google Play.</li>
+                <li><strong>Confirm if Play Protect asks:</strong> Tap <strong>Install</strong>. If Play Protect prompts you, tap <strong>More details → Install anyway</strong> — the app is completely clean and open source.</li>
+                <li><strong>Link your computer:</strong> Open NoBorders, grant storage access (and optional battery exemption so transfers don’t pause when locked), and tap <strong>Scan QR Code</strong>!</li>
+              </ol>
+              <div class="install-tip">
+                <span>All APK builds are compiled automatically by GitHub Actions from public code.</span>
+                <a href="https://github.com/devshub37/NoBorders/releases/latest" target="_blank" rel="noopener" class="pill-btn pill-pink">View Checksums &amp; Releases →</a>
+              </div>
+            </div>
+
+            <!-- iOS Guide -->
+            <div class="install-panel" data-guide-panel="ios" hidden>
+              <ol class="install-steps">
+                <li><strong>Easiest option (Zero install!):</strong> Open your iPhone’s regular <strong>Camera</strong> app, scan the QR code shown on your Mac or Windows computer, and tap the link to open NoBorders straight in Safari!</li>
+                <li><strong>Want the full native iPhone app?</strong> Download <code>NoBorders-iOS-Unsigned.ipa</code> on your Mac or Windows PC and install it using free tools like <strong>AltStore</strong> or <strong>Sideloadly</strong>.</li>
+                <li><strong>Trust the app once on iPhone:</strong> After installing via AltStore or Sideloadly, open iPhone <strong>Settings → General → VPN &amp; Device Management</strong>, tap your Apple ID, and tap <strong>Trust</strong>.</li>
+                <li><strong>Pair in seconds:</strong> Open NoBorders on iPhone, tap <strong>Scan QR Code</strong> (or enter the 6-digit PIN), and start browsing!</li>
+              </ol>
+              <div class="install-tip">
+                <span>Have a Mac with Xcode? Build and run the iOS app directly in one command:</span>
+                <button type="button" class="pill-btn pill-lime copy-cmd" data-copy="cd mobile/ios && xcodegen generate">Copy: xcodegen generate</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Optional Self-Hosted Relay Bar -->
         <div class="relay-callout">
           <div>
-            <strong>Need cross-network access on cellular or separate Wi-Fi?</strong>
-            <span>Run your own self-hosted <code>noborders-relay</code> on any VPS, Docker, or Fly.io in one line.</span>
+            <strong>Want to reach your home computer from anywhere on mobile data?</strong>
+            <span>You can optionally run the free relay server on your own VPS, Docker, or Fly.io.</span>
           </div>
           <div class="relay-callout-actions">
-            <button type="button" class="pill-btn pill-lime copy-cmd" data-copy="./scripts/start-relay.sh --port 8787">Copy: ./scripts/start-relay.sh</button>
+            <button type="button" class="pill-btn pill-lime copy-cmd" data-copy="./scripts/start-relay.sh --port 8787">Copy relay command</button>
             <a href="https://github.com/devshub37/NoBorders/releases/latest" target="_blank" rel="noopener" class="pill-btn pill-pink">ALL GITHUB RELEASES →</a>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- SECTION 8: FAQs (Port Research Lime Header + Visual Showcase + Cream Accordion) -->
+    <!-- SECTION 8: FAQs -->
     <section class="faq-section" id="faq">
       <div class="faq-lime-header">
         <div class="container faq-head-inner">
@@ -980,26 +1095,31 @@
         </div>
       </div>
 
-      <!-- Dark Interactive Visual Interlude: "AND IF YOU DON'T KNOW, now you know" -->
       <div class="faq-banner">
         <div class="container faq-banner-inner">
           <div class="banner-diagram" aria-hidden="true">
             <div class="diag-node">
-              <svg width="56" height="56" viewBox="0 0 256 256">
-                <rect x="14" y="14" width="228" height="228" rx="52" fill="#239CFF" stroke="#F8F5F0" stroke-width="10" />
-                <path d="M136 14 L242 14 L242 242 L136 242 L136 154 L112 154 C110 112 117 62 136 14 Z" fill="#EDF6FF" />
-                <rect x="74" y="80" width="16" height="34" rx="8" fill="#132238" />
-                <rect x="166" y="80" width="16" height="34" rx="8" fill="#132238" />
-                <path d="M58 158 Q128 210 198 158" fill="none" stroke="#132238" stroke-width="14" stroke-linecap="round" />
-              </svg>
+              <div class="diag-os-icons">
+                <svg width="46" height="46" viewBox="0 0 256 256">
+                  <rect x="14" y="14" width="228" height="228" rx="52" fill="#239CFF" stroke="#F8F5F0" stroke-width="10" />
+                  <path d="M136 14 L242 14 L242 242 L136 242 L136 154 L112 154 C110 112 117 62 136 14 Z" fill="#EDF6FF" />
+                  <rect x="74" y="80" width="16" height="34" rx="8" fill="#132238" />
+                  <rect x="166" y="80" width="16" height="34" rx="8" fill="#132238" />
+                  <path d="M58 158 Q128 210 198 158" fill="none" stroke="#132238" stroke-width="14" stroke-linecap="round" />
+                </svg>
+                <span class="diag-mini-tile"><img src="assets/icons/microsoft-windows-icon.svg" alt="" width="24" height="24" /></span>
+              </div>
               <span>MAC / WIN</span>
             </div>
             <div class="diag-pulse-track">
               <span class="pulse-packet"></span>
-              <code>ECDH + AES-GCM</code>
+              <code>PRIVATE LINK</code>
             </div>
             <div class="diag-node">
-              <img src="assets/icons/android-icon.svg" alt="" width="64" height="38" />
+              <div class="diag-os-icons">
+                <img src="assets/icons/android-icon.svg" alt="" width="54" height="32" />
+                <span class="diag-mini-tile"><img src="assets/icons/ios.svg" alt="" width="28" height="14" /></span>
+              </div>
               <span>ANDROID / IOS</span>
             </div>
           </div>
@@ -1010,7 +1130,6 @@
         </div>
       </div>
 
-      <!-- Cream Accordion List -->
       <div class="faq-list-wrap">
         <div class="container">
           <div class="faq-list" id="faqList">
@@ -1018,66 +1137,66 @@
             <div class="faq-item is-open">
               <button type="button" class="faq-q" aria-expanded="true">
                 <span class="faq-num serif-accent">1</span>
-                <span class="faq-q-text">DO MY PHONE AND COMPUTER HAVE TO BE ON THE SAME WI-FI?</span>
+                <span class="faq-q-text">IS NOBORDERS SAFE IF MY MAC, WINDOWS PC, OR ANDROID SHOWS A WARNING?</span>
                 <span class="faq-toggle" aria-hidden="true">−</span>
               </button>
               <div class="faq-a">
-                <p>No! On the same Wi-Fi or phone hotspot, Android and iOS discover your Mac or Windows PC automatically via UDP (<code>8767</code>) and stream directly over binary HTTP / pinned TLS at full local speed. If you are on cellular or a completely different Wi-Fi network, traffic fails over transparently through <code>noborders-relay</code> (<code>wss://</code>) while keeping end-to-end AES-256-GCM encryption between phone and computer.</p>
+                <p>Yes — 100%. Operating systems warn whenever a free app isn’t purchased from an official app store or signed with an expensive yearly corporate certificate. NoBorders has zero ads, zero tracking, and every line of source code is open on GitHub. Just use <strong>Open Anyway</strong> on Mac, <strong>More info → Run anyway</strong> on Windows, or <strong>Allow from this source</strong> on Android.</p>
               </div>
             </div>
 
             <div class="faq-item">
               <button type="button" class="faq-q" aria-expanded="false">
                 <span class="faq-num serif-accent">2</span>
-                <span class="faq-q-text">HOW FAST ARE TRANSFERS AND WHAT IF WI-FI DROPS MID-UPLOAD?</span>
+                <span class="faq-q-text">DO MY PHONE AND COMPUTER NEED TO BE ON THE SAME WI-FI?</span>
                 <span class="faq-toggle" aria-hidden="true">+</span>
               </button>
               <div class="faq-a" hidden>
-                <p>Direct LAN transfers bypass Base64 wrapping entirely using raw binary HTTP <code>Range</code> streaming. Over WebDAV and Relay, NoBorders splits files into <strong>1 MB chunks</strong> across a sliding-window pipeline, caches folder metadata, and writes resumable <code>.noborders.part</code> partial uploads so interrupted big transfers pick up right where they left off.</p>
+                <p>At home or on your phone’s hotspot, your devices discover each other automatically and transfer straight over Wi-Fi at top speed. If you’re out on mobile data or another Wi-Fi network, NoBorders can connect through a private relay so you can still grab files from your computer.</p>
               </div>
             </div>
 
             <div class="faq-item">
               <button type="button" class="faq-q" aria-expanded="false">
                 <span class="faq-num serif-accent">3</span>
-                <span class="faq-q-text">HOW DOES FINDER AND WINDOWS EXPLORER AUTO-MOUNT WORK?</span>
+                <span class="faq-q-text">WHAT HAPPENS IF WI-FI DROPS WHILE I’M SENDING A BIG VIDEO?</span>
                 <span class="faq-toggle" aria-hidden="true">+</span>
               </button>
               <div class="faq-a" hidden>
-                <p>The desktop hub runs a localhost WebDAV bridge on port <code>8769</code>. On macOS, your phone mounts automatically at <code>~/NoBorders Drives/&lt;Phone Name&gt;</code> and pops open Finder. On Windows 10/11, ensure the built-in <strong>WebClient</strong> service is running in <code>services.msc</code> to map a drive letter automatically, or click <strong>Open Web UI</strong> at <code>http://127.0.0.1:8765</code> anytime.</p>
+                <p>You don’t have to start over from zero. NoBorders remembers how much of a large upload already arrived and resumes right where it left off as soon as the connection comes back.</p>
               </div>
             </div>
 
             <div class="faq-item">
               <button type="button" class="faq-q" aria-expanded="false">
                 <span class="faq-num serif-accent">4</span>
-                <span class="faq-q-text">CAN OTHER PEOPLE ON THE SAME WI-FI ACCESS MY FILES?</span>
+                <span class="faq-q-text">HOW DOES MY PHONE SHOW UP INSIDE MAC FINDER OR WINDOWS EXPLORER?</span>
                 <span class="faq-toggle" aria-hidden="true">+</span>
               </button>
               <div class="faq-a" hidden>
-                <p>Never without explicit pairing. Linking requires scanning the live QR or typing the expiring 6-digit PIN, which runs an <strong>ECDH P-256</strong> key exchange and derives per-device keys hashed at rest (<code>0600</code>). LAN connections verify the host’s TLS certificate SHA-256 fingerprint, path canonicalization blocks symlink escapes, and you can toggle any linked device to <strong>View Only</strong> with one click.</p>
+                <p>As soon as your phone pairs, NoBorders mounts it like a connected USB drive inside <code>~/NoBorders Drives/</code> on Mac (opening Finder) or as a drive letter on Windows File Explorer — so you can drag, drop, and preview photos just like normal folders.</p>
               </div>
             </div>
 
             <div class="faq-item">
               <button type="button" class="faq-q" aria-expanded="false">
                 <span class="faq-num serif-accent">5</span>
-                <span class="faq-q-text">DOES ANDROID DISCONNECT WHEN THE SCREEN LOCKS OR I SWIPE IT AWAY?</span>
+                <span class="faq-q-text">CAN STRANGERS ON PUBLIC WI-FI SEE MY FILES?</span>
                 <span class="faq-toggle" aria-hidden="true">+</span>
               </button>
               <div class="faq-a" hidden>
-                <p>NoBorders Android runs a persistent foreground service holding both <code>PARTIAL_WAKE_LOCK</code> and a low-latency Wi-Fi lock, survives Recents swipes, restarts automatically on device boot via <code>BootReceiver</code>, and reconnects seamlessly as your network switches.</p>
+                <p>No. Nobody can connect without scanning your live QR code or typing your temporary 6-digit PIN. Everything sent between your phone and computer is locked with end-to-end encryption, and you can set any linked device to <strong>View Only</strong> mode anytime.</p>
               </div>
             </div>
 
             <div class="faq-item">
               <button type="button" class="faq-q" aria-expanded="false">
                 <span class="faq-num serif-accent">6</span>
-                <span class="faq-q-text">WHAT ABOUT IPHONE WITHOUT AN APPLE DEVELOPER ACCOUNT OR WINDOWS SMARTSCREEN?</span>
+                <span class="faq-q-text">DO I HAVE TO INSTALL ANYTHING ON MY IPHONE TO TRY IT?</span>
                 <span class="faq-toggle" aria-hidden="true">+</span>
               </button>
               <div class="faq-a" hidden>
-                <p>On iPhone, you can sideload <code>NoBorders-iOS-Unsigned.ipa</code> with AltStore / Sideloadly, build straight from <code>mobile/ios</code> with Xcode, or skip installing completely by scanning any NoBorders QR code with your stock Camera app to launch the zero-install Safari mobile workspace. On Windows, because the open-source <code>.exe</code> is unsigned by a commercial certificate, click <em>More info → Run anyway</em> on SmartScreen (or run <code>scripts\start-windows.bat</code> from source Python).</p>
+                <p>Nope! Just open your regular iPhone Camera, point it at the QR code on your computer, and tap the link to browse, view photos, and send files straight inside Safari — or install the native iOS app anytime with AltStore or Sideloadly.</p>
               </div>
             </div>
 
@@ -1086,7 +1205,7 @@
       </div>
     </section>
 
-    <!-- SECTION 9: TUMBLING LETTERS FINALE & FOOTER (Port Research Espresso Dark Finale + Flying Icons) -->
+    <!-- SECTION 9: TUMBLING LETTERS FINALE & FOOTER -->
     <footer class="footer-section" id="footer">
       <div class="container footer-top">
         <div class="tumbling-word observe-reveal" aria-label="Drop cables">
@@ -1107,27 +1226,31 @@
 
         <div class="footer-cta-center">
           <div class="footer-cta-row">
-            <a href="#downloads" class="pill-btn pill-pink pill-lg">DOWNLOAD NOBORDERS ↑</a>
+            <a href="#downloads" class="pill-btn pill-pink pill-lg">DOWNLOAD &amp; INSTALL GUIDE ↑</a>
             <a href="https://github.com/devshub37/NoBorders" target="_blank" rel="noopener" class="pill-btn pill-lime pill-lg">
               <img src="assets/icons/github-icon.svg" alt="" width="18" height="18" />
-              <span>VIEW ON GITHUB →</span>
+              <span>VIEW SOURCE ON GITHUB →</span>
             </a>
           </div>
           <p class="footer-serif serif-accent">Your phone in Finder. Your computer in your pocket.</p>
         </div>
 
-        <!-- Giant NOBORDERS Wordmark with Flying Mac Finder & Android Icons Carrying Packets -->
         <div class="footer-wordmark-stage">
           <div class="footer-flyers" aria-hidden="true">
-            <svg class="footer-finder-fly" width="94" height="94" viewBox="0 0 256 256">
+            <svg width="82" height="82" viewBox="0 0 256 256">
               <rect x="14" y="14" width="228" height="228" rx="52" fill="#239CFF" stroke="#221409" stroke-width="9" />
               <path d="M136 14 L242 14 L242 242 L136 242 L136 154 L112 154 C110 112 117 62 136 14 Z" fill="#EDF6FF" />
               <rect x="74" y="80" width="16" height="34" rx="8" fill="#132238" />
               <rect x="166" y="80" width="16" height="34" rx="8" fill="#132238" />
               <path d="M58 158 Q128 210 198 158" fill="none" stroke="#132238" stroke-width="14" stroke-linecap="round" />
             </svg>
+            <span class="footer-os-pill"><img src="assets/icons/microsoft-windows-icon.svg" alt="" width="34" height="34" /></span>
             <span class="footer-envelope">⇄</span>
-            <svg class="footer-android-fly" width="102" height="70" viewBox="0 0 256 165">
+            <span class="footer-os-pill">
+              <img src="assets/icons/apple.svg" alt="" width="22" height="26" />
+              <img src="assets/icons/ios.svg" alt="" width="30" height="15" />
+            </span>
+            <svg width="90" height="62" viewBox="0 0 256 165">
               <line x1="78" y1="42" x2="52" y2="10" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
               <line x1="178" y1="42" x2="204" y2="10" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
               <path d="M22 155 C22 76 68 34 128 34 C188 34 234 76 234 155 Z" fill="#34A853" stroke="#132218" stroke-width="9" />
@@ -1136,16 +1259,17 @@
             </svg>
           </div>
           <div class="footer-mega-word">NOBORDERS</div>
-          <div class="footer-pillars">DIRECT LAN • ENCRYPTED RELAY • FINDER &amp; EXPLORER • TWO-WAY CLIPBOARD</div>
+          <div class="footer-pillars">DIRECT WI-FI • PRIVATE RELAY • FINDER &amp; EXPLORER • SHARED CLIPBOARD</div>
         </div>
 
         <div class="footer-bottom-bar">
-          <div>OPEN SOURCE · MIT LICENSE</div>
+          <div>FREE &amp; OPEN SOURCE · MIT LICENSE</div>
           <nav class="footer-nav" aria-label="Footer navigation">
             <a href="#how-to-use">How to Use</a>
             <a href="#speed">Speed</a>
             <a href="#features">Features</a>
             <a href="#downloads">Downloads</a>
+            <a href="#install-guide">Install Guide</a>
             <a href="#faq">FAQ</a>
             <a href="https://github.com/devshub37/NoBorders/releases/latest" target="_blank" rel="noopener">Releases</a>
             <a href="https://github.com/devshub37/NoBorders" target="_blank" rel="noopener">GitHub</a>
