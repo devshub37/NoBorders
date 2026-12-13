@@ -48,6 +48,7 @@ mimetypes.add_type("text/x-python", ".py")
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tiff"}
 HEIC_EXTS = {".heic", ".heif"}
+VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".3gp"}
 TEXT_EXTS = {
     ".txt", ".md", ".markdown", ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg",
     ".conf", ".env", ".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".html",
@@ -189,6 +190,13 @@ class LocalStorageProvider:
             vpath=norm,
         )
 
+    @staticmethod
+    def _has_video_thumbnailer() -> bool:
+        return bool(
+            shutil.which("ffmpeg")
+            or (sys.platform == "darwin" and shutil.which("qlmanage") is not None)
+        )
+
     def _entry_dict(
         self,
         real_path: Path,
@@ -215,7 +223,9 @@ class LocalStorageProvider:
             "mime": mime,
             "ext": ext,
             "has_thumb": (not is_dir) and (
-                ext in IMAGE_EXTS or (sys.platform == "darwin" and ext in HEIC_EXTS)
+                ext in IMAGE_EXTS
+                or (sys.platform == "darwin" and ext in HEIC_EXTS)
+                or (ext in VIDEO_EXTS and self._has_video_thumbnailer())
             ),
             "editable": is_editable,
             "readonly": readonly,
@@ -611,8 +621,55 @@ class LocalStorageProvider:
                     return tmp_path.read_bytes()
             finally:
                 tmp_path.unlink(missing_ok=True)
+        if suffix in VIDEO_EXTS:
+            ffmpeg_bin = shutil.which("ffmpeg")
+            if ffmpeg_bin:
+                with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp:
+                    tmp_path = Path(tmp.name)
+                try:
+                    proc = subprocess.run(
+                        [
+                            ffmpeg_bin,
+                            "-y",
+                            "-ss",
+                            "00:00:01",
+                            "-i",
+                            str(res.real_path),
+                            "-frames:v",
+                            "1",
+                            "-vf",
+                            f"scale='min({max_size},iw)':'min({max_size},ih)':force_original_aspect_ratio=decrease",
+                            str(tmp_path),
+                        ],
+                        capture_output=True,
+                        timeout=12,
+                        check=False,
+                    )
+                    if proc.returncode == 0 and tmp_path.exists() and tmp_path.stat().st_size > 0:
+                        return tmp_path.read_bytes()
+                finally:
+                    tmp_path.unlink(missing_ok=True)
+            if sys.platform == "darwin" and shutil.which("qlmanage"):
+                with tempfile.TemporaryDirectory() as ql_dir:
+                    proc = subprocess.run(
+                        ["qlmanage", "-t", "-s", str(max_size), "-o", ql_dir, str(res.real_path)],
+                        capture_output=True,
+                        timeout=10,
+                        check=False,
+                    )
+                    if proc.returncode == 0:
+                        pngs = list(Path(ql_dir).glob("*.png"))
+                        if pngs:
+                            with Image.open(pngs[0]) as img:
+                                img = img.convert("RGB")
+                                img.thumbnail((max_size, max_size))
+                                out = io.BytesIO()
+                                img.save(out, format="JPEG", quality=82, optimize=True)
+                                return out.getvalue()
+            raise BadRequestError("Unable to extract video thumbnail")
+
         if suffix not in IMAGE_EXTS:
-            raise BadRequestError("Thumbnails are only supported for image files")
+            raise BadRequestError("Thumbnails are only supported for image and video files")
         with Image.open(res.real_path) as img:
             img = ImageOps.exif_transpose(img)
             if img.mode not in ("RGB", "L"):
@@ -624,29 +681,56 @@ class LocalStorageProvider:
             img.save(out, format="JPEG", quality=82, optimize=True)
             return out.getvalue()
 
+    def _write_zip_into(self, zf: zipfile.ZipFile, vpaths: list[str]) -> None:
+        for vp in vpaths:
+            res = self.resolve(vp)
+            if not res.real_path.exists():
+                raise NotFoundError(f"Not found: {vp}")
+            base_name = res.real_path.name
+            if res.real_path.is_file():
+                zf.write(res.real_path, arcname=base_name)
+            else:
+                for dirpath, dirnames, filenames in os.walk(res.real_path):
+                    dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+                    rel = Path(dirpath).relative_to(res.real_path)
+                    arc_dir = base_name if str(rel) == "." else f"{base_name}/{rel.as_posix()}"
+                    if not dirnames and not filenames:
+                        zf.writestr(arc_dir + "/", b"")
+                    for fn in filenames:
+                        if fn.startswith("."):
+                            continue
+                        fp = Path(dirpath) / fn
+                        zf.write(fp, arcname=f"{arc_dir}/{fn}")
+
     def build_zip_bytes(self, vpaths: list[str]) -> bytes:
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            for vp in vpaths:
-                res = self.resolve(vp)
-                if not res.real_path.exists():
-                    raise NotFoundError(f"Not found: {vp}")
-                base_name = res.real_path.name
-                if res.real_path.is_file():
-                    zf.write(res.real_path, arcname=base_name)
-                else:
-                    for dirpath, dirnames, filenames in os.walk(res.real_path):
-                        dirnames[:] = [d for d in dirnames if not d.startswith(".")]
-                        rel = Path(dirpath).relative_to(res.real_path)
-                        arc_dir = base_name if str(rel) == "." else f"{base_name}/{rel.as_posix()}"
-                        if not dirnames and not filenames:
-                            zf.writestr(arc_dir + "/", b"")
-                        for fn in filenames:
-                            if fn.startswith("."):
-                                continue
-                            fp = Path(dirpath) / fn
-                            zf.write(fp, arcname=f"{arc_dir}/{fn}")
+            self._write_zip_into(zf, vpaths)
         return buf.getvalue()
+
+    def build_zip_tempfile(self, vpaths: list[str]) -> Path:
+        """Create a ZIP archive in a temporary file without buffering it in memory."""
+        with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as tmp:
+            tmp_path = Path(tmp.name)
+        try:
+            with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                self._write_zip_into(zf, vpaths)
+            return tmp_path
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise
+
+    @staticmethod
+    def iter_temp_file_chunks(tmp_path: Path, chunk_size: int = 262144) -> Iterator[bytes]:
+        try:
+            with tmp_path.open("rb") as fh:
+                while True:
+                    chunk = fh.read(chunk_size)
+                    if not chunk:
+                        break
+                    yield chunk
+        finally:
+            tmp_path.unlink(missing_ok=True)
 
     def iter_file_range(
         self,

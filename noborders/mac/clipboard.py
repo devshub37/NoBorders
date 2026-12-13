@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import ctypes
 import functools
 import hashlib
+import io
+import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from collections import deque
@@ -16,8 +20,11 @@ from dataclasses import asdict, dataclass
 from typing import Awaitable, Callable, Optional
 
 
+_CF_DIB = 8
 _CF_UNICODETEXT = 13
 _GMEM_MOVEABLE = 0x0002
+_MAX_CLIPBOARD_IMAGE_BYTES = 1_500_000
+_MAX_CLIPBOARD_IMAGE_DIM = 1600
 
 
 @functools.lru_cache(maxsize=1)
@@ -113,6 +120,7 @@ class ClipboardEntry:
     source_name: str
     ts: float
     kind: str = "text"
+    image_b64: Optional[str] = None
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -120,6 +128,33 @@ class ClipboardEntry:
 
 def _hash_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _write_win32_clipboard_dib(dib_bytes: bytes) -> None:
+    user32, kernel32 = _win32_clipboard_fns()
+    hglob = kernel32.GlobalAlloc(_GMEM_MOVEABLE, len(dib_bytes))
+    if not hglob:
+        return
+    ptr = kernel32.GlobalLock(hglob)
+    if not ptr:
+        kernel32.GlobalFree(hglob)
+        return
+    try:
+        ctypes.memmove(ptr, dib_bytes, len(dib_bytes))
+    finally:
+        kernel32.GlobalUnlock(hglob)
+
+    for _ in range(5):
+        if user32.OpenClipboard(None):
+            try:
+                user32.EmptyClipboard()
+                if not user32.SetClipboardData(_CF_DIB, hglob):
+                    kernel32.GlobalFree(hglob)
+                return
+            finally:
+                user32.CloseClipboard()
+        time.sleep(0.02)
+    kernel32.GlobalFree(hglob)
 
 
 class ClipboardManager:
@@ -191,6 +226,73 @@ class ClipboardManager:
         except Exception:
             pass
 
+    def _read_system_clipboard_image(self) -> Optional[tuple[bytes, str]]:
+        if not self.sync_system:
+            return None
+        try:
+            from PIL import Image, ImageGrab
+
+            grabbed = ImageGrab.grabclipboard()
+        except Exception:
+            return None
+        if grabbed is None:
+            return None
+        # Check PIL.Image.Image directly (ignore list of file paths when copying files).
+        if not isinstance(grabbed, Image.Image):
+            return None
+        try:
+            img = grabbed
+            w, h = img.size
+            if w <= 0 or h <= 0:
+                return None
+            if max(w, h) > _MAX_CLIPBOARD_IMAGE_DIM:
+                img = img.copy()
+                img.thumbnail((_MAX_CLIPBOARD_IMAGE_DIM, _MAX_CLIPBOARD_IMAGE_DIM))
+            if img.mode not in ("RGB", "RGBA", "L"):
+                img = img.convert("RGBA")
+            buf = io.BytesIO()
+            img.save(buf, format="PNG", optimize=True)
+            data = buf.getvalue()
+            if len(data) > _MAX_CLIPBOARD_IMAGE_BYTES:
+                buf = io.BytesIO()
+                img.convert("RGB").save(buf, format="JPEG", quality=85, optimize=True)
+                data = buf.getvalue()
+            if len(data) > _MAX_CLIPBOARD_IMAGE_BYTES:
+                return None
+            return data, f"[Image {img.width}x{img.height}]"
+        except Exception:
+            return None
+
+    def _write_system_clipboard_image(self, image_bytes: bytes) -> None:
+        if not self.sync_system or not image_bytes:
+            return
+        try:
+            from PIL import Image
+
+            with Image.open(io.BytesIO(image_bytes)) as img:
+                if sys.platform == "win32":
+                    buf = io.BytesIO()
+                    img.convert("RGB").save(buf, format="BMP")
+                    bmp = buf.getvalue()
+                    if len(bmp) > 14:
+                        _write_win32_clipboard_dib(bmp[14:])
+                    return
+                if sys.platform == "darwin":
+                    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
+                        tmp_path = tmp.name
+                    try:
+                        img.save(tmp_path, format="PNG")
+                        escaped = tmp_path.replace("\\", "\\\\").replace('"', '\\"')
+                        script = f'set the clipboard to (read (POSIX file "{escaped}") as «class PNGf»)'
+                        subprocess.run(["osascript", "-e", script], capture_output=True, timeout=3.0, check=False)
+                    finally:
+                        try:
+                            os.unlink(tmp_path)
+                        except OSError:
+                            pass
+        except Exception:
+            pass
+
     def latest(self) -> Optional[ClipboardEntry]:
         return self.history[0] if self.history else None
 
@@ -201,15 +303,40 @@ class ClipboardManager:
         self,
         text: str,
         *,
+        kind: str = "text",
+        image_b64: Optional[str] = None,
         source_id: Optional[str] = None,
         source_name: Optional[str] = None,
         update_system: bool = True,
         broadcast: bool = True,
     ) -> ClipboardEntry:
-        digest = _hash_text(text)
         src_id = source_id or self.local_device_id
         src_name = source_name or self.local_device_name
 
+        if kind == "image" and image_b64:
+            raw_img = base64.b64decode(image_b64, validate=True)
+            digest = hashlib.sha256(raw_img).hexdigest()
+            if self.history and self.history[0].sha256 == digest:
+                return self.history[0]
+            self._last_hash = digest
+            if update_system and self.auto_sync:
+                await asyncio.to_thread(self._write_system_clipboard_image, raw_img)
+            entry = ClipboardEntry(
+                id=uuid.uuid4().hex[:12],
+                text=text or "[Image]",
+                sha256=digest,
+                source_id=src_id,
+                source_name=src_name,
+                ts=time.time(),
+                kind="image",
+                image_b64=image_b64,
+            )
+            self.history.appendleft(entry)
+            if broadcast and self.on_change is not None:
+                await self.on_change(entry)
+            return entry
+
+        digest = _hash_text(text)
         if self.history and self.history[0].sha256 == digest:
             return self.history[0]
 
@@ -224,6 +351,8 @@ class ClipboardManager:
             source_id=src_id,
             source_name=src_name,
             ts=time.time(),
+            kind="text",
+            image_b64=None,
         )
         self.history.appendleft(entry)
         if broadcast and self.on_change is not None:
@@ -261,6 +390,7 @@ class ClipboardManager:
             self._task = None
 
     async def _poll_loop(self) -> None:
+        tick = 0
         while self._running:
             try:
                 if self.sync_system and self.auto_sync:
@@ -275,6 +405,23 @@ class ClipboardManager:
                                 update_system=False,
                                 broadcast=True,
                             )
+                    elif tick % 3 == 0:
+                        img_res = await asyncio.to_thread(self._read_system_clipboard_image)
+                        if img_res is not None:
+                            img_bytes, summary = img_res
+                            digest = hashlib.sha256(img_bytes).hexdigest()
+                            if digest != self._last_hash:
+                                b64 = base64.b64encode(img_bytes).decode("ascii")
+                                await self.set_clipboard(
+                                    summary,
+                                    kind="image",
+                                    image_b64=b64,
+                                    source_id=self.local_device_id,
+                                    source_name=self.local_device_name,
+                                    update_system=False,
+                                    broadcast=True,
+                                )
+                    tick += 1
             except asyncio.CancelledError:
                 raise
             except Exception:

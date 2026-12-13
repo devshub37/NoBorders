@@ -444,6 +444,9 @@ struct NoBordersMainView: View {
                         } else {
                             NBBadgePill("Offline", fg: NBTheme.muted, bg: NBTheme.linen)
                         }
+                        if peer.readonly {
+                            NBBadgePill("View Only", fg: NBTheme.brown, bg: NBTheme.brownSoft)
+                        }
                     }
                     Text(
                         peer.connected
@@ -466,6 +469,11 @@ struct NoBordersMainView: View {
                     }
                     .buttonStyle(NBActionButtonStyle(variant: .brown, compact: true))
                 }
+
+                Button(peer.readonly ? "Allow Edits" : "View Only") {
+                    Task { await client.setPeerAccess(peerId: peer.peerId, readonly: !peer.readonly) }
+                }
+                .buttonStyle(NBActionButtonStyle(variant: .outline, compact: true))
 
                 Button("Unlink") {
                     Task { await client.unlinkPeer(peerId: peer.peerId) }
@@ -588,7 +596,31 @@ struct NoBordersMainView: View {
                     }
                 }
 
-                if !client.latestClipboard.isEmpty {
+                if let img = client.latestClipboardImage, client.latestClipboardKind == "image" {
+                    HStack(spacing: 10) {
+                        Image(nsImage: img)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxWidth: 160, maxHeight: 72)
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        Spacer()
+                        Button("Copy Image") {
+                            client.copyLatestImageToPasteboard()
+                        }
+                        .buttonStyle(NBActionButtonStyle(variant: .outline, compact: true))
+                        Button("Save…") {
+                            client.saveLatestImage()
+                        }
+                        .buttonStyle(NBActionButtonStyle(variant: .outline, compact: true))
+                    }
+                    .padding(10)
+                    .background(NBTheme.ivory)
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .stroke(NBTheme.border, lineWidth: 1)
+                    )
+                } else if !client.latestClipboard.isEmpty {
                     HStack(spacing: 8) {
                         Text(client.latestClipboard)
                             .font(.system(size: 12.5))

@@ -20,6 +20,8 @@ from noborders.windows.app import (
     build_qr_pil_image,
     build_qr_target_url,
     compute_dpi_layout,
+    select_qr_lan_urls,
+    windows_startup_command,
 )
 
 
@@ -121,13 +123,22 @@ def test_desktop_settings_qr_and_ico_generation(tmp_path: Path):
         relay_url="wss://relay.example.com",
         device_name="Workstation",
         auto_mount_finder=True,
+        minimize_to_tray=False,
+        run_at_startup=True,
         custom_roots=[CustomRootEntry(id="custom_shared", name="SharedStuff", path=str(custom_dir))],
     )
     settings.save(tmp_path)
     loaded = DesktopSettings.load(tmp_path)
     assert loaded.relay_url == "wss://relay.example.com"
     assert loaded.device_name == "Workstation"
+    assert loaded.minimize_to_tray is False
+    assert loaded.run_at_startup is True
     assert loaded.custom_roots[0].name == "SharedStuff"
+
+    assert windows_startup_command("C:\\NoBorders\\NoBorders.exe", frozen=True) == '"C:\\NoBorders\\NoBorders.exe"'
+    assert windows_startup_command("C:\\Python\\python.exe", frozen=False) == '"C:\\Python\\python.exe" -m noborders.windows.app'
+    assert select_qr_lan_urls(["http://192.168.1.2:8765", "https://192.168.1.2:8766"]) == ["http://192.168.1.2:8765"]
+    assert select_qr_lan_urls(["https://192.168.1.2:8766"]) == ["https://192.168.1.2:8766"]
 
     pairing = {
         "pair_token": "tok_abc",

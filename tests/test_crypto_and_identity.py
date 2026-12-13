@@ -7,6 +7,7 @@ import pytest
 from noborders.core.crypto import (
     b64d,
     b64e,
+    cert_sha256_fingerprint,
     decrypt_envelope,
     derive_shared_key,
     encrypt_envelope,
@@ -76,6 +77,33 @@ def test_pairing_lifecycle_lockout_and_revocation(tmp_path: Path):
 def test_local_tls_cert_creation(tmp_path: Path):
     cert, key = ensure_local_tls_cert(tmp_path, extra_ips=["192.168.1.42", "172.20.10.2"])
     assert cert.exists() and key.exists()
+    fp = cert_sha256_fingerprint(cert)
+    assert len(fp) == 64 and all(c in "0123456789abcdef" for c in fp)
     mtime1 = cert.stat().st_mtime_ns
     cert2, _ = ensure_local_tls_cert(tmp_path, extra_ips=["192.168.1.42", "172.20.10.2"])
     assert cert2.stat().st_mtime_ns == mtime1
+    assert cert_sha256_fingerprint(cert2) == fp
+
+
+def test_peer_readonly_persistence(tmp_path: Path):
+    ident = DeviceIdentity.load_or_create(tmp_path, "TestMac", "macos")
+    store = PairStore(tmp_path, ident)
+    ch = store.create_pairing_challenge(ttl_seconds=120)
+    _, phone_pub = generate_ecdh_keypair()
+    peer, _ = store.complete_pairing(
+        pin=ch.pin,
+        peer_id="ro_phone",
+        peer_name="Reader",
+        peer_platform="ios",
+        peer_ecdh_public_b64=phone_pub,
+    )
+    assert peer.readonly is False
+    assert peer.public_dict()["readonly"] is False
+
+    assert store.set_peer_readonly("ro_phone", True) is True
+    assert store.set_peer_readonly("missing_peer", True) is False
+
+    reloaded = PairStore(tmp_path, ident)
+    loaded_peer = reloaded.get_peer("ro_phone")
+    assert loaded_peer is not None and loaded_peer.readonly is True
+    assert loaded_peer.public_dict()["readonly"] is True

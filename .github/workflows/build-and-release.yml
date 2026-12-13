@@ -48,7 +48,7 @@ jobs:
         run: |
           python noborders\mac\app\make_icon.py dist\NoBorders.ico
           python scripts\make_win_version_info.py dist\version_info.txt
-          pyinstaller --noconfirm --clean --onedir --windowed --paths . --name NoBorders --icon dist\NoBorders.ico --version-file dist\version_info.txt --collect-all noborders --collect-all aiohttp --collect-all cryptography --collect-all PIL --collect-all qrcode --hidden-import tkinter --hidden-import tkinter.filedialog --hidden-import tkinter.messagebox --hidden-import PIL._tkinter_finder --add-data "noborders/web;noborders/web" scripts\windows_entry.py
+          pyinstaller --noconfirm --clean --onedir --windowed --paths . --name NoBorders --icon dist\NoBorders.ico --version-file dist\version_info.txt --collect-all noborders --collect-all aiohttp --collect-all cryptography --collect-all PIL --collect-all qrcode --collect-all pystray --hidden-import tkinter --hidden-import tkinter.filedialog --hidden-import tkinter.messagebox --hidden-import PIL._tkinter_finder --add-data "noborders/web;noborders/web" scripts\windows_entry.py
       - name: Smoke-test frozen NoBorders.exe on Windows
         shell: pwsh
         run: |
@@ -91,11 +91,27 @@ jobs:
           fi
       - name: Build Android APK
         working-directory: mobile/android
-        run: gradle assembleDebug --no-daemon
+        env:
+          KEYSTORE_B64: ${{ secrets.NOBORDERS_KEYSTORE_BASE64 }}
+          NOBORDERS_KEYSTORE_PASSWORD: ${{ secrets.NOBORDERS_KEYSTORE_PASSWORD }}
+          NOBORDERS_KEY_ALIAS: ${{ secrets.NOBORDERS_KEY_ALIAS }}
+          NOBORDERS_KEY_PASSWORD: ${{ secrets.NOBORDERS_KEY_PASSWORD }}
+        run: |
+          if [ -n "${KEYSTORE_B64:-}" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > release.keystore
+            export NOBORDERS_KEYSTORE_PATH="$PWD/release.keystore"
+            gradle assembleRelease --no-daemon
+          else
+            gradle assembleDebug --no-daemon
+          fi
       - name: Stage APK artifact
         run: |
           mkdir -p dist
-          cp mobile/android/app/build/outputs/apk/debug/app-debug.apk dist/NoBorders.apk
+          if [ -f mobile/android/app/build/outputs/apk/release/app-release.apk ]; then
+            cp mobile/android/app/build/outputs/apk/release/app-release.apk dist/NoBorders.apk
+          else
+            cp mobile/android/app/build/outputs/apk/debug/app-debug.apk dist/NoBorders.apk
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: NoBorders-Android-APK

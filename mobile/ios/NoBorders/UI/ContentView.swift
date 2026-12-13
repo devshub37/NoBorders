@@ -23,6 +23,8 @@ private struct VideoPlayerItem: Identifiable {
     let id = UUID()
     let url: URL
     let title: String
+    let fileExtension: String
+    let tlsCertSha256: String
 }
 
 private struct ShareFileItem: Identifiable {
@@ -72,6 +74,10 @@ struct ContentView: View {
     @State private var actionError: String? = nil
 
     @State private var clipDraft = ""
+    @State private var clipDraftImage: UIImage? = nil
+    @State private var clipPhotoItem: PhotosPickerItem? = nil
+    @State private var clipFeedback: String? = nil
+    @State private var clipFeedbackTask: Task<Void, Never>? = nil
     @State private var pin = ""
     @State private var macUrl = ""
     @State private var relayUrl = ""
@@ -138,6 +144,9 @@ struct ContentView: View {
                                 Text(manager.isConnected ? "\(manager.macName) · \(manager.transportMode.uppercased())" : manager.statusText)
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(Color.nbInk)
+                                if manager.isReadOnly {
+                                    ViewOnlyPill()
+                                }
                                 Spacer()
                                 if isBusy {
                                     ProgressView().controlSize(.small)
@@ -211,6 +220,8 @@ struct ContentView: View {
                                     }
                                 }
                                 .contextMenu {
+                                    let entryReadOnly = (entry["readonly"] as? Bool) ?? false
+                                    let canWriteEntry = !manager.isReadOnly && !entryReadOnly
                                     if !isDir {
                                         Button {
                                             Task { await openRemoteEntry(path: path, name: name, mime: mime, editable: editable) }
@@ -222,7 +233,7 @@ struct ContentView: View {
                                         } label: {
                                             Label("Share / Save", systemImage: "square.and.arrow.up")
                                         }
-                                        if editable {
+                                        if editable && canWriteEntry {
                                             Button {
                                                 Task { await openTextEditor(path: path, name: name) }
                                             } label: {
@@ -230,7 +241,7 @@ struct ContentView: View {
                                             }
                                         }
                                     }
-                                    if !(entry["is_root"] as? Bool ?? false) {
+                                    if canWriteEntry && !(entry["is_root"] as? Bool ?? false) {
                                         Button {
                                             renameDraft = name
                                             renameTarget = RemoteEntryTarget(path: path, name: name)
@@ -265,7 +276,7 @@ struct ContentView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     HStack(spacing: 12) {
-                        if !macPath.isEmpty && manager.isConnected {
+                        if !macPath.isEmpty && manager.isConnected && !manager.isReadOnly {
                             Menu {
                                 Button {
                                     showingPhotosPicker = true
@@ -324,7 +335,7 @@ struct ContentView: View {
                 QuickLookPreview(url: item.url)
             }
             .sheet(item: $videoItem) { item in
-                VideoPlayerSheet(url: item.url, title: item.title)
+                VideoPlayerSheet(url: item.url, title: item.title, fileExtension: item.fileExtension, tlsCertSha256: item.tlsCertSha256)
             }
             .sheet(item: $shareItem) { item in
                 ShareSheet(items: [item.url])
@@ -387,7 +398,7 @@ struct ContentView: View {
                 Text(deleteTarget?.name ?? "")
             }
         }
-        .task(id: "\(manager.isPaired)-\(manager.isConnected)") {
+        .task(id: "\(manager.activeMacId)-\(manager.isPaired)-\(manager.isConnected)") {
             if manager.isConnected && manager.isPaired {
                 await reloadMac()
             } else {
@@ -398,6 +409,14 @@ struct ContentView: View {
                 previewItem = nil
                 videoItem = nil
                 textEditItem = nil
+            }
+        }
+        .onChange(of: manager.isReadOnly) { ro in
+            if ro {
+                textEditItem = nil
+                showingMkdirAlert = false
+                renameTarget = nil
+                deleteTarget = nil
             }
         }
     }
@@ -448,40 +467,148 @@ struct ContentView: View {
     private var clipboardTab: some View {
         NavigationStack {
             VStack(spacing: 12) {
-                TextEditor(text: $clipDraft)
-                    .frame(height: 92)
-                    .padding(6)
-                    .background(Color.white, in: RoundedRectangle(cornerRadius: 10))
-                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.nbLinen, lineWidth: 1))
+                if let draftImg = clipDraftImage {
+                    ZStack(alignment: .topTrailing) {
+                        Image(uiImage: draftImg)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxWidth: .infinity, maxHeight: 140)
+                            .padding(8)
+                            .background(Color.white, in: RoundedRectangle(cornerRadius: 10))
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.nbLinen, lineWidth: 1))
+                        Button {
+                            clipDraftImage = nil
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.title3)
+                                .foregroundStyle(Color.nbObsidian, Color.nbIvory)
+                                .padding(8)
+                        }
+                    }
+                } else {
+                    TextEditor(text: $clipDraft)
+                        .frame(height: 92)
+                        .padding(6)
+                        .background(Color.white, in: RoundedRectangle(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.nbLinen, lineWidth: 1))
+                }
 
-                HStack {
+                HStack(spacing: 12) {
                     Button("Paste from iPhone") {
-                        clipDraft = UIPasteboard.general.string ?? ""
+                        if UIPasteboard.general.hasImages, let img = UIPasteboard.general.image {
+                            clipDraftImage = img
+                            clipDraft = ""
+                        } else {
+                            let str = (UIPasteboard.general.string ?? "").replacingOccurrences(of: "\u{fffc}", with: "")
+                            clipDraft = str
+                            clipDraftImage = nil
+                        }
                     }
                     .foregroundStyle(Color.nbInk)
+
+                    PhotosPicker(selection: $clipPhotoItem, matching: .images, photoLibrary: .shared()) {
+                        Image(systemName: "photo")
+                            .foregroundStyle(Color.nbBrown)
+                    }
+                    .onChange(of: clipPhotoItem) { newItem in
+                        guard let newItem else { return }
+                        clipPhotoItem = nil
+                        Task {
+                            if let data = try? await newItem.loadTransferable(type: Data.self),
+                               let img = UIImage(data: data) {
+                                clipDraftImage = img
+                                clipDraft = ""
+                            }
+                        }
+                    }
+
                     Spacer()
+
                     Button("Send to Device") {
-                        let val = clipDraft
-                        clipDraft = ""
-                        Task { await manager.pushClipboard(val) }
+                        if let img = clipDraftImage {
+                            clipDraftImage = nil
+                            Task {
+                                await manager.pushClipboardImage(img)
+                                showClipFeedback("Image sent")
+                            }
+                        } else {
+                            let val = clipDraft
+                            clipDraft = ""
+                            Task {
+                                await manager.pushClipboard(val)
+                                showClipFeedback("Sent")
+                            }
+                        }
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(Color.nbBrown)
-                    .disabled(clipDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(clipDraftImage == nil && clipDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
 
-                List(manager.clipboardHistory, id: \.self) { item in
-                    HStack {
-                        Text(item)
-                            .foregroundStyle(Color.nbInk)
-                            .lineLimit(3)
-                        Spacer()
-                        Image(systemName: "doc.on.doc")
-                            .foregroundStyle(Color.nbBrown)
-                    }
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        UIPasteboard.general.string = item
+                if let fb = clipFeedback {
+                    Text(fb)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Color.nbBrown)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                List(manager.clipboardHistory) { item in
+                    if item.isImage {
+                        if let data = item.imageData, let img = UIImage(data: data) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Image(uiImage: img)
+                                    .resizable()
+                                    .scaledToFit()
+                                    .frame(maxWidth: .infinity, maxHeight: 180)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.nbLinen, lineWidth: 1))
+
+                                HStack(spacing: 10) {
+                                    Button {
+                                        manager.copyImageToPasteboard(img)
+                                        showClipFeedback("Image copied to clipboard")
+                                    } label: {
+                                        Label("Copy", systemImage: "doc.on.doc")
+                                            .font(.caption.weight(.medium))
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .tint(Color.nbBrown)
+
+                                    Button {
+                                        saveClipboardImageToPhotos(img)
+                                    } label: {
+                                        Label("Save Image", systemImage: "square.and.arrow.down")
+                                            .font(.caption.weight(.medium))
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .tint(Color.nbObsidian)
+
+                                    Spacer()
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        } else {
+                            HStack(spacing: 8) {
+                                Image(systemName: "photo")
+                                    .foregroundStyle(Color.nbMuted)
+                                Text(item.text.isEmpty ? "[Image]" : item.text)
+                                    .foregroundStyle(Color.nbMuted)
+                            }
+                        }
+                    } else {
+                        HStack {
+                            Text(item.text)
+                                .foregroundStyle(Color.nbInk)
+                                .lineLimit(3)
+                            Spacer()
+                            Image(systemName: "doc.on.doc")
+                                .foregroundStyle(Color.nbBrown)
+                        }
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            manager.copyTextToPasteboard(item.text)
+                            showClipFeedback("Copied to clipboard")
+                        }
                     }
                 }
                 .scrollContentBackground(.hidden)
@@ -498,12 +625,16 @@ struct ContentView: View {
         NavigationStack {
             Form {
                 Section("Connection") {
-                    HStack {
+                    HStack(spacing: 8) {
                         Circle()
                             .fill(manager.isConnected ? Color.nbGreen : Color.nbBrown)
                             .frame(width: 9, height: 9)
                         Text(manager.statusText)
                             .foregroundStyle(Color.nbInk)
+                        Spacer()
+                        if manager.isPaired && manager.isReadOnly {
+                            ViewOnlyPill()
+                        }
                     }
                     if manager.isPaired {
                         Text("Linked Device: \(manager.macName)")
@@ -516,6 +647,54 @@ struct ContentView: View {
                         Button("Unlink Device", role: .destructive) {
                             manager.unpair()
                             pairMessage = ""
+                        }
+                    }
+                }
+
+                if !manager.savedHosts.isEmpty {
+                    Section("Saved Computers") {
+                        ForEach(manager.savedHosts) { host in
+                            let isActive = (host.macId == manager.activeMacId && manager.isPaired)
+                            HStack(spacing: 10) {
+                                Button {
+                                    manager.switchHost(macId: host.macId)
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: isActive ? "laptopcomputer.and.arrow.down" : "laptopcomputer")
+                                            .foregroundStyle(isActive ? Color.nbBrown : Color.nbInk)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            HStack(spacing: 6) {
+                                                Text(host.macName)
+                                                    .foregroundStyle(Color.nbInk)
+                                                    .fontWeight(isActive ? .semibold : .regular)
+                                                if host.readonly {
+                                                    ViewOnlyPill()
+                                                }
+                                            }
+                                            Text(savedHostSubtitle(host: host, isActive: isActive))
+                                                .font(.caption)
+                                                .foregroundStyle(Color.nbMuted)
+                                        }
+                                        Spacer()
+                                        if isActive {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .foregroundStyle(manager.isConnected ? Color.nbGreen : Color.nbBrown)
+                                        }
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+
+                                Button("Unlink", role: .destructive) {
+                                    let wasActive = (host.macId == manager.activeMacId)
+                                    manager.unpair(macId: host.macId)
+                                    if wasActive {
+                                        pairMessage = ""
+                                    }
+                                }
+                                .buttonStyle(.borderless)
+                                .font(.caption.weight(.semibold))
+                            }
                         }
                     }
                 }
@@ -556,6 +735,7 @@ struct ContentView: View {
                         Task {
                             do {
                                 try await manager.pairWithPin(pin: pin, macUrl: macUrl, relayUrl: relayUrl, macId: macId)
+                                pin = ""
                                 pairMessage = "Paired successfully"
                             } catch {
                                 pairMessage = error.localizedDescription
@@ -643,10 +823,12 @@ struct ContentView: View {
 
     private func openRemoteEntry(path: String, name: String, mime: String, editable: Bool) async {
         let low = name.lowercased()
+        let ext = (name as NSString).pathExtension.lowercased()
         let isVideo = mime.hasPrefix("video/") || [".mp4", ".mov", ".m4v", ".webm"].contains { low.hasSuffix($0) }
         if isVideo {
+            let sha = manager.activeTlsCertSha256
             if let streamUrl = manager.lanFileDownloadURL(vpath: path, download: false) {
-                videoItem = VideoPlayerItem(url: streamUrl, title: name)
+                videoItem = VideoPlayerItem(url: streamUrl, title: name, fileExtension: ext, tlsCertSha256: sha)
                 return
             }
             isBusy = true
@@ -654,14 +836,14 @@ struct ContentView: View {
             defer { isBusy = false }
             do {
                 let localUrl = try await manager.downloadMacFileToTemp(vpath: path, fileName: name)
-                videoItem = VideoPlayerItem(url: localUrl, title: name)
+                videoItem = VideoPlayerItem(url: localUrl, title: name, fileExtension: ext, tlsCertSha256: "")
             } catch {
                 actionError = error.localizedDescription
             }
             return
         }
 
-        if editable {
+        if editable && !manager.isReadOnly {
             await openTextEditor(path: path, name: name)
             return
         }
@@ -750,6 +932,80 @@ struct ContentView: View {
         if name.lowercased().hasSuffix(".pdf") { return "doc.richtext" }
         return "doc"
     }
+
+    private func savedHostSubtitle(host: SavedHost, isActive: Bool) -> String {
+        if isActive {
+            return manager.isConnected ? "Active · \(manager.transportMode.uppercased())" : "Active · Connecting…"
+        }
+        if let sha = host.tlsCertSha256, !sha.isEmpty {
+            return "Saved · TLS Pinned · Tap to connect"
+        }
+        return "Saved · Tap to connect"
+    }
+
+    private func showClipFeedback(_ message: String) {
+        clipFeedback = message
+        clipFeedbackTask?.cancel()
+        clipFeedbackTask = Task {
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            if !Task.isCancelled {
+                clipFeedback = nil
+            }
+        }
+    }
+
+    private func saveClipboardImageToPhotos(_ image: UIImage) {
+        PhotoSaveHelper.save(image) { err in
+            if let err = err {
+                actionError = err.localizedDescription
+            } else {
+                showClipFeedback("Saved image to Photos")
+            }
+        }
+    }
+}
+
+private struct ViewOnlyPill: View {
+    var body: some View {
+        Text("View Only")
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(Color.nbMuted)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(Color.nbIvory, in: Capsule())
+            .overlay(Capsule().stroke(Color.nbMuted.opacity(0.35), lineWidth: 1))
+    }
+}
+
+private final class PhotoSaveHelper: NSObject {
+    private static var active: [ObjectIdentifier: PhotoSaveHelper] = [:]
+    private let completion: (Error?) -> Void
+
+    private init(completion: @escaping (Error?) -> Void) {
+        self.completion = completion
+    }
+
+    static func save(_ image: UIImage, completion: @escaping (Error?) -> Void) {
+        let helper = PhotoSaveHelper(completion: completion)
+        let key = ObjectIdentifier(helper)
+        DispatchQueue.main.async {
+            active[key] = helper
+            UIImageWriteToSavedPhotosAlbum(
+                image,
+                helper,
+                #selector(PhotoSaveHelper.image(_:didFinishSavingWithError:contextInfo:)),
+                nil
+            )
+        }
+    }
+
+    @objc func image(_ image: UIImage, didFinishSavingWithError error: Error?, contextInfo: UnsafeRawPointer?) {
+        let key = ObjectIdentifier(self)
+        DispatchQueue.main.async {
+            Self.active.removeValue(forKey: key)
+            self.completion(error)
+        }
+    }
 }
 
 private struct RemoteThumbnailView: View {
@@ -782,21 +1038,32 @@ private struct RemoteThumbnailView: View {
 private struct VideoPlayerSheet: UIViewControllerRepresentable {
     let url: URL
     let title: String
+    let fileExtension: String
+    let tlsCertSha256: String
+
+    final class Coordinator {
+        var loader: PinnedTLSAssetLoader?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIViewController(context: Context) -> AVPlayerViewController {
         let vc = AVPlayerViewController()
-        let player = AVPlayer(url: url)
-        vc.player = player
+        let built = HybridConnectionManager.makeAVPlayer(for: url, fileExtension: fileExtension, tlsCertSha256: tlsCertSha256)
+        context.coordinator.loader = built.loader
+        vc.player = built.player
         vc.allowsPictureInPicturePlayback = true
-        player.play()
+        built.player.play()
         return vc
     }
 
     func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {}
 
-    static func dismantleUIViewController(_ uiViewController: AVPlayerViewController, coordinator: ()) {
+    static func dismantleUIViewController(_ uiViewController: AVPlayerViewController, coordinator: Coordinator) {
         uiViewController.player?.pause()
         uiViewController.player = nil
+        coordinator.loader?.invalidate()
+        coordinator.loader = nil
     }
 }
 

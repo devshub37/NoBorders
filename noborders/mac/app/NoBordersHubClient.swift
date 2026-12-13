@@ -61,6 +61,7 @@ struct PeerInfo: Identifiable, Equatable {
     let mountedPath: String?
     let mountError: String?
     let isBrowserBridge: Bool
+    let readonly: Bool
 }
 
 struct PairingInfo: Equatable {
@@ -97,6 +98,8 @@ final class NoBordersHubClient: ObservableObject {
     @Published var peers: [PeerInfo] = []
     @Published var macRoots: [MacRootInfo] = []
     @Published var latestClipboard: String = ""
+    @Published var latestClipboardKind: String = "text"
+    @Published var latestClipboardImage: NSImage? = nil
     @Published var clipboardSource: String = ""
     @Published var settings: AppSettings = AppSettings()
     @Published var toastMessage: String? = nil
@@ -422,8 +425,7 @@ final class NoBordersHubClient: ObservableObject {
             }
             if let clip = data["clipboard"] as? [String: Any],
                let latest = clip["latest"] as? [String: Any] {
-                latestClipboard = (latest["text"] as? String) ?? ""
-                clipboardSource = (latest["source_name"] as? String) ?? ""
+                applyClipboardDict(latest)
             }
             if let r = data["relay_connected"] as? Bool {
                 relayConnected = r
@@ -441,8 +443,7 @@ final class NoBordersHubClient: ObservableObject {
             Task { await refreshNetworkStatus() }
         case "clipboard.changed":
             if let entry = data["entry"] as? [String: Any] {
-                latestClipboard = (entry["text"] as? String) ?? ""
-                clipboardSource = (entry["source_name"] as? String) ?? ""
+                applyClipboardDict(entry)
             }
         case "relay.status":
             if let connected = data["connected"] as? Bool {
@@ -552,6 +553,19 @@ final class NoBordersHubClient: ObservableObject {
         } catch {}
     }
 
+    private func applyClipboardDict(_ item: [String: Any]) {
+        let kind = (item["kind"] as? String) ?? "text"
+        latestClipboardKind = kind
+        latestClipboard = (item["text"] as? String) ?? ""
+        clipboardSource = (item["source_name"] as? String) ?? ""
+        if kind == "image", let b64 = item["image_b64"] as? String,
+           let raw = Data(base64Encoded: b64) {
+            latestClipboardImage = NSImage(data: raw)
+        } else {
+            latestClipboardImage = nil
+        }
+    }
+
     func refreshClipboard() async {
         guard let req = authorizedRequest(path: "/api/clipboard") else { return }
         do {
@@ -559,8 +573,7 @@ final class NoBordersHubClient: ObservableObject {
             guard let http = resp as? HTTPURLResponse, http.statusCode == 200,
                   let j = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let latest = j["latest"] as? [String: Any] else { return }
-            latestClipboard = (latest["text"] as? String) ?? ""
-            clipboardSource = (latest["source_name"] as? String) ?? ""
+            applyClipboardDict(latest)
         } catch {}
     }
 
@@ -576,7 +589,8 @@ final class NoBordersHubClient: ObservableObject {
                 finderMounted: (item["finder_mounted"] as? Bool) ?? false,
                 mountedPath: item["mounted_path"] as? String,
                 mountError: item["mount_error"] as? String,
-                isBrowserBridge: (info["browser_bridge"] as? Bool) ?? false
+                isBrowserBridge: (info["browser_bridge"] as? Bool) ?? false,
+                readonly: (item["readonly"] as? Bool) ?? false
             )
         }
     }
@@ -664,6 +678,13 @@ final class NoBordersHubClient: ObservableObject {
         showToast("Device unlinked")
     }
 
+    func setPeerAccess(peerId: String, readonly: Bool) async {
+        guard let req = authorizedRequest(path: "/api/peers/\(peerId)/access", method: "POST", body: ["readonly": readonly]) else { return }
+        _ = try? await URLSession.shared.data(for: req)
+        await refreshPeers()
+        showToast(readonly ? "Set device to View Only" : "Enabled Full Access")
+    }
+
     func setAutoMountFinder(_ enabled: Bool) async {
         autoMountFinder = enabled
         settings.autoMountFinder = enabled
@@ -742,6 +763,26 @@ final class NoBordersHubClient: ObservableObject {
     func copyToPasteboard(_ text: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    func copyLatestImageToPasteboard() {
+        guard let img = latestClipboardImage else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.writeObjects([img])
+        showToast("Copied image to Mac clipboard")
+    }
+
+    func saveLatestImage() {
+        guard let img = latestClipboardImage,
+              let tiff = img.tiffRepresentation,
+              let rep = NSBitmapImageRep(data: tiff),
+              let png = rep.representation(using: .png, properties: [:]) else { return }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "noborders-clip.png"
+        if panel.runModal() == .OK, let dest = panel.url {
+            try? png.write(to: dest)
+            showToast("Saved \(dest.lastPathComponent)")
+        }
     }
 
     func revealApkInFinder() {

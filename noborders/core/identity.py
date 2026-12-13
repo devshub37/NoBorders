@@ -83,6 +83,7 @@ class PairedPeer:
     last_seen: float = field(default_factory=time.time)
     last_transport: str = "unknown"
     revoked: bool = False
+    readonly: bool = False
 
     def shared_key(self) -> Optional[bytes]:
         if not self.shared_key_b64:
@@ -99,6 +100,7 @@ class PairedPeer:
             "last_seen": self.last_seen,
             "last_transport": self.last_transport,
             "revoked": self.revoked,
+            "readonly": self.readonly,
         }
 
 
@@ -253,6 +255,14 @@ class PairStore:
             peer.last_seen = time.time()
             peer.last_transport = transport
             self._save()
+
+    def set_peer_readonly(self, peer_id: str, readonly: bool) -> bool:
+        peer = self.peers.get(peer_id)
+        if not peer or peer.revoked:
+            return False
+        peer.readonly = bool(readonly)
+        self._save()
+        return True
 
     def list_peers(self, include_revoked: bool = False) -> list[dict]:
         return [

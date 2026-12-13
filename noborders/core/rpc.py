@@ -6,10 +6,11 @@ import asyncio
 import base64
 import json
 import uuid
+from collections import deque
 from typing import Any, Awaitable, Callable, Optional
 
 from .crypto import decrypt_envelope, encrypt_envelope
-from .storage import LocalStorageProvider, StorageError
+from .storage import LocalStorageProvider, PermissionDeniedError, StorageError
 
 RequestHandler = Callable[[dict[str, Any]], Awaitable[Any]]
 NotifyHandler = Callable[[dict[str, Any]], Awaitable[None]]
@@ -200,8 +201,17 @@ class RpcPeer:
         self._pending.clear()
 
 
-def register_storage_handlers(rpc: RpcPeer, storage: LocalStorageProvider) -> None:
+def register_storage_handlers(
+    rpc: RpcPeer,
+    storage: LocalStorageProvider,
+    *,
+    is_readonly: Optional[Callable[[], bool]] = None,
+) -> None:
     """Bind standard NoBorders `fs.*` RPC handlers onto an RpcPeer."""
+
+    def _require_writable() -> None:
+        if is_readonly is not None and is_readonly():
+            raise PermissionDeniedError("View-only access is enabled for this device")
 
     async def fs_roots(params: dict[str, Any]) -> Any:
         return {"roots": storage.list_roots_entries()}
@@ -225,6 +235,7 @@ def register_storage_handlers(rpc: RpcPeer, storage: LocalStorageProvider) -> No
         )
 
     async def fs_write_chunk(params: dict[str, Any]) -> Any:
+        _require_writable()
         data = base64.b64decode(params["data_b64"].encode("ascii"))
         return await asyncio.to_thread(
             storage.write_chunk,
@@ -236,6 +247,7 @@ def register_storage_handlers(rpc: RpcPeer, storage: LocalStorageProvider) -> No
         )
 
     async def fs_write_text(params: dict[str, Any]) -> Any:
+        _require_writable()
         text = params["text"]
         return await asyncio.to_thread(
             storage.write_bytes_atomic,
@@ -248,6 +260,7 @@ def register_storage_handlers(rpc: RpcPeer, storage: LocalStorageProvider) -> No
         return {"path": params["path"], "text": raw.decode("utf-8", errors="replace")}
 
     async def fs_mkdir(params: dict[str, Any]) -> Any:
+        _require_writable()
         return await asyncio.to_thread(
             storage.mkdir,
             params["path"],
@@ -255,6 +268,7 @@ def register_storage_handlers(rpc: RpcPeer, storage: LocalStorageProvider) -> No
         )
 
     async def fs_rename(params: dict[str, Any]) -> Any:
+        _require_writable()
         return await asyncio.to_thread(
             storage.rename,
             params["path"],
@@ -263,6 +277,7 @@ def register_storage_handlers(rpc: RpcPeer, storage: LocalStorageProvider) -> No
         )
 
     async def fs_move(params: dict[str, Any]) -> Any:
+        _require_writable()
         return await asyncio.to_thread(
             storage.move,
             params["src"],
@@ -271,6 +286,7 @@ def register_storage_handlers(rpc: RpcPeer, storage: LocalStorageProvider) -> No
         )
 
     async def fs_copy(params: dict[str, Any]) -> Any:
+        _require_writable()
         return await asyncio.to_thread(
             storage.copy,
             params["src"],
@@ -279,6 +295,7 @@ def register_storage_handlers(rpc: RpcPeer, storage: LocalStorageProvider) -> No
         )
 
     async def fs_delete(params: dict[str, Any]) -> Any:
+        _require_writable()
         return await asyncio.to_thread(
             storage.delete,
             params["path"],
@@ -320,7 +337,7 @@ def register_storage_handlers(rpc: RpcPeer, storage: LocalStorageProvider) -> No
 
 
 DEFAULT_CHUNK_SIZE = 1048576
-PIPELINE_CONCURRENCY = 4
+PIPELINE_CONCURRENCY = 6
 
 
 async def stream_remote_file_range(
@@ -332,7 +349,7 @@ async def stream_remote_file_range(
     chunk_size: int = DEFAULT_CHUNK_SIZE,
     concurrency: int = PIPELINE_CONCURRENCY,
 ):
-    """Yield ordered bytes from a remote RpcPeer using pipelined concurrent chunk reads."""
+    """Yield ordered bytes from a remote RpcPeer via continuous sliding-window pipelining."""
     if end is not None and end < start:
         return
 
@@ -354,7 +371,7 @@ async def stream_remote_file_range(
     if remaining <= 0:
         return
 
-    offsets: list[tuple[int, int]] = []
+    offsets: deque[tuple[int, int]] = deque()
     cur = offset
     while remaining > 0:
         req_len = min(chunk_size, remaining)
@@ -362,21 +379,35 @@ async def stream_remote_file_range(
         cur += req_len
         remaining -= req_len
 
-    batch_size = max(1, concurrency)
-    for i in range(0, len(offsets), batch_size):
-        batch = offsets[i : i + batch_size]
-        results = await asyncio.gather(
-            *(
-                rpc.call("fs.read_chunk", {"path": vpath, "offset": off, "length": ln})
-                for off, ln in batch
+    window = max(1, concurrency)
+    in_flight: deque[asyncio.Task[dict[str, Any]]] = deque()
+    try:
+        while offsets and len(in_flight) < window:
+            off, ln = offsets.popleft()
+            in_flight.append(
+                asyncio.create_task(
+                    rpc.call("fs.read_chunk", {"path": vpath, "offset": off, "length": ln})
+                )
             )
-        )
-        for res in results:
+        while in_flight:
+            head_task = in_flight.popleft()
+            res = await head_task
+            while offsets and len(in_flight) < window:
+                off, ln = offsets.popleft()
+                in_flight.append(
+                    asyncio.create_task(
+                        rpc.call("fs.read_chunk", {"path": vpath, "offset": off, "length": ln})
+                    )
+                )
             chunk = base64.b64decode(res["data_b64"].encode("ascii"))
             if chunk:
                 yield chunk
             if res.get("eof") or not chunk:
-                return
+                break
+    finally:
+        for task in in_flight:
+            if not task.done():
+                task.cancel()
 
 
 async def read_remote_file_bytes(
@@ -401,7 +432,7 @@ async def write_remote_file_bytes(
     chunk_size: int = DEFAULT_CHUNK_SIZE,
     concurrency: int = PIPELINE_CONCURRENCY,
 ) -> dict[str, Any]:
-    """Upload bytes to a remote RpcPeer using 1MB chunks and concurrent pipelined writes."""
+    """Upload bytes to a remote RpcPeer using 1MB chunks and sliding-window pipelining."""
     if not data:
         return await rpc.call(
             "fs.write_chunk",
@@ -415,7 +446,7 @@ async def write_remote_file_bytes(
             },
         )
     total_size = len(data)
-    slices: list[tuple[int, bytes, bool]] = []
+    slices: deque[tuple[int, bytes, bool]] = deque()
     offset = 0
     while offset < total_size:
         part = data[offset : offset + chunk_size]
@@ -424,7 +455,7 @@ async def write_remote_file_bytes(
         offset += len(part)
 
     # First chunk truncates/creates the destination file cleanly before parallel writes.
-    first_off, first_part, first_eof = slices[0]
+    first_off, first_part, first_eof = slices.popleft()
     last_stat = await rpc.call(
         "fs.write_chunk",
         {
@@ -437,25 +468,47 @@ async def write_remote_file_bytes(
         },
     )
 
-    batch_size = max(1, concurrency)
-    for i in range(1, len(slices), batch_size):
-        batch = slices[i : i + batch_size]
-        results = await asyncio.gather(
-            *(
-                rpc.call(
-                    "fs.write_chunk",
-                    {
-                        "path": vpath,
-                        "offset": off,
-                        "truncate": False,
-                        "eof": is_eof,
-                        "total_size": total_size,
-                        "data_b64": base64.b64encode(part).decode("ascii"),
-                    },
+    window = max(1, concurrency)
+    in_flight: deque[asyncio.Task[dict[str, Any]]] = deque()
+    try:
+        while slices and len(in_flight) < window:
+            off, part, is_eof = slices.popleft()
+            in_flight.append(
+                asyncio.create_task(
+                    rpc.call(
+                        "fs.write_chunk",
+                        {
+                            "path": vpath,
+                            "offset": off,
+                            "truncate": False,
+                            "eof": is_eof,
+                            "total_size": total_size,
+                            "data_b64": base64.b64encode(part).decode("ascii"),
+                        },
+                    )
                 )
-                for off, part, is_eof in batch
             )
-        )
-        if results:
-            last_stat = results[-1]
+        while in_flight:
+            last_stat = await in_flight.popleft()
+            while slices and len(in_flight) < window:
+                off, part, is_eof = slices.popleft()
+                in_flight.append(
+                    asyncio.create_task(
+                        rpc.call(
+                            "fs.write_chunk",
+                            {
+                                "path": vpath,
+                                "offset": off,
+                                "truncate": False,
+                                "eof": is_eof,
+                                "total_size": total_size,
+                                "data_b64": base64.b64encode(part).decode("ascii"),
+                            },
+                        )
+                    )
+                )
+    finally:
+        for task in in_flight:
+            if not task.done():
+                task.cancel()
     return last_stat

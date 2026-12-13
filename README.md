@@ -45,11 +45,11 @@
   <tr>
     <td width="50%" valign="top">
       <h3>⚡ Built for Wire Speed</h3>
-      Direct binary HTTP streaming on LAN/Hotspot (no Base64 overhead), <strong>1 MB × 4 pipelined RPC chunks</strong> over WebDAV/Relay, and a 2s WebDAV metadata cache so browsing photo folders feels instantaneous.
+      Direct pinned-TLS / binary HTTP streaming on LAN/Hotspot (no Base64 overhead), <strong>1 MB × 6 sliding-window pipelined RPC chunks</strong>, resumable interrupted uploads (<code>.noborders.part</code>), streaming ZIP downloads, and video thumbnails across Mac, Windows, Android &amp; iOS.
     </td>
     <td width="50%" valign="top">
-      <h3>📋 Live Two-Way Clipboard &amp; E2EE</h3>
-      Native pasteboard sync on macOS, Win32 Unicode clipboard sync on Windows, and live clipboard sync on Android &amp; iOS — all end-to-end encrypted with <strong>ECDH P-256 + HKDF-SHA256 + AES-256-GCM</strong>.
+      <h3>📋 Rich Clipboard, View-Only Mode &amp; E2EE</h3>
+      Native two-way <strong>text + image clipboard</strong> sync across macOS, Windows, Android &amp; iOS, per-device <strong>Full Access / View Only</strong> toggles, multi-computer switching, Android Share Sheet uploads, Windows system tray &amp; startup support — all end-to-end encrypted with <strong>ECDH P-256 + HKDF-SHA256 + AES-256-GCM</strong> and pinned LAN TLS (<code>tls_cert_sha256</code>).
     </td>
   </tr>
 </table>
@@ -137,12 +137,12 @@ scripts\start-windows.bat
 
 | Layer | What Happens Under the Hood |
 | :--- | :--- |
-| **Windows Support** | Enumerates IPv4 interfaces via `ipconfig` (detecting Wi-Fi, Ethernet, Windows Mobile Hotspot `192.168.137.*`, and VPN/Tailscale), exposes Windows user folders + drive letters (`GetLogicalDriveStringsW`), moves trashed items to the Windows Recycle Bin (`SHFileOperationW`), syncs clipboard via Win32 `CF_UNICODETEXT` (`user32`/`kernel32`), maps WebDAV drives via `net use` + `explorer.exe`, and provides a native Tkinter GUI (`noborders/windows/app.py`). |
-| **LAN / Hotspot Speed** | Android and iOS automatically switch on LAN/Hotspot to raw binary HTTP (`GET /api/mac/fs/download` with `Range` + streaming `POST /api/mac/fs/upload`) — zero Base64 bloat, zero JSON wrapping. |
-| **WebDAV & Relay Speed** | Uses **1 MB chunks (`1,048,576 B`)** with **4× concurrent pipelined RPC reads/writes** (`noborders/core/rpc.py`), `StreamResponse` streaming in `noborders/mac/webdav.py`, and a 2-second WebDAV `PROPFIND` cache. |
-| **Android Sleep Survival** | `NoBordersForegroundService` holds `PARTIAL_WAKE_LOCK` + `WIFI_MODE_FULL_LOW_LATENCY`, sets `android:stopWithTask="false"`, schedules `AlarmManager` bounce on `onTaskRemoved`, restarts on boot (`BootReceiver`), and listens to `ConnectivityManager.NetworkCallback`. |
-| **Native iOS App** | `AVFoundation` portrait QR scanner, POSIX UDP (`8767`) host discovery, 1 MB × 4 pipelined RPC transfers + direct LAN HTTP binary streaming (`AVPlayerViewController`), `PhotosPicker` & `.fileImporter` uploads, `UIImage` thumbnail generator (`fs.thumbnail`), recursive `fs.search`, `QLPreviewController`, and `UIActivityViewController` sharing. |
-| **Security & Sandboxing** | ECDH P-256 key exchange → HKDF-SHA256 → AES-256-GCM envelopes, per-device bearer tokens hashed at rest (`~/.noborders/peers.json`, `0600`), strict path canonicalization + symlink escape checks, and loopback-only guards for local mount/settings endpoints. |
+| **Windows Support** | Enumerates IPv4 interfaces via `ipconfig` (detecting Wi-Fi, Ethernet, Windows Mobile Hotspot `192.168.137.*`, and VPN/Tailscale), exposes Windows user folders + drive letters (`GetLogicalDriveStringsW`), moves trashed items to the Windows Recycle Bin (`SHFileOperationW`), syncs text + `CF_DIB` images via Win32 clipboard (`user32`/`kernel32`), maps WebDAV drives via `net use` + `explorer.exe`, supports System Tray (`pystray`), Run-at-Startup (`HKCU\...\Run`), `Link PC / Mac` (`PhonePeerAgent`), per-device `View Only` toggle, and direct `Send Files…` uploads in `noborders/windows/app.py`. |
+| **LAN / Hotspot Speed** | Android and iOS automatically use pinned TLS (`https://:8766` verified against `tls_cert_sha256` with `http://:8765` fallback), binary HTTP `Range` streaming (`GET /api/mac/fs/download` + resumable `POST /api/mac/fs/upload?start_offset=...`), disk-backed streaming ZIPs, and hardware/OS video thumbnails (`ffmpeg` / `qlmanage` / `MediaMetadataRetriever` / `AVAssetImageGenerator`). |
+| **WebDAV & Relay Speed** | Uses **1 MB chunks (`1,048,576 B`)** with **6× sliding-window pipelined RPC reads/writes** (`noborders/core/rpc.py`), resumable `.noborders.part` partial uploads, `StreamResponse` streaming in `noborders/mac/webdav.py`, and a 2-second WebDAV `PROPFIND` cache. |
+| **Android App** | Holds `PARTIAL_WAKE_LOCK` + low-latency Wi-Fi lock, survives Recents swipe, restarts on boot (`BootReceiver`), pinned OkHttp TLS (`tls_cert_sha256`), multi-host switching (`SavedHost`), `View Only` access enforcement, 6-way sliding-window RPC & `.noborders.part` resume, `OpenDocumentTree` folder uploads, `ACTION_SEND`/`ACTION_SEND_MULTIPLE` Share target, video thumbnails, and image clipboard sync. |
+| **Native iOS App** | `AVFoundation` portrait QR scanner, POSIX UDP (`8767`) host discovery, pinned TLS `URLSessionDelegate` + `PinnedTLSAssetLoader` (`AVPlayerViewController`), multi-host switching (`SavedHost`), `View Only` enforcement, 1 MB × 6 sliding-window pipelined RPC + `.noborders.part` resume, `AVAssetImageGenerator` video thumbnails, `PhotosPicker` & `.fileImporter` uploads, image clipboard sync, `QLPreviewController`, and `UIActivityViewController` sharing. |
+| **Security & Sandboxing** | ECDH P-256 key exchange → HKDF-SHA256 → AES-256-GCM envelopes, per-device bearer tokens hashed at rest (`~/.noborders/peers.json`, `0600`), LAN leaf cert SHA-256 pinning, per-peer `readonly` access enforcement (`Full Access` vs `View Only`), strict path canonicalization + symlink escape checks, and loopback/admin guards. |
 
 </details>
 

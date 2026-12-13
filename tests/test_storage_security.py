@@ -116,3 +116,20 @@ def test_storage_security_traversal_symlink_and_readonly(tmp_path: Path):
         sp.move("docs/a", "docs/a/b/a")
     with pytest.raises(ConflictError):
         sp.mkdir("docs/a", exist_ok=False)
+
+
+def test_streaming_zip_tempfile_and_video_stat_flags(tmp_path: Path):
+    sp, root_rw, _, _, _ = _make_storage(tmp_path)
+    (root_rw / "clip.mp4").write_bytes(b"\x00\x00\x00\x20ftypisom")
+    info = sp.stat("docs/clip.mp4")
+    assert info["ext"] == ".mp4"
+    # has_thumb reflects runtime ffmpeg/qlmanage availability without breaking metadata
+    assert isinstance(info["has_thumb"], bool)
+
+    (root_rw / "bundle").mkdir()
+    (root_rw / "bundle" / "a.bin").write_bytes(b"A" * 65536)
+    tmp_zip = sp.build_zip_tempfile(["docs/bundle"])
+    assert tmp_zip.exists()
+    data = b"".join(sp.iter_temp_file_chunks(tmp_zip, chunk_size=4096))
+    assert not tmp_zip.exists()
+    assert len(data) > 20

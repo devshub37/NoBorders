@@ -67,6 +67,7 @@ class PhonePeerAgent:
 
         self.pairing_path = self.config.state_dir / "pairing.json"
         self.pairing: dict[str, Any] = self._load_pairing()
+        self.readonly: bool = bool(self.pairing.get("readonly", False))
 
         self.rpc: Optional[RpcPeer] = None
         self.active_transport: Optional[str] = None
@@ -154,11 +155,14 @@ class PhonePeerAgent:
             "mac_id": data["mac_id"],
             "mac_name": data["mac_name"],
             "auth_token": data["auth_token"],
+            "readonly": bool(data.get("readonly", False)),
             "mac_pub_b64": data.get("mac_pub_b64"),
             "shared_key_b64": shared_b64,
             "lan_urls": lan_candidates,
+            "tls_cert_sha256": data.get("tls_cert_sha256"),
             "relay_url": data.get("relay_url") or relay_url,
         }
+        self.readonly = bool(saved["readonly"])
         self._save_pairing(saved)
         return saved
 
@@ -172,11 +176,14 @@ class PhonePeerAgent:
                         urls.insert(0, u)
                     if item.get("responder_ip") and item.get("port"):
                         urls.insert(0, f"http://{item['responder_ip']}:{item['port']}")
+                    if item.get("responder_ip") and item.get("tls_port"):
+                        urls.insert(0, f"https://{item['responder_ip']}:{item['tls_port']}")
         dedup: list[str] = []
         for u in urls:
             u = u.rstrip("/")
             if u and u not in dedup:
                 dedup.append(u)
+        dedup.sort(key=lambda u: 0 if u.startswith("https://") else 1)
         return dedup
 
     @staticmethod
@@ -197,7 +204,7 @@ class PhonePeerAgent:
         try:
             async with session.get(
                 f"{base}/api/health",
-                ssl=False,
+                ssl=self._lan_ssl_arg(base),
                 timeout=aiohttp.ClientTimeout(total=1.0),
             ) as resp:
                 if resp.status == 200:
@@ -262,6 +269,17 @@ class PhonePeerAgent:
                 pass
             self._task = None
 
+    def _lan_ssl_arg(self, url: str) -> Any:
+        if not url.startswith(("https://", "wss://")):
+            return True
+        fp = str(self.pairing.get("tls_cert_sha256") or "").strip().lower()
+        if len(fp) == 64:
+            try:
+                return aiohttp.Fingerprint(bytes.fromhex(fp))
+            except ValueError:
+                pass
+        return False
+
     async def _connection_loop(self) -> None:
         backoff = 1.0
         while self._running:
@@ -279,9 +297,10 @@ class PhonePeerAgent:
                         ws_url = f"{self._to_ws_base(relay_base)}/ws/peer/{mac_id}"
                         mode = "relay"
 
+                    connect_ssl = self._lan_ssl_arg(ws_url) if mode == "lan" else True
                     async with session.ws_connect(
                         ws_url,
-                        ssl=False,
+                        ssl=connect_ssl,
                         heartbeat=20.0,
                         max_msg_size=16 * 1024 * 1024,
                     ) as ws:
@@ -306,6 +325,11 @@ class PhonePeerAgent:
                         ack = json.loads(first.data)
                         if ack.get("type") != "peer_auth_ok":
                             raise PermissionError(ack.get("error", "Auth failed"))
+
+                        self.readonly = bool(ack.get("readonly", self.pairing.get("readonly", False)))
+                        if ack.get("tls_cert_sha256") and not self.pairing.get("tls_cert_sha256"):
+                            self.pairing["tls_cert_sha256"] = ack["tls_cert_sha256"]
+                            self._save_pairing(self.pairing)
 
                         rpc_key = key if ack.get("e2ee") else None
                         rpc = RpcPeer(ws.send_str, e2ee_key=rpc_key, peer_id=self.identity.device_id)
@@ -348,23 +372,51 @@ class PhonePeerAgent:
             }
 
         async def clip_set(params: dict[str, Any]) -> Any:
-            text = str(params.get("text", ""))
-            self._apply_phone_clipboard(text)
+            kind = str(params.get("kind") or "text")
+            text = str(params.get("text", "[Image]" if kind == "image" else ""))
+            if kind == "text":
+                self._apply_phone_clipboard(text)
+            if self.on_clipboard is not None:
+                res = self.on_clipboard({
+                    "kind": kind,
+                    "text": text,
+                    "image_b64": params.get("image_b64"),
+                })
+                if asyncio.iscoroutine(res):
+                    await res
             return {"ok": True}
 
         async def on_clip_changed(params: dict[str, Any]) -> None:
-            entry = params.get("entry") or {}
+            entry = params.get("entry") or params or {}
+            kind = str(entry.get("kind") or "text")
             text = entry.get("text")
-            if text is not None:
+            if kind == "text" and text is not None:
                 self._apply_phone_clipboard(str(text))
             if self.on_clipboard is not None:
                 res = self.on_clipboard(entry)
                 if asyncio.iscoroutine(res):
                     await res
 
+        async def on_access_changed(params: dict[str, Any]) -> None:
+            self.readonly = bool(params.get("readonly", False))
+            self.pairing["readonly"] = self.readonly
+            self._save_pairing(self.pairing)
+
+        async def on_unlinked(params: dict[str, Any]) -> None:
+            self._running = False
+            self.pairing = {}
+            self._save_pairing({})
+            if self._ws is not None:
+                try:
+                    await self._ws.close()
+                except Exception:
+                    pass
+
         rpc.on_request("device.info", device_info)
         rpc.on_request("clipboard.set", clip_set)
         rpc.on_notify("clipboard.changed", on_clip_changed)
+        rpc.on_notify("peer.access_changed", on_access_changed)
+        rpc.on_notify("peer.unlinked", on_unlinked)
 
     def _apply_phone_clipboard(self, text: str) -> None:
         self._last_clip_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -401,10 +453,19 @@ class PhonePeerAgent:
             raise ConnectionError("Not connected to Mac Hub")
         return await self.rpc.call("fs.list", {"path": vpath})
 
-    async def push_clipboard(self, text: str) -> dict[str, Any]:
+    async def push_clipboard(
+        self,
+        text: str,
+        *,
+        kind: str = "text",
+        image_b64: Optional[str] = None,
+    ) -> dict[str, Any]:
         if self.rpc is None:
             raise ConnectionError("Not connected to Mac Hub")
-        return await self.rpc.call("clipboard.set", {"text": text})
+        payload: dict[str, Any] = {"text": text, "kind": kind}
+        if image_b64 is not None:
+            payload["image_b64"] = image_b64
+        return await self.rpc.call("clipboard.set", payload)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:

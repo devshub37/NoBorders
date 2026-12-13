@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import UniformTypeIdentifiers
 import UIKit
@@ -9,6 +10,10 @@ struct SharedFolderBookmark: Codable, Identifiable {
 }
 
 final class StorageRpcHandler {
+    private static let imageExts: Set<String> = [".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".heif"]
+    private static let videoExts: Set<String> = [".mp4", ".mov", ".m4v", ".webm", ".mkv"]
+    private static let textExts: Set<String> = [".txt", ".md", ".json", ".yaml", ".yml", ".py", ".js", ".ts", ".swift", ".kt", ".html", ".css", ".csv", ".log"]
+
     private let bookmarksKey = "noborders.ios.folder_bookmarks"
     private(set) var sharedFolders: [SharedFolderBookmark] = []
     private var activeSecurityURLs: [String: URL] = [:]
@@ -120,9 +125,7 @@ final class StorageRpcHandler {
         let ctime = vals?.creationDate?.timeIntervalSince1970 ?? mtime
         let ext = isDir || url.pathExtension.isEmpty ? "" : ".\(url.pathExtension.lowercased())"
         let mime = guessMime(url, isDir: isDir)
-        let imageExts: Set<String> = [".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".heif"]
-        let textExts: Set<String> = [".txt", ".md", ".json", ".yaml", ".yml", ".py", ".js", ".ts", ".swift", ".kt", ".html", ".css", ".csv", ".log"]
-        let editable = !isDir && size <= 5 * 1024 * 1024 && (mime.hasPrefix("text/") || textExts.contains(ext) || mime == "application/json")
+        let editable = !isDir && size <= 5 * 1024 * 1024 && (mime.hasPrefix("text/") || Self.textExts.contains(ext) || mime == "application/json")
         return [
             "name": displayName ?? url.lastPathComponent,
             "path": vpath,
@@ -132,7 +135,7 @@ final class StorageRpcHandler {
             "ctime": ctime,
             "mime": mime,
             "ext": ext,
-            "has_thumb": !isDir && imageExts.contains(ext),
+            "has_thumb": !isDir && (Self.imageExts.contains(ext) || Self.videoExts.contains(ext)),
             "editable": editable,
             "readonly": false
         ]
@@ -197,8 +200,62 @@ final class StorageRpcHandler {
         return results
     }
 
+    private final class VideoThumbResultBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var image: CGImage?
+        private var error: Error?
+
+        func set(image: CGImage?, error: Error?) {
+            lock.lock()
+            self.image = image
+            self.error = error
+            lock.unlock()
+        }
+
+        func take() -> (CGImage?, Error?) {
+            lock.lock()
+            defer { lock.unlock() }
+            return (image, error)
+        }
+    }
+
+    private func videoThumbnailImage(url: URL, maxSize: CGFloat) throws -> UIImage {
+        let asset = AVURLAsset(url: url)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: maxSize, height: maxSize)
+
+        let targetTime = CMTime.zero
+        if #available(iOS 16.0, *) {
+            let sem = DispatchSemaphore(value: 0)
+            let box = VideoThumbResultBox()
+            generator.generateCGImageAsynchronously(for: targetTime) { cgImg, _, err in
+                box.set(image: cgImg, error: err)
+                sem.signal()
+            }
+            if sem.wait(timeout: .now() + 8.0) == .timedOut {
+                generator.cancelAllCGImageGeneration()
+                throw NSError(domain: "NoBordersStorage", code: 504, userInfo: [NSLocalizedDescriptionKey: "Video thumbnail timed out"])
+            }
+            let (cgImg, err) = box.take()
+            if let cgImg = cgImg {
+                return UIImage(cgImage: cgImg)
+            }
+            throw err ?? NSError(domain: "NoBordersStorage", code: 415, userInfo: [NSLocalizedDescriptionKey: "Cannot decode video thumbnail"])
+        } else {
+            let cgImg = try generator.copyCGImage(at: targetTime, actualTime: nil)
+            return UIImage(cgImage: cgImg)
+        }
+    }
+
     private func thumbnailData(url: URL, maxSize: CGFloat) throws -> Data {
-        guard let image = UIImage(contentsOfFile: url.path) else {
+        let ext = url.pathExtension.isEmpty ? "" : ".\(url.pathExtension.lowercased())"
+        let image: UIImage
+        if Self.videoExts.contains(ext) {
+            image = try videoThumbnailImage(url: url, maxSize: maxSize)
+        } else if let decoded = UIImage(contentsOfFile: url.path) {
+            image = decoded
+        } else {
             throw NSError(domain: "NoBordersStorage", code: 415, userInfo: [NSLocalizedDescriptionKey: "Cannot decode image thumbnail"])
         }
         let orig = image.size

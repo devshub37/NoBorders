@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.PowerManager
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -59,7 +60,9 @@ import com.noborders.app.R
 import com.noborders.app.network.HybridConnectionManager
 import com.noborders.app.service.NoBordersForegroundService
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.util.Locale
 
@@ -75,6 +78,7 @@ private val NbBrown = Color(0xFF7D4E2D)
 private val NbBrownLight = Color(0xFFC69A72)
 private val NbBrownSoft = Color(0x1A7D4E2D)
 private val NbDanger = Color(0xFF9B2C2C)
+private val NbOnlineGreen = Color(0xFF22C55E)
 
 private val NoBordersColorScheme = lightColorScheme(
     primary = NbBrown,
@@ -92,8 +96,16 @@ private val NoBordersColorScheme = lightColorScheme(
     onError = NbWhite,
 )
 
+data class PendingShare(
+    val uris: List<Uri>,
+    val text: String?,
+    val mimeType: String?
+)
+
 class MainActivity : ComponentActivity() {
     private lateinit var connectionManager: HybridConnectionManager
+    private var pendingShareState by mutableStateOf<PendingShare?>(null)
+    private var shareDismissed: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -105,10 +117,34 @@ class MainActivity : ComponentActivity() {
         connectionManager.start()
         startSyncServiceSafely()
 
+        if (savedInstanceState != null) {
+            shareDismissed = savedInstanceState.getBoolean("share_dismissed", false)
+            if (!shareDismissed) {
+                val restoredUris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    savedInstanceState.getParcelableArrayList("share_uris", Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    savedInstanceState.getParcelableArrayList<Uri>("share_uris")
+                } ?: emptyList()
+                val restoredText = savedInstanceState.getString("share_text")?.takeIf { it.isNotBlank() }
+                val restoredMime = savedInstanceState.getString("share_mime")
+                if (restoredUris.isNotEmpty() || restoredText != null) {
+                    pendingShareState = PendingShare(restoredUris, restoredText, restoredMime)
+                }
+            }
+        } else {
+            pendingShareState = extractPendingShare(intent)
+        }
+
         setContent {
             MaterialTheme(colorScheme = NoBordersColorScheme) {
                 NoBordersApp(
                     manager = connectionManager,
+                    pendingShare = pendingShareState,
+                    onDismissPendingShare = {
+                        pendingShareState = null
+                        shareDismissed = true
+                    },
                     hasAllFilesPermission = {
                         Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
                     },
@@ -150,6 +186,69 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val incoming = extractPendingShare(intent)
+        if (incoming != null) {
+            shareDismissed = false
+            pendingShareState = incoming
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean("share_dismissed", shareDismissed)
+        pendingShareState?.let { s ->
+            outState.putParcelableArrayList("share_uris", ArrayList(s.uris))
+            outState.putString("share_text", s.text)
+            outState.putString("share_mime", s.mimeType)
+        }
+    }
+
+    private fun extractPendingShare(intent: Intent?): PendingShare? {
+        if (intent == null) return null
+        val action = intent.action ?: return null
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return null
+
+        val uris = mutableListOf<Uri>()
+        if (action == Intent.ACTION_SEND) {
+            val streamUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+            }
+            if (streamUri != null) uris.add(streamUri)
+        } else {
+            val list = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+            }
+            if (list != null) uris.addAll(list.filterNotNull())
+        }
+
+        if (uris.isEmpty()) {
+            val clip = intent.clipData
+            if (clip != null) {
+                for (i in 0 until clip.itemCount) {
+                    clip.getItemAt(i)?.uri?.let { uris.add(it) }
+                }
+            }
+        }
+
+        val sharedText = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+            ?: intent.clipData?.takeIf { uris.isEmpty() && it.itemCount > 0 }
+                ?.getItemAt(0)?.coerceToText(this)?.toString()
+
+        val cleanText = sharedText?.takeIf { it.isNotBlank() }
+        val distinctUris = uris.distinct()
+        if (distinctUris.isEmpty() && cleanText == null) return null
+        return PendingShare(uris = distinctUris, text = cleanText, mimeType = intent.type)
+    }
+
     private fun startSyncServiceSafely() {
         try {
             val svc = Intent(this, NoBordersForegroundService::class.java)
@@ -175,10 +274,41 @@ private fun formatFileSize(bytes: Long): String {
     return if (idx == 0) "${bytes.toInt()} B" else String.format(Locale.US, "%.1f %s", v, units[idx])
 }
 
+private fun resolveUriDisplayName(ctx: Context, uri: Uri): String {
+    try {
+        ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0 && c.moveToFirst()) {
+                c.getString(idx)?.takeIf { it.isNotBlank() }?.let { return it }
+            }
+        }
+    } catch (_: Exception) {}
+    return uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "Shared item"
+}
+
+@Composable
+private fun ViewOnlyBadge() {
+    Surface(
+        shape = RoundedCornerShape(7.dp),
+        color = NbBrownSoft,
+        border = BorderStroke(1.dp, NbBorder)
+    ) {
+        Text(
+            "View Only",
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = NbBrown,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NoBordersApp(
     manager: HybridConnectionManager,
+    pendingShare: PendingShare?,
+    onDismissPendingShare: () -> Unit,
     hasAllFilesPermission: () -> Boolean,
     requestAllFilesPermission: () -> Unit,
     isBatteryOptimizationIgnored: () -> Boolean,
@@ -188,6 +318,7 @@ fun NoBordersApp(
     val ctx = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val connState by manager.state.collectAsState()
+    val savedHosts by manager.savedHosts.collectAsState()
     val clipHistory by manager.clipboardHistory.collectAsState()
     val scope = rememberCoroutineScope()
 
@@ -203,6 +334,9 @@ fun NoBordersApp(
     var editText by remember { mutableStateOf("") }
     var previewMedia by remember { mutableStateOf<PreviewMediaItem?>(null) }
     var externalOpenTarget by remember { mutableStateOf<PreviewMediaItem?>(null) }
+    var uploadStatusMsg by remember { mutableStateOf("") }
+    var showUploadMenu by remember { mutableStateOf(false) }
+    var shareBusy by remember { mutableStateOf(false) }
 
     val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
@@ -266,17 +400,61 @@ fun NoBordersApp(
     val pickUploadLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         if (uris.isNotEmpty()) {
             scope.launch {
+                uploadStatusMsg = "Uploading ${uris.size} file(s)…"
                 var okCount = 0
+                var lastErr: String? = null
                 for (u in uris) {
-                    manager.uploadUriToMac(u, macPath).onSuccess { okCount++ }
+                    manager.uploadUriToMac(u, macPath)
+                        .onSuccess { okCount++ }
+                        .onFailure { lastErr = it.message }
                 }
-                Toast.makeText(ctx, "Uploaded $okCount file(s)", Toast.LENGTH_SHORT).show()
+                uploadStatusMsg = ""
+                val msg = if (okCount > 0) "Uploaded $okCount file(s)" else (lastErr ?: "Upload failed")
+                Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
                 refreshTick++
             }
         }
     }
 
-    LaunchedEffect(connState.paired, connState.connected, macPath, searchQuery, refreshTick) {
+    val pickFolderLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { treeUri ->
+        if (treeUri != null) {
+            scope.launch {
+                uploadStatusMsg = "Preparing folder…"
+                val res = manager.uploadFolderToMac(treeUri, macPath) { done, total, name ->
+                    uploadStatusMsg = if (total > 0) "Uploading $done/$total · $name" else "Uploading folder…"
+                }
+                uploadStatusMsg = ""
+                res.onSuccess { count ->
+                    Toast.makeText(ctx, "Uploaded $count file(s) from folder", Toast.LENGTH_SHORT).show()
+                    refreshTick++
+                }.onFailure { err ->
+                    Toast.makeText(ctx, err.message ?: "Folder upload failed", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    val pickClipboardImageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                manager.pushClipboardImageUri(uri).onSuccess {
+                    Toast.makeText(ctx, "Image sent to clipboard", Toast.LENGTH_SHORT).show()
+                }.onFailure { err ->
+                    Toast.makeText(ctx, err.message ?: "Failed to send image", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(connState.macId) {
+        macPath = ""
+        searchQuery = ""
+        editTarget = null
+        previewMedia = null
+        externalOpenTarget = null
+    }
+
+    LaunchedEffect(connState.paired, connState.connected, connState.macId, macPath, searchQuery, refreshTick) {
         hasPerm = hasAllFilesPermission()
         if (connState.connected && connState.paired) {
             try {
@@ -310,22 +488,29 @@ fun NoBordersApp(
     }
 
     if (editTarget != null) {
+        val readOnlyMode = connState.readonly
         AlertDialog(
             onDismissRequest = { editTarget = null },
             containerColor = NbWhite,
             title = {
-                Text(
-                    editTarget!!.second,
-                    color = NbInk,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Column {
+                    Text(
+                        editTarget!!.second,
+                        color = NbInk,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (readOnlyMode) {
+                        Text("View Only", color = NbMuted, fontSize = 11.5.sp)
+                    }
+                }
             },
             text = {
                 OutlinedTextField(
                     value = editText,
-                    onValueChange = { editText = it },
+                    onValueChange = { if (!readOnlyMode) editText = it },
+                    readOnly = readOnlyMode,
                     textStyle = LocalTextStyle.current.copy(
                         fontFamily = FontFamily.Monospace,
                         fontSize = 13.sp,
@@ -341,18 +526,25 @@ fun NoBordersApp(
                 )
             },
             confirmButton = {
-                Button(
-                    onClick = {
-                        val vp = editTarget!!.first
-                        scope.launch {
-                            manager.callMac("fs.write_text", JSONObject().put("path", vp).put("text", editText))
-                            editTarget = null
-                            refreshTick++
-                            Toast.makeText(ctx, "Saved", Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = NbBrown, contentColor = NbWhite)
-                ) { Text("Save") }
+                if (!readOnlyMode) {
+                    Button(
+                        onClick = {
+                            val vp = editTarget!!.first
+                            scope.launch {
+                                runCatching {
+                                    manager.callMac("fs.write_text", JSONObject().put("path", vp).put("text", editText))
+                                }.onSuccess {
+                                    editTarget = null
+                                    refreshTick++
+                                    Toast.makeText(ctx, "Saved", Toast.LENGTH_SHORT).show()
+                                }.onFailure { err ->
+                                    Toast.makeText(ctx, err.message ?: "Save failed", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = NbBrown, contentColor = NbWhite)
+                    ) { Text("Save") }
+                }
             },
             dismissButton = {
                 TextButton(
@@ -457,9 +649,10 @@ fun NoBordersApp(
                                         .clip(CircleShape)
                                         .background(if (connState.connected) NbBrownLight else NbMuted)
                                 )
+                                val roSuffix = if (connState.connected && connState.readonly) " · View Only" else ""
                                 Text(
                                     if (connState.connected) {
-                                        if (connState.transport == "relay") "${connState.macName} · Relay" else "${connState.macName} · Direct"
+                                        if (connState.transport == "relay") "${connState.macName} · Relay$roSuffix" else "${connState.macName} · Direct$roSuffix"
                                     } else if (connState.paired) {
                                         "Disconnected — reconnecting…"
                                     } else if (connState.statusText.startsWith("Disconnected")) {
@@ -468,7 +661,9 @@ fun NoBordersApp(
                                         "Disconnected"
                                     },
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (connState.connected) NbBrownLight else Color(0xFFB3A698)
+                                    color = if (connState.connected) NbBrownLight else Color(0xFFB3A698),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -534,6 +729,160 @@ fun NoBordersApp(
                 .fillMaxSize()
                 .padding(horizontal = 14.dp, vertical = 12.dp)
         ) {
+            if (pendingShare != null) {
+                val shareSummary = remember(pendingShare) {
+                    when {
+                        pendingShare.uris.size == 1 -> resolveUriDisplayName(ctx, pendingShare.uris[0])
+                        pendingShare.uris.size > 1 -> "${pendingShare.uris.size} items ready to send"
+                        else -> pendingShare.text.orEmpty()
+                    }
+                }
+                val isSingleImage = remember(pendingShare) {
+                    if (pendingShare.uris.size != 1) false
+                    else {
+                        val m = pendingShare.mimeType ?: ctx.contentResolver.getType(pendingShare.uris[0]) ?: ""
+                        m.startsWith("image/", ignoreCase = true)
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = NbWhite,
+                    border = BorderStroke(1.5.dp, NbBrown),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Share to Device", fontWeight = FontWeight.Bold, fontSize = 14.5.sp, color = NbInk)
+                                Text(
+                                    if (connState.connected) "Target: ${connState.macName}" else "Connect to a device to send",
+                                    fontSize = 11.5.sp,
+                                    color = NbMuted
+                                )
+                            }
+                            TextButton(
+                                onClick = onDismissPendingShare,
+                                enabled = !shareBusy,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                colors = ButtonDefaults.textButtonColors(contentColor = NbMuted)
+                            ) { Text("Dismiss", fontSize = 12.sp) }
+                        }
+
+                        if (shareSummary.isNotBlank()) {
+                            Text(
+                                shareSummary,
+                                fontSize = 13.sp,
+                                color = NbInk,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            if (pendingShare.uris.isNotEmpty()) {
+                                if (!connState.readonly) {
+                                    Button(
+                                        onClick = {
+                                            shareBusy = true
+                                            scope.launch {
+                                                var okCount = 0
+                                                var errMsg: String? = null
+                                                for (u in pendingShare.uris) {
+                                                    manager.uploadUriToMac(u, macPath)
+                                                        .onSuccess { okCount++ }
+                                                        .onFailure { errMsg = it.message }
+                                                }
+                                                shareBusy = false
+                                                if (okCount > 0) {
+                                                    Toast.makeText(
+                                                        ctx,
+                                                        "Sent $okCount item(s) to ${connState.macName}",
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
+                                                    onDismissPendingShare()
+                                                    refreshTick++
+                                                    tab = 0
+                                                } else {
+                                                    Toast.makeText(ctx, errMsg ?: "Send failed", Toast.LENGTH_LONG).show()
+                                                }
+                                            }
+                                        },
+                                        enabled = connState.connected && !shareBusy,
+                                        shape = RoundedCornerShape(9.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = NbBrown, contentColor = NbWhite),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                                    ) { Text(if (shareBusy) "Sending…" else "Send to Device", fontSize = 12.5.sp) }
+                                } else {
+                                    ViewOnlyBadge()
+                                }
+
+                                if (isSingleImage) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            shareBusy = true
+                                            scope.launch {
+                                                val res = manager.pushClipboardImageUri(pendingShare.uris[0])
+                                                shareBusy = false
+                                                res.onSuccess {
+                                                    Toast.makeText(ctx, "Image sent to clipboard", Toast.LENGTH_SHORT).show()
+                                                    onDismissPendingShare()
+                                                    tab = 1
+                                                }.onFailure { err ->
+                                                    Toast.makeText(ctx, err.message ?: "Failed", Toast.LENGTH_LONG).show()
+                                                }
+                                            }
+                                        },
+                                        enabled = connState.connected && !shareBusy,
+                                        shape = RoundedCornerShape(9.dp),
+                                        border = BorderStroke(1.dp, NbBorder),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = NbInk),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                    ) { Text("Send to Clipboard", fontSize = 12.5.sp) }
+                                } else if (!pendingShare.text.isNullOrBlank()) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            manager.pushClipboard(pendingShare.text)
+                                            Toast.makeText(ctx, "Sent to clipboard", Toast.LENGTH_SHORT).show()
+                                            onDismissPendingShare()
+                                            tab = 1
+                                        },
+                                        enabled = connState.connected && !shareBusy,
+                                        shape = RoundedCornerShape(9.dp),
+                                        border = BorderStroke(1.dp, NbBorder),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = NbInk),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                    ) { Text("Send to Clipboard", fontSize = 12.5.sp) }
+                                }
+                            } else if (!pendingShare.text.isNullOrBlank()) {
+                                Button(
+                                    onClick = {
+                                        manager.pushClipboard(pendingShare.text)
+                                        Toast.makeText(ctx, "Sent to clipboard", Toast.LENGTH_SHORT).show()
+                                        onDismissPendingShare()
+                                        tab = 1
+                                    },
+                                    enabled = connState.connected && !shareBusy,
+                                    shape = RoundedCornerShape(9.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = NbBrown, contentColor = NbWhite),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                                ) { Text("Send to Clipboard", fontSize = 12.5.sp) }
+                            }
+                        }
+                    }
+                }
+            }
+
             if (!hasPerm) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -687,12 +1036,50 @@ fun NoBordersApp(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Button(
-                                onClick = { pickUploadLauncher.launch("*/*") },
-                                shape = RoundedCornerShape(8.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = NbBrown, contentColor = NbWhite),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                            ) { Text("Upload") }
+                            if (connState.readonly) {
+                                ViewOnlyBadge()
+                            } else {
+                                Box {
+                                    Button(
+                                        onClick = { showUploadMenu = true },
+                                        shape = RoundedCornerShape(8.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = NbBrown, contentColor = NbWhite),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                    ) { Text("Upload") }
+                                    DropdownMenu(
+                                        expanded = showUploadMenu,
+                                        onDismissRequest = { showUploadMenu = false },
+                                        modifier = Modifier.background(NbWhite)
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("Upload Files", color = NbInk, fontWeight = FontWeight.Medium) },
+                                            onClick = {
+                                                showUploadMenu = false
+                                                pickUploadLauncher.launch("*/*")
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Upload Folder", color = NbInk, fontWeight = FontWeight.Medium) },
+                                            onClick = {
+                                                showUploadMenu = false
+                                                pickFolderLauncher.launch(null)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (uploadStatusMsg.isNotEmpty()) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                                Text(uploadStatusMsg, fontSize = 12.sp, color = NbBrown, fontWeight = FontWeight.Medium)
+                                Spacer(Modifier.height(4.dp))
+                                LinearProgressIndicator(
+                                    color = NbBrown,
+                                    trackColor = NbBorder,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
                         }
 
                         if (errorMsg.isNotEmpty()) {
@@ -718,8 +1105,8 @@ fun NoBordersApp(
                                 }
                                 var thumbBmp by remember(vp) { mutableStateOf<Bitmap?>(null) }
 
-                                LaunchedEffect(vp, hasThumb) {
-                                    if (!isDir && (hasThumb || mediaKind == MediaKind.IMAGE)) {
+                                LaunchedEffect(vp, hasThumb, mediaKind) {
+                                    if (!isDir && (hasThumb || mediaKind == MediaKind.IMAGE || mediaKind == MediaKind.VIDEO)) {
                                         thumbBmp = manager.fetchThumbnailBitmap(vp, maxSize = 180)
                                     }
                                 }
@@ -738,9 +1125,14 @@ fun NoBordersApp(
                                                 previewMedia = mediaItem
                                             } else if (editable) {
                                                 scope.launch {
-                                                    val r = manager.callMac("fs.read_text", JSONObject().put("path", vp))
-                                                    editText = r.optString("text", "")
-                                                    editTarget = vp to name
+                                                    runCatching {
+                                                        manager.callMac("fs.read_text", JSONObject().put("path", vp))
+                                                    }.onSuccess { r ->
+                                                        editText = r.optString("text", "")
+                                                        editTarget = vp to name
+                                                    }.onFailure { err ->
+                                                        Toast.makeText(ctx, err.message ?: "Failed to read file", Toast.LENGTH_SHORT).show()
+                                                    }
                                                 }
                                             } else {
                                                 externalOpenTarget = mediaItem
@@ -772,6 +1164,22 @@ fun NoBordersApp(
                                                     contentScale = ContentScale.Crop,
                                                     modifier = Modifier.fillMaxSize()
                                                 )
+                                                if (mediaKind == MediaKind.VIDEO) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(20.dp)
+                                                            .clip(CircleShape)
+                                                            .background(Color(0x99110F0D)),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Icon(
+                                                            painter = painterResource(R.drawable.ic_play),
+                                                            contentDescription = null,
+                                                            tint = NbWhite,
+                                                            modifier = Modifier.size(11.dp)
+                                                        )
+                                                    }
+                                                }
                                             } else {
                                                 Icon(
                                                     painter = painterResource(
@@ -830,13 +1238,18 @@ fun NoBordersApp(
                                                         modifier = Modifier.size(15.dp)
                                                     )
                                                 }
-                                                if (editable) {
+                                                if (editable && !connState.readonly) {
                                                     OutlinedButton(
                                                         onClick = {
                                                             scope.launch {
-                                                                val r = manager.callMac("fs.read_text", JSONObject().put("path", vp))
-                                                                editText = r.optString("text", "")
-                                                                editTarget = vp to name
+                                                                runCatching {
+                                                                    manager.callMac("fs.read_text", JSONObject().put("path", vp))
+                                                                }.onSuccess { r ->
+                                                                    editText = r.optString("text", "")
+                                                                    editTarget = vp to name
+                                                                }.onFailure { err ->
+                                                                    Toast.makeText(ctx, err.message ?: "Failed to read file", Toast.LENGTH_SHORT).show()
+                                                                }
                                                             }
                                                         },
                                                         shape = RoundedCornerShape(7.dp),
@@ -898,6 +1311,13 @@ fun NoBordersApp(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 OutlinedButton(
+                                    onClick = { pickClipboardImageLauncher.launch("image/*") },
+                                    enabled = connState.connected,
+                                    shape = RoundedCornerShape(9.dp),
+                                    border = BorderStroke(1.dp, NbBorder),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = NbBrown)
+                                ) { Text("Photo") }
+                                OutlinedButton(
                                     onClick = {
                                         val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                         val txt = cm.primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString().orEmpty()
@@ -929,22 +1349,93 @@ fun NoBordersApp(
                     } else {
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
                             items(clipHistory) { item ->
-                                Surface(
-                                    shape = RoundedCornerShape(11.dp),
-                                    color = NbWhite,
-                                    border = BorderStroke(1.dp, NbBorder),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                            cm.setPrimaryClip(ClipData.newPlainText("NoBorders", item))
-                                            Toast.makeText(ctx, "Copied", Toast.LENGTH_SHORT).show()
+                                if (item.kind == "image" && !item.imageB64.isNullOrBlank()) {
+                                    val bmp by produceState<Bitmap?>(initialValue = null, item.imageB64) {
+                                        value = withContext(Dispatchers.IO) {
+                                            manager.decodeClipboardBitmap(item.imageB64)
                                         }
-                                ) {
-                                    Column(Modifier.padding(12.dp)) {
-                                        Text(item, color = NbInk, fontSize = 13.5.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
-                                        Spacer(Modifier.height(4.dp))
-                                        Text("Tap to copy", color = NbBrown, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(11.dp),
+                                        color = NbWhite,
+                                        border = BorderStroke(1.dp, NbBorder),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            if (bmp != null) {
+                                                Image(
+                                                    bitmap = bmp!!.asImageBitmap(),
+                                                    contentDescription = item.text.ifBlank { "Clipboard image" },
+                                                    contentScale = ContentScale.Fit,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(max = 180.dp)
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(NbIvory)
+                                                )
+                                            }
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Text(
+                                                    item.text.ifBlank { "Shared Image" },
+                                                    color = NbMuted,
+                                                    fontSize = 12.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                                )
+                                                Button(
+                                                    onClick = {
+                                                        scope.launch {
+                                                            manager.saveClipboardImageToPhone(item).onSuccess { f ->
+                                                                Toast.makeText(
+                                                                    ctx,
+                                                                    "Saved to Downloads/NoBorders/${f.name}",
+                                                                    Toast.LENGTH_LONG
+                                                                ).show()
+                                                            }.onFailure { err ->
+                                                                Toast.makeText(
+                                                                    ctx,
+                                                                    err.message ?: "Save failed",
+                                                                    Toast.LENGTH_LONG
+                                                                ).show()
+                                                            }
+                                                        }
+                                                    },
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                    colors = ButtonDefaults.buttonColors(
+                                                        containerColor = NbObsidian,
+                                                        contentColor = NbWhite
+                                                    )
+                                                ) { Text("Save Image", fontSize = 12.sp) }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    Surface(
+                                        shape = RoundedCornerShape(11.dp),
+                                        color = NbWhite,
+                                        border = BorderStroke(1.dp, NbBorder),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                cm.setPrimaryClip(ClipData.newPlainText("NoBorders", item.text))
+                                                Toast.makeText(ctx, "Copied", Toast.LENGTH_SHORT).show()
+                                            }
+                                    ) {
+                                        Column(Modifier.padding(12.dp)) {
+                                            Text(item.text, color = NbInk, fontSize = 13.5.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                            Spacer(Modifier.height(4.dp))
+                                            Text("Tap to copy", color = NbBrown, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                        }
                                     }
                                 }
                             }
@@ -975,18 +1466,38 @@ fun NoBordersApp(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        if (connState.paired) {
-                                            connState.macName.ifBlank { "Device Linked" }
-                                        } else if (connState.statusText.startsWith("Disconnected")) {
-                                            "Disconnected"
-                                        } else {
-                                            "No Device Linked"
-                                        },
-                                        color = NbWhite,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 16.sp
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            if (connState.paired) {
+                                                connState.macName.ifBlank { "Device Linked" }
+                                            } else if (connState.statusText.startsWith("Disconnected")) {
+                                                "Disconnected"
+                                            } else {
+                                                "No Device Linked"
+                                            },
+                                            color = NbWhite,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 16.sp
+                                        )
+                                        if (connState.paired && connState.readonly) {
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = NbCharcoal,
+                                                border = BorderStroke(1.dp, Color(0xFF473A2E))
+                                            ) {
+                                                Text(
+                                                    "View Only",
+                                                    color = NbBrownLight,
+                                                    fontSize = 10.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                     Spacer(Modifier.height(2.dp))
                                     Text(
                                         connState.statusText,
@@ -1004,6 +1515,87 @@ fun NoBordersApp(
                                         border = BorderStroke(1.dp, Color(0xFF473A2E)),
                                         colors = ButtonDefaults.outlinedButtonColors(contentColor = NbWhite)
                                     ) { Text("Unlink", fontSize = 12.sp) }
+                                }
+                            }
+                        }
+
+                        if (savedHosts.isNotEmpty()) {
+                            Text(
+                                "Saved Devices",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp,
+                                color = NbMuted
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                for (host in savedHosts) {
+                                    val isActive = host.macId == connState.macId
+                                    val isConnectedActive = isActive && connState.connected
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = NbWhite,
+                                        border = BorderStroke(1.dp, if (isActive) NbBrown else NbBorder),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                pairMsg = ""
+                                                manager.switchHost(host.macId)
+                                            }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(9.dp)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        when {
+                                                            isConnectedActive -> NbOnlineGreen
+                                                            isActive -> NbBrownLight
+                                                            else -> NbBorder
+                                                        }
+                                                    )
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Text(
+                                                        host.macName.ifBlank { host.macId },
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        fontSize = 14.sp,
+                                                        color = NbInk,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    if (host.readonly) {
+                                                        ViewOnlyBadge()
+                                                    }
+                                                }
+                                                Text(
+                                                    when {
+                                                        isConnectedActive && connState.transport == "relay" -> "Active · Relay"
+                                                        isConnectedActive -> "Active · Direct"
+                                                        isActive -> "Connecting…"
+                                                        else -> "Tap to switch"
+                                                    },
+                                                    fontSize = 11.5.sp,
+                                                    color = NbMuted
+                                                )
+                                            }
+                                            TextButton(
+                                                onClick = {
+                                                    pairMsg = ""
+                                                    manager.unpair(host.macId)
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                                colors = ButtonDefaults.textButtonColors(contentColor = NbDanger)
+                                            ) { Text("Unlink", fontSize = 12.sp) }
+                                        }
+                                    }
                                 }
                             }
                         }

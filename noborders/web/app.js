@@ -25,6 +25,7 @@
     editorTarget: null,
     mobileTab: 'mac',
     clipboardOpen: false,
+    peerReadonly: false,
     networkInfo: null,
     qrBaseUrl: '',
     qrScannerStream: null,
@@ -286,6 +287,21 @@
     }
   }
 
+  function applyPeerAccessUi() {
+    const restricted = state.role === 'peer' && state.peerReadonly;
+    const hideOrShow = (el, hide) => { if (el) el.classList.toggle('hidden', hide); };
+    hideOrShow($('macBtnMkdir'), restricted);
+    hideOrShow($('macBtnNewFile'), restricted);
+    const upInput = $('macUploadFiles');
+    if (upInput && upInput.parentElement) hideOrShow(upInput.parentElement, restricted);
+    const upFolder = $('macUploadFolder');
+    if (upFolder && upFolder.parentElement) hideOrShow(upFolder.parentElement, restricted);
+    hideOrShow($('macToPhoneMove'), restricted);
+    hideOrShow($('macBtnDelete'), restricted);
+    hideOrShow($('phoneToMacCopy'), restricted);
+    hideOrShow($('phoneToMacMove'), restricted);
+  }
+
   function connectPhonePeerBridge() {
     if (!state.token || state.role !== 'peer') return;
     if (state.peerWs && state.peerWs.readyState <= 1) return;
@@ -318,10 +334,29 @@
         if (!authed) {
           if (msg.type === 'peer_auth_ok') {
             authed = true;
-            setBadge('Phone Storage Linked', true);
+            state.peerReadonly = Boolean(msg.readonly);
+            applyPeerAccessUi();
+            setBadge(state.peerReadonly ? 'View Only Link' : 'Phone Storage Linked', true);
           } else {
             ws.close();
           }
+          return;
+        }
+        if (msg.type === 'notify' && msg.method === 'peer.access_changed') {
+          state.peerReadonly = Boolean(msg.params && msg.params.readonly);
+          applyPeerAccessUi();
+          setBadge(state.peerReadonly ? 'View Only Link' : 'Phone Storage Linked', true);
+          toast(state.peerReadonly ? 'Host set your access to View Only' : 'Host enabled Full Access');
+          renderEntries('mac');
+          return;
+        }
+        if (msg.type === 'notify' && msg.method === 'peer.unlinked') {
+          toast('Unlinked by host');
+          state.token = null;
+          state.role = null;
+          localStorage.removeItem(storageKey('session'));
+          ws.close();
+          showPairModal(false);
           return;
         }
         if (msg.type === 'req') {
@@ -881,9 +916,23 @@
           const row = document.createElement('div');
           row.className = 'paired-item';
           const statusTxt = p.connected ? `Online (${p.transport})` : 'Offline';
-          row.innerHTML = `<span><strong>${escapeHtml(p.name)}</strong> · ${escapeHtml(p.platform)} · ${escapeHtml(statusTxt)}</span>
-            <button class="icon-btn" type="button">Revoke</button>`;
-          row.querySelector('button').onclick = async () => {
+          const roBadge = p.readonly ? ' · View Only' : '';
+          row.innerHTML = `<span><strong>${escapeHtml(p.name)}</strong> · ${escapeHtml(p.platform)} · ${escapeHtml(statusTxt)}${escapeHtml(roBadge)}</span>
+            <div class="peer-actions">
+              <button class="icon-btn" data-act="access" type="button">${p.readonly ? 'Allow Edits' : 'View Only'}</button>
+              <button class="icon-btn" data-act="revoke" type="button">Revoke</button>
+            </div>`;
+          row.querySelector('[data-act="access"]').onclick = async () => {
+            await apiFetch('/api/peers/' + encodeURIComponent(p.peer_id) + '/access', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ readonly: !p.readonly }),
+            });
+            toast(p.readonly ? `${p.name}: Full Access` : `${p.name}: View Only`);
+            await refreshPeers();
+            loadNetworkInfo();
+          };
+          row.querySelector('[data-act="revoke"]').onclick = async () => {
             await apiFetch('/api/peers/' + encodeURIComponent(p.peer_id), { method: 'DELETE' });
             toast('Revoked ' + p.name);
             await refreshPeers();
@@ -1214,6 +1263,9 @@
         img.loading = 'lazy';
         img.alt = entry.name;
         img.src = thumbUrl(side, entry.path);
+        img.onerror = () => {
+          thumb.innerHTML = fileSvgIcon(entry);
+        };
         thumb.appendChild(img);
       } else {
         thumb.innerHTML = fileSvgIcon(entry);
@@ -1240,8 +1292,9 @@
 
       const actions = document.createElement('div');
       actions.className = 'file-actions';
+      const canMutateSide = !(side === 'mac' && state.role === 'peer' && state.peerReadonly);
       if (!entry.is_dir) {
-        if (entry.editable) {
+        if (entry.editable && canMutateSide) {
           const bEdit = document.createElement('button');
           bEdit.className = 'icon-btn';
           bEdit.textContent = 'Edit';
@@ -1256,7 +1309,7 @@
         bDl.onclick = (e) => e.stopPropagation();
         actions.appendChild(bDl);
       }
-      if (!entry.is_root) {
+      if (!entry.is_root && canMutateSide) {
         const bRen = document.createElement('button');
         bRen.className = 'icon-btn';
         bRen.textContent = 'Rename';
@@ -1480,17 +1533,81 @@
     for (const item of items) {
       const card = document.createElement('div');
       card.className = 'clip-card';
-      card.innerHTML = `
-        <div class="clip-card-head">
-          <span>${escapeHtml(item.source_name || 'Device')}</span>
-          <span>${escapeHtml(formatTime(item.ts))}</span>
-        </div>
-        <pre class="clip-card-text"></pre>
-        <div><button class="icon-btn" type="button">Copy</button></div>`;
-      card.querySelector('pre').textContent = item.text;
-      card.querySelector('button').onclick = () => copyTextToDevice(item.text);
+      const head = document.createElement('div');
+      head.className = 'clip-card-head';
+      head.innerHTML = `<span>${escapeHtml(item.source_name || 'Device')}</span><span>${escapeHtml(formatTime(item.ts))}</span>`;
+      card.appendChild(head);
+
+      if (item.kind === 'image' && item.image_b64) {
+        const dataUrl = `data:image/png;base64,${item.image_b64}`;
+        const img = document.createElement('img');
+        img.className = 'clip-card-img';
+        img.src = dataUrl;
+        img.alt = item.text || 'Clipboard image';
+        card.appendChild(img);
+
+        const acts = document.createElement('div');
+        acts.className = 'clip-actions';
+        const copyBtn = document.createElement('button');
+        copyBtn.className = 'icon-btn';
+        copyBtn.type = 'button';
+        copyBtn.textContent = 'Copy Image';
+        copyBtn.onclick = () => copyImageToDevice(item.image_b64);
+        const saveLink = document.createElement('a');
+        saveLink.className = 'icon-btn';
+        saveLink.textContent = 'Save';
+        saveLink.href = dataUrl;
+        saveLink.download = `clipboard-${item.id || 'image'}.png`;
+        acts.appendChild(copyBtn);
+        acts.appendChild(saveLink);
+        card.appendChild(acts);
+      } else {
+        const pre = document.createElement('pre');
+        pre.className = 'clip-card-text';
+        pre.textContent = item.text;
+        card.appendChild(pre);
+        const acts = document.createElement('div');
+        acts.className = 'clip-actions';
+        const copyBtn = document.createElement('button');
+        copyBtn.className = 'icon-btn';
+        copyBtn.type = 'button';
+        copyBtn.textContent = 'Copy';
+        copyBtn.onclick = () => copyTextToDevice(item.text);
+        acts.appendChild(copyBtn);
+        card.appendChild(acts);
+      }
       list.appendChild(card);
     }
+  }
+
+  async function copyImageToDevice(b64) {
+    try {
+      const bytes = base64ToBytes(b64);
+      const blob = new Blob([bytes], { type: 'image/png' });
+      if (navigator.clipboard && navigator.clipboard.write && window.ClipboardItem) {
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+        toast('Image copied to clipboard');
+        return;
+      }
+    } catch (_) {}
+    toast('Use Save to download the image');
+  }
+
+  async function sendImageBlobClipboard(blob) {
+    const reader = new FileReader();
+    reader.onload = async () => {
+      const dataUrl = String(reader.result || '');
+      const comma = dataUrl.indexOf(',');
+      if (comma < 0) return;
+      const b64 = dataUrl.slice(comma + 1);
+      await apiFetch('/api/clipboard', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind: 'image', image_b64: b64, text: '[Image]' }),
+      });
+      toast('Image synced to all devices');
+    };
+    reader.readAsDataURL(blob);
   }
 
   async function copyTextToDevice(text) {
@@ -1691,12 +1808,37 @@
     };
     $('btnReadBrowserClip').onclick = async () => {
       try {
+        if (navigator.clipboard && navigator.clipboard.read) {
+          const items = await navigator.clipboard.read();
+          for (const it of items) {
+            const imgType = it.types.find((t) => t.startsWith('image/'));
+            if (imgType) {
+              const blob = await it.getType(imgType);
+              await sendImageBlobClipboard(blob);
+              return;
+            }
+          }
+        }
         const text = await navigator.clipboard.readText();
         if (text) $('clipInput').value = text;
       } catch (_) {
         toast('Browser blocked clipboard read — paste into the box directly');
       }
     };
+    $('clipInput').addEventListener('paste', async (e) => {
+      const items = e.clipboardData && e.clipboardData.items;
+      if (!items) return;
+      for (const it of items) {
+        if (it.type && it.type.startsWith('image/')) {
+          const blob = it.getAsFile();
+          if (blob) {
+            e.preventDefault();
+            await sendImageBlobClipboard(blob);
+            return;
+          }
+        }
+      }
+    });
     $('chkAutoClip').onchange = async (e) => {
       await apiFetch('/api/clipboard/settings', {
         method: 'POST',

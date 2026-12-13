@@ -27,7 +27,7 @@ import qrcode.image.svg
 from aiohttp import web
 
 from ..core.config import MacConfig
-from ..core.crypto import ensure_local_tls_cert
+from ..core.crypto import cert_sha256_fingerprint, ensure_local_tls_cert
 from ..core.discovery import BonjourAdvertiser, UdpDiscoveryResponder, get_local_ipv4_interfaces
 from ..core.identity import DeviceIdentity, PairedPeer, PairStore
 from ..core.rpc import (
@@ -107,6 +107,7 @@ class MacHubServer:
         self._finder_unmount_tasks: dict[str, asyncio.Task[None]] = {}
         self._last_mount_errors: dict[str, str] = {}
         self._finder_mount_lock = asyncio.Lock()
+        self.tls_cert_sha256: Optional[str] = None
 
         self.webdav_bridge = WebDAVBridge(
             mac_storage=self.storage,
@@ -147,6 +148,7 @@ class MacHubServer:
                     extra_ips=ips,
                     hostname=f"{self.identity.device_name}.local",
                 )
+                self.tls_cert_sha256 = cert_sha256_fingerprint(cert_path)
                 ssl_ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
                 ssl_ctx.load_cert_chain(str(cert_path), str(key_path))
                 self._tls_runner = web.AppRunner(self.app)
@@ -161,6 +163,7 @@ class MacHubServer:
                 self.bound_tls_port = self._site_port(self._tls_site, self.config.tls_port)
             except Exception:
                 self.bound_tls_port = None
+                self.tls_cert_sha256 = None
 
         if self.config.enable_webdav:
             self._webdav_runner = web.AppRunner(self.webdav_app)
@@ -186,6 +189,7 @@ class MacHubServer:
                     "id": self.identity.device_id,
                     "v": "1",
                     "tls": str(self.bound_tls_port or 0),
+                    "fp": (self.tls_cert_sha256 or "")[:16],
                 },
             )
             self._bonjour.start()
@@ -289,6 +293,7 @@ class MacHubServer:
 
         app.router.add_get("/api/peers", self.handle_peers_list)
         app.router.add_delete("/api/peers/{peer_id}", self.handle_peer_revoke)
+        app.router.add_post("/api/peers/{peer_id}/access", self.handle_peer_access)
         app.router.add_get("/api/peers/{peer_id}/fs/list", self.handle_peer_fs_list)
         app.router.add_get("/api/peers/{peer_id}/fs/stat", self.handle_peer_fs_stat)
         app.router.add_get("/api/peers/{peer_id}/fs/search", self.handle_peer_fs_search)
@@ -372,6 +377,25 @@ class MacHubServer:
         if principal is None:
             return web.json_response({"error": "unauthorized", "message": "Pairing required"}, status=401)
         request[PRINCIPAL_KEY] = principal
+        if principal.get("role") == "peer" and self._is_peer_readonly(principal.get("id", "")):
+            m = request.method
+            if (path == "/api/mac/roots" and m == "POST") or (
+                path
+                in {
+                    "/api/mac/fs/text",
+                    "/api/mac/fs/upload",
+                    "/api/mac/fs/mkdir",
+                    "/api/mac/fs/rename",
+                    "/api/mac/fs/move",
+                    "/api/mac/fs/copy",
+                    "/api/mac/fs/delete",
+                }
+                and m in {"POST", "PUT", "DELETE"}
+            ):
+                return web.json_response(
+                    {"error": "forbidden", "message": "This device has view-only access"},
+                    status=403,
+                )
         try:
             return await handler(request)
         except StorageError as exc:
@@ -414,6 +438,7 @@ class MacHubServer:
             "device_name": self.identity.device_name,
             "port": self.bound_port,
             "tls_port": self.bound_tls_port,
+            "tls_cert_sha256": self.tls_cert_sha256,
             "lan_urls": self.get_lan_urls(),
             "relay_url": self._effective_relay_url(),
         }
@@ -438,6 +463,7 @@ class MacHubServer:
             "pair_token": ch.pair_token,
             "expires_at": ch.expires_at,
             "lan_urls": lan_urls,
+            "tls_cert_sha256": self.tls_cert_sha256,
             "relay_url": relay_base,
             "relay_web_url": relay_web_url,
             "qr_url": qr_lan_url or qr_relay_url,
@@ -452,6 +478,8 @@ class MacHubServer:
                 "service": "noborders-mac",
                 "device_id": self.identity.device_id,
                 "device_name": self.identity.device_name,
+                "tls_port": self.bound_tls_port,
+                "tls_cert_sha256": self.tls_cert_sha256,
                 "relay_connected": bool(self.relay_client and self.relay_client.connected),
                 "apk_available": self._apk_path() is not None,
             }
@@ -534,11 +562,13 @@ class MacHubServer:
             {
                 "role": "peer",
                 "peer": peer.public_dict(),
+                "readonly": peer.readonly,
                 "auth_token": auth_token,
                 "mac_id": self.identity.device_id,
                 "mac_name": self.identity.device_name,
                 "mac_pub_b64": self.identity.ecdh_public_b64,
                 "lan_urls": self.get_lan_urls(),
+                "tls_cert_sha256": self.tls_cert_sha256,
                 "relay_url": self._effective_relay_url(),
             }
         )
@@ -1162,10 +1192,17 @@ class MacHubServer:
         target_dir = normalize_vpath(request.query.get("dir", ""))
         if not target_dir:
             return web.json_response({"error": "bad_request", "message": "Select a destination folder first"}, status=400)
+        try:
+            initial_start_offset = max(0, int(request.query.get("start_offset", "0")))
+        except ValueError:
+            return web.json_response({"error": "bad_request", "message": "Invalid start_offset"}, status=400)
 
         uploaded: list[dict[str, Any]] = []
+        part_idx = 0
         async for dest_vpath, part in self._iter_multipart_parts(request, target_dir):
-            offset = 0
+            offset = initial_start_offset if part_idx == 0 else 0
+            part_idx += 1
+            wrote_any = False
             buf = bytearray()
             meta: Optional[dict[str, Any]] = None
             while True:
@@ -1179,8 +1216,9 @@ class MacHubServer:
                         self.storage.write_chunk, dest_vpath, data_out, offset, offset == 0, True
                     )
                     offset += len(data_out)
+                    wrote_any = True
                 if not chunk:
-                    if offset == 0:
+                    if not wrote_any and offset == 0:
                         meta = await asyncio.to_thread(self.storage.write_chunk, dest_vpath, b"", 0, True, True)
                     break
             if meta is None:
@@ -1235,17 +1273,40 @@ class MacHubServer:
         res = await asyncio.to_thread(self.storage.delete, body["path"], to_trash)
         return web.json_response(res)
 
-    async def handle_mac_zip(self, request: web.Request) -> web.Response:
+    async def handle_mac_zip(self, request: web.Request) -> web.StreamResponse:
         body = await request.json()
         paths = body.get("paths") or []
         if not paths:
             return web.json_response({"error": "bad_request", "message": "No paths selected"}, status=400)
-        zip_bytes = await asyncio.to_thread(self.storage.build_zip_bytes, paths)
-        return web.Response(
-            body=zip_bytes,
-            content_type="application/zip",
-            headers={"Content-Disposition": 'attachment; filename="noborders-bundle.zip"'},
+        tmp_path = await asyncio.to_thread(self.storage.build_zip_tempfile, paths)
+        resp = web.StreamResponse(
+            status=200,
+            headers={
+                "Content-Type": "application/zip",
+                "Content-Disposition": 'attachment; filename="noborders-bundle.zip"',
+            },
         )
+        prepared = False
+        it = None
+        try:
+            resp.content_length = tmp_path.stat().st_size
+            await resp.prepare(request)
+            prepared = True
+            it = self.storage.iter_temp_file_chunks(tmp_path)
+            while True:
+                chunk = await asyncio.to_thread(next, it, None)
+                if chunk is None:
+                    break
+                await resp.write(chunk)
+            await resp.write_eof()
+        except Exception:
+            if not prepared:
+                raise
+        finally:
+            if it is not None:
+                it.close()
+            tmp_path.unlink(missing_ok=True)
+        return resp
 
     def _require_connected_peer(self, peer_id: str) -> ConnectedPhonePeer:
         peer = self.connected_peers.get(peer_id)
@@ -1300,10 +1361,38 @@ class MacHubServer:
         await self._broadcast_browser_event("peers.changed", {"peers": self._peers_payload()})
         return ok
 
+    def _is_peer_readonly(self, peer_id: str) -> bool:
+        if not peer_id:
+            return False
+        peer = self.pair_store.get_peer(peer_id)
+        return bool(peer and peer.readonly)
+
     async def handle_peer_revoke(self, request: web.Request) -> web.Response:
         peer_id = request.match_info["peer_id"]
         ok = await self.disconnect_and_revoke_peer(peer_id, notify_peer=True)
         return web.json_response({"revoked": ok, "peer_id": peer_id})
+
+    async def handle_peer_access(self, request: web.Request) -> web.Response:
+        principal = request.get(PRINCIPAL_KEY) or {}
+        if principal.get("role") != "mac_admin":
+            return web.json_response(
+                {"error": "forbidden", "message": "Only the host device can change device access"},
+                status=403,
+            )
+        peer_id = request.match_info["peer_id"]
+        body = await request.json()
+        readonly = bool(body.get("readonly", False))
+        ok = self.pair_store.set_peer_readonly(peer_id, readonly)
+        if not ok:
+            return web.json_response({"error": "not_found", "message": "Peer not found"}, status=404)
+        conn = self.connected_peers.get(peer_id)
+        if conn is not None:
+            try:
+                await conn.rpc.notify("peer.access_changed", {"readonly": readonly})
+            except Exception:
+                pass
+        await self._broadcast_browser_event("peers.changed", {"peers": self._peers_payload()})
+        return web.json_response({"ok": True, "peer_id": peer_id, "readonly": readonly})
 
     async def handle_peer_fs_list(self, request: web.Request) -> web.Response:
         peer = self._require_connected_peer(request.match_info["peer_id"])
@@ -1593,12 +1682,19 @@ class MacHubServer:
 
     async def handle_clipboard_post(self, request: web.Request) -> web.Response:
         body = await request.json()
+        kind = str(body.get("kind") or "text")
+        image_b64 = body.get("image_b64")
         text = body.get("text")
-        if text is None:
+        if kind == "image":
+            if not image_b64 or not isinstance(image_b64, str):
+                return web.json_response({"error": "bad_request", "message": "Missing image_b64"}, status=400)
+        elif text is None:
             return web.json_response({"error": "bad_request", "message": "Missing text"}, status=400)
         principal = request[PRINCIPAL_KEY]
         entry = await self.clipboard.set_clipboard(
-            str(text),
+            str(text or "[Image]"),
+            kind=kind,
+            image_b64=image_b64 if kind == "image" else None,
             source_id=body.get("source_id") or principal["id"],
             source_name=body.get("source_name") or principal["name"],
             update_system=True,
@@ -1613,13 +1709,14 @@ class MacHubServer:
         return web.json_response({"auto_sync": self.clipboard.auto_sync})
 
     def _register_mac_rpc_handlers(self, rpc: RpcPeer, peer: PairedPeer) -> None:
-        register_storage_handlers(rpc, self.storage)
+        register_storage_handlers(rpc, self.storage, is_readonly=lambda: self._is_peer_readonly(peer.peer_id))
 
         async def device_info(params: dict[str, Any]) -> Any:
             return {
                 "device_id": self.identity.device_id,
                 "device_name": self.identity.device_name,
                 "platform": self.identity.platform,
+                "readonly": self._is_peer_readonly(peer.peer_id),
                 "roots": self.storage.list_roots_entries(),
             }
 
@@ -1631,8 +1728,12 @@ class MacHubServer:
             }
 
         async def clip_set(params: dict[str, Any]) -> Any:
+            kind = str(params.get("kind") or "text")
+            image_b64 = params.get("image_b64")
             entry = await self.clipboard.set_clipboard(
-                str(params.get("text", "")),
+                str(params.get("text", "[Image]" if kind == "image" else "")),
+                kind=kind,
+                image_b64=image_b64 if isinstance(image_b64, str) and kind == "image" else None,
                 source_id=peer.peer_id,
                 source_name=peer.name,
                 update_system=True,
@@ -1641,8 +1742,20 @@ class MacHubServer:
             return {"entry": entry.to_dict()}
 
         async def on_clip_notify(params: dict[str, Any]) -> None:
+            kind = str(params.get("kind") or "text")
+            image_b64 = params.get("image_b64")
             text = params.get("text")
-            if text is not None:
+            if kind == "image" and isinstance(image_b64, str) and image_b64:
+                await self.clipboard.set_clipboard(
+                    str(text or "[Image]"),
+                    kind="image",
+                    image_b64=image_b64,
+                    source_id=peer.peer_id,
+                    source_name=peer.name,
+                    update_system=True,
+                    broadcast=True,
+                )
+            elif text is not None:
                 await self.clipboard.set_clipboard(
                     str(text),
                     source_id=peer.peer_id,
@@ -1733,6 +1846,8 @@ class MacHubServer:
                         "mac_id": self.identity.device_id,
                         "mac_name": self.identity.device_name,
                         "e2ee": e2ee_key is not None,
+                        "readonly": peer_obj.readonly,
+                        "tls_cert_sha256": self.tls_cert_sha256,
                     }
                 )
             )
@@ -1848,6 +1963,8 @@ class MacHubServer:
                         "mac_id": self.identity.device_id,
                         "mac_name": self.identity.device_name,
                         "e2ee": e2ee_key is not None,
+                        "readonly": peer.readonly,
+                        "tls_cert_sha256": self.tls_cert_sha256,
                     }
                 )
             )
@@ -1896,11 +2013,13 @@ class MacHubServer:
             "ok": True,
             "role": "peer",
             "peer": peer.public_dict(),
+            "readonly": peer.readonly,
             "auth_token": auth_token,
             "mac_id": self.identity.device_id,
             "mac_name": self.identity.device_name,
             "mac_pub_b64": self.identity.ecdh_public_b64,
             "lan_urls": self.get_lan_urls(),
+            "tls_cert_sha256": self.tls_cert_sha256,
             "relay_url": self._effective_relay_url(),
         }
 

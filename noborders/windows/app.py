@@ -9,8 +9,10 @@ folder sharing, relay settings, telemetry strip, and shared clipboard.
 from __future__ import annotations
 
 import asyncio
+import base64
 import ctypes
 import importlib
+import io
 import json
 import sys
 import tempfile
@@ -23,9 +25,11 @@ from typing import Any, Callable, Coroutine, Optional
 import qrcode
 from PIL import Image, ImageDraw
 
-from ..core.config import MacConfig, RootSpec, default_host_roots, default_state_dir
-from ..core.discovery import get_local_ipv4_interfaces
+from ..core.config import MacConfig, PhoneAgentConfig, RootSpec, default_host_roots, default_state_dir
+from ..core.discovery import discover_lan_macs, get_local_ipv4_interfaces
+from ..core.rpc import write_remote_file_bytes
 from ..mac.server import WEB_STATIC_DIR, MacHubServer
+from ..phone.agent import PhonePeerAgent
 
 THEME = {
     "obsidian": "#110F0D",
@@ -64,6 +68,8 @@ class DesktopSettings:
     public_relay_url: str = ""
     device_name: str = ""
     auto_mount_finder: bool = True
+    minimize_to_tray: bool = True
+    run_at_startup: bool = False
     custom_roots: list[CustomRootEntry] = field(default_factory=list)
 
     @classmethod
@@ -96,6 +102,8 @@ class DesktopSettings:
                 public_relay_url=str(raw.get("public_relay_url", "") or ""),
                 device_name=str(raw.get("device_name", "") or ""),
                 auto_mount_finder=bool(raw.get("auto_mount_finder", True)),
+                minimize_to_tray=bool(raw.get("minimize_to_tray", True)),
+                run_at_startup=bool(raw.get("run_at_startup", False)),
                 custom_roots=roots,
             )
         except Exception:
@@ -108,6 +116,59 @@ class DesktopSettings:
         payload = asdict(self)
         path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
         return path
+
+
+_WIN_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+
+def windows_startup_command(executable: Optional[str] = None, frozen: Optional[bool] = None) -> str:
+    exe = executable or sys.executable
+    is_frozen = getattr(sys, "frozen", False) if frozen is None else frozen
+    if is_frozen:
+        return f'"{exe}"'
+    return f'"{exe}" -m noborders.windows.app'
+
+
+def is_windows_startup_enabled(app_name: str = "NoBorders") -> bool:
+    if sys.platform != "win32":
+        return False
+    try:
+        import winreg  # type: ignore[import-not-found]
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _WIN_RUN_KEY, 0, winreg.KEY_READ) as key:
+            val, _ = winreg.QueryValueEx(key, app_name)
+            return bool(val)
+    except OSError:
+        return False
+
+
+def set_windows_startup(
+    enabled: bool,
+    *,
+    app_name: str = "NoBorders",
+    command: Optional[str] = None,
+) -> bool:
+    if sys.platform != "win32":
+        return False
+    try:
+        import winreg  # type: ignore[import-not-found]
+
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, _WIN_RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+            if enabled:
+                winreg.SetValueEx(key, app_name, 0, winreg.REG_SZ, command or windows_startup_command())
+            else:
+                try:
+                    winreg.DeleteValue(key, app_name)
+                except FileNotFoundError:
+                    pass
+        return True
+    except OSError:
+        return False
+
+
+def select_qr_lan_urls(lan_urls: list[str]) -> list[str]:
+    http_urls = [u for u in lan_urls if str(u).startswith("http://")]
+    return http_urls or list(lan_urls)
 
 
 def build_qr_pil_image(text: str, size: int = 232) -> Image.Image:
@@ -256,6 +317,7 @@ class HubController:
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._thread: Optional[threading.Thread] = None
         self._hub: Optional[MacHubServer] = None
+        self._peer_agent: Optional[PhonePeerAgent] = None
         self._ready_ev = threading.Event()
         self._lock = threading.Lock()
         self.last_error: Optional[str] = None
@@ -295,6 +357,12 @@ class HubController:
         hub = MacHubServer(self._build_config())
         try:
             loop.run_until_complete(hub.start())
+            client_dir = self.state_dir / "client"
+            if (client_dir / "pairing.json").exists():
+                agent = self._build_peer_agent(hub)
+                if agent.pairing.get("auth_token"):
+                    self._peer_agent = agent
+                    loop.run_until_complete(agent.start())
             with self._lock:
                 self._hub = hub
                 self.last_error = None
@@ -305,13 +373,61 @@ class HubController:
             self._ready_ev.set()
         finally:
             try:
+                if self._peer_agent is not None:
+                    loop.run_until_complete(self._peer_agent.stop())
+            except Exception:
+                pass
+            try:
                 if self._hub is not None:
                     loop.run_until_complete(self._hub.stop())
             except Exception:
                 pass
             with self._lock:
+                self._peer_agent = None
                 self._hub = None
             loop.close()
+
+    def _build_peer_agent(
+        self,
+        hub: Optional[MacHubServer] = None,
+        *,
+        mac_url: Optional[str] = None,
+        relay_url: Optional[str] = None,
+        mac_device_id: Optional[str] = None,
+    ) -> PhonePeerAgent:
+        async def _on_remote_clip(entry: dict[str, Any]) -> None:
+            if hub is None or not entry:
+                return
+            kind = str(entry.get("kind") or "text")
+            if kind == "image" and entry.get("image_b64"):
+                await hub.clipboard.set_clipboard(
+                    str(entry.get("text") or "[Image]"),
+                    kind="image",
+                    image_b64=str(entry["image_b64"]),
+                    source_id=str(entry.get("source_id") or "remote"),
+                    source_name=str(entry.get("source_name") or "Remote Device"),
+                    update_system=True,
+                    broadcast=False,
+                )
+            elif entry.get("text"):
+                await hub.clipboard.set_clipboard(
+                    str(entry["text"]),
+                    source_id=str(entry.get("source_id") or "remote"),
+                    source_name=str(entry.get("source_name") or "Remote Device"),
+                    update_system=True,
+                    broadcast=False,
+                )
+
+        cfg = PhoneAgentConfig(
+            state_dir=self.state_dir / "client",
+            roots=_roots_from_settings(self.settings),
+            lan_urls=[mac_url] if mac_url else [],
+            relay_url=(relay_url or self.settings.relay_url or "").strip() or None,
+            mac_device_id=(mac_device_id or "").strip() or None,
+        )
+        if self.settings.device_name.strip():
+            cfg.device_name = self.settings.device_name.strip()
+        return PhonePeerAgent(cfg, on_clipboard=_on_remote_clip)
 
     def stop(self) -> None:
         loop = self._loop
@@ -354,10 +470,21 @@ class HubController:
                 "relay_url": self.settings.relay_url.strip() or None,
                 "relay_connected": False,
                 "auto_mount_finder": self.settings.auto_mount_finder,
+                "linked_remote": None,
             }
 
         async def _collect(h: MacHubServer) -> dict[str, Any]:
             ifaces = [{"name": i.name, "ip": i.ip, "kind": i.kind} for i in get_local_ipv4_interfaces()]
+            agent = self._peer_agent
+            linked_remote = None
+            if agent is not None and agent.pairing.get("auth_token"):
+                linked_remote = {
+                    "mac_id": agent.pairing.get("mac_id"),
+                    "mac_name": agent.pairing.get("mac_name", "Remote PC/Mac"),
+                    "connected": bool(agent.connected_event.is_set()),
+                    "transport": agent.active_transport,
+                    "readonly": bool(agent.readonly),
+                }
             return {
                 "online": True,
                 "error": None,
@@ -375,6 +502,7 @@ class HubController:
                 "relay_url": h._effective_relay_url(),
                 "relay_connected": bool(h.relay_client and h.relay_client.connected),
                 "auto_mount_finder": h.config.auto_mount_finder,
+                "linked_remote": linked_remote,
             }
 
         try:
@@ -395,6 +523,7 @@ class HubController:
                 "relay_url": self.settings.relay_url.strip() or None,
                 "relay_connected": False,
                 "auto_mount_finder": self.settings.auto_mount_finder,
+                "linked_remote": None,
             }
 
 
@@ -794,22 +923,41 @@ def launch_gui() -> None:
         dlg.bind("<Escape>", lambda _e: dlg.destroy())
         reload_roots()
 
-    def open_relay_dialog() -> None:
+    def open_settings_dialog() -> None:
         dlg = tk.Toplevel(root)
-        dlg.title("Cross-Network Relay")
+        dlg.title("NoBorders Settings")
         dlg.configure(bg=THEME["ivory"])
         dlg.transient(root)
         dlg.grab_set()
-        center_dialog(dlg, 500, 260)
+        center_dialog(dlg, 520, 380)
 
         tk.Label(
             dlg,
-            text="Remote Relay URL (different Wi-Fi / 5G networks)",
-            font=(font_family, 11, "bold"),
+            text="PC Display Name (optional)",
+            font=(font_family, 10, "bold"),
             fg=THEME["ink"],
             bg=THEME["ivory"],
-        ).pack(anchor="w", padx=s(18), pady=(s(16), s(6)))
+        ).pack(anchor="w", padx=s(18), pady=(s(16), s(4)))
+        name_var = tk.StringVar(value=controller.settings.device_name)
+        tk.Entry(
+            dlg,
+            textvariable=name_var,
+            font=(font_family, 10),
+            bg=THEME["white"],
+            fg=THEME["ink"],
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=THEME["border_strong"],
+            highlightcolor=THEME["brown"],
+        ).pack(fill="x", padx=s(18), pady=(0, s(12)), ipady=s(4))
 
+        tk.Label(
+            dlg,
+            text="Remote Relay URL (optional, for cross-network access)",
+            font=(font_family, 10, "bold"),
+            fg=THEME["ink"],
+            bg=THEME["ivory"],
+        ).pack(anchor="w", padx=s(18), pady=(2, s(4)))
         relay_var = tk.StringVar(value=controller.settings.relay_url)
         tk.Entry(
             dlg,
@@ -823,41 +971,57 @@ def launch_gui() -> None:
             highlightcolor=THEME["brown"],
         ).pack(fill="x", padx=s(18), pady=(0, s(12)), ipady=s(4))
 
-        tk.Label(
-            dlg,
-            text="PC Display Name (optional)",
-            font=(font_family, 10, "bold"),
-            fg=THEME["ink"],
-            bg=THEME["ivory"],
-        ).pack(anchor="w", padx=s(18), pady=(2, s(6)))
-        name_var = tk.StringVar(value=controller.settings.device_name)
-        tk.Entry(
-            dlg,
-            textvariable=name_var,
-            font=(font_family, 10),
-            bg=THEME["white"],
-            fg=THEME["ink"],
-            relief="flat",
-            highlightthickness=1,
-            highlightbackground=THEME["border_strong"],
-            highlightcolor=THEME["brown"],
-        ).pack(fill="x", padx=s(18), pady=(0, s(16)), ipady=s(4))
+        tray_var = tk.BooleanVar(value=controller.settings.minimize_to_tray)
+        startup_val = is_windows_startup_enabled() if sys.platform == "win32" else controller.settings.run_at_startup
+        startup_var = tk.BooleanVar(value=startup_val)
+
+        for label_txt, var_obj in (
+            ("Auto-open Windows File Explorer when a device links", auto_mount_var),
+            ("Keep running in System Tray when window is closed", tray_var),
+            ("Start NoBorders automatically when Windows starts", startup_var),
+        ):
+            tk.Checkbutton(
+                dlg,
+                text=label_txt,
+                variable=var_obj,
+                font=(font_family, 9, "bold"),
+                fg=THEME["ink"],
+                bg=THEME["ivory"],
+                activebackground=THEME["ivory"],
+                selectcolor=THEME["white"],
+                highlightthickness=0,
+                cursor="hand2",
+            ).pack(anchor="w", padx=s(18), pady=(s(2), s(4)))
 
         def save_and_restart() -> None:
-            controller.settings.relay_url = relay_var.get().strip()
-            controller.settings.public_relay_url = controller.settings.relay_url
-            controller.settings.device_name = name_var.get().strip()
+            new_relay = relay_var.get().strip()
+            new_name = name_var.get().strip()
+            restart_needed = (
+                new_relay != controller.settings.relay_url.strip()
+                or new_name != controller.settings.device_name.strip()
+            )
+            controller.settings.relay_url = new_relay
+            controller.settings.public_relay_url = new_relay
+            controller.settings.device_name = new_name
+            controller.settings.auto_mount_finder = bool(auto_mount_var.get())
+            controller.settings.minimize_to_tray = bool(tray_var.get())
+            controller.settings.run_at_startup = bool(startup_var.get())
             controller.settings.save(controller.state_dir)
+            if sys.platform == "win32":
+                set_windows_startup(controller.settings.run_at_startup)
             dlg.destroy()
-            controller.restart()
+            if restart_needed:
+                controller.restart()
+                show_toast("Hub restarted with updated settings")
+            else:
+                on_toggle_auto_mount()
             refresh_ui_now()
-            show_toast("Hub restarted with updated settings")
 
         btns = tk.Frame(dlg, bg=THEME["ivory"])
-        btns.pack(fill="x", padx=s(18), pady=(0, s(14)))
+        btns.pack(fill="x", padx=s(18), pady=(s(12), s(14)))
         styled_button(
             btns,
-            text="Save & Restart Hub",
+            text="Save Settings",
             command=save_and_restart,
             bg=THEME["brown"],
             fg=THEME["white"],
@@ -874,19 +1038,262 @@ def launch_gui() -> None:
         ).pack(side="right", padx=(0, s(8)))
         dlg.bind("<Escape>", lambda _e: dlg.destroy())
 
+    def open_link_pc_dialog() -> None:
+        dlg = tk.Toplevel(root)
+        dlg.title("Link Another PC or Mac")
+        dlg.configure(bg=THEME["ivory"])
+        dlg.transient(root)
+        dlg.grab_set()
+        center_dialog(dlg, 520, 410)
+
+        tk.Label(
+            dlg,
+            text="Connect this PC to another NoBorders Hub",
+            font=(font_family, 12, "bold"),
+            fg=THEME["ink"],
+            bg=THEME["ivory"],
+        ).pack(anchor="w", padx=s(18), pady=(s(16), s(4)))
+        tk.Label(
+            dlg,
+            text="Both devices share folders and clipboard directly with end-to-end encryption.",
+            font=(font_family, 9),
+            fg=THEME["muted"],
+            bg=THEME["ivory"],
+        ).pack(anchor="w", padx=s(18), pady=(0, s(10)))
+
+        linked = state["snapshot"].get("linked_remote")
+        if linked:
+            card = tk.Frame(
+                dlg,
+                bg=THEME["white"],
+                highlightbackground=THEME["border"],
+                highlightthickness=1,
+                padx=s(12),
+                pady=s(10),
+            )
+            card.pack(fill="x", padx=s(18), pady=(0, s(10)))
+            st_txt = f"Connected via {str(linked.get('transport') or 'LAN').upper()}" if linked.get("connected") else "Reconnecting..."
+            if linked.get("readonly"):
+                st_txt += " · View Only"
+            tk.Label(
+                card,
+                text=f"Linked to {linked.get('mac_name', 'Hub')}  ({st_txt})",
+                font=(font_family, 10, "bold"),
+                fg=THEME["ink"],
+                bg=THEME["white"],
+            ).pack(side="left")
+
+            def do_unlink_remote() -> None:
+                async def _unlink(h: MacHubServer) -> None:
+                    if controller._peer_agent is not None:
+                        await controller._peer_agent.stop()
+                        controller._peer_agent = None
+                    pfile = controller.state_dir / "client" / "pairing.json"
+                    if pfile.exists():
+                        pfile.unlink(missing_ok=True)
+
+                controller.submit(_unlink)
+                dlg.destroy()
+                refresh_ui_now()
+                show_toast("Disconnected from remote Hub")
+
+            styled_button(
+                card,
+                text="Disconnect",
+                command=do_unlink_remote,
+                bg=THEME["danger_soft"],
+                fg=THEME["danger"],
+                hover_bg=THEME["linen_hover"],
+                font_size=9,
+                padx=10,
+                pady=4,
+            ).pack(side="right")
+
+        url_row = tk.Frame(dlg, bg=THEME["ivory"])
+        url_row.pack(fill="x", padx=s(18), pady=(s(4), s(4)))
+        tk.Label(
+            url_row,
+            text="Host URL (LAN IP or http://...)",
+            font=(font_family, 9, "bold"),
+            fg=THEME["ink"],
+            bg=THEME["ivory"],
+        ).pack(side="left")
+
+        url_var = tk.StringVar(value="")
+        pin_var = tk.StringVar(value="")
+        relay_peer_var = tk.StringVar(value=controller.settings.relay_url)
+        mac_id_var = tk.StringVar(value="")
+
+        def scan_nearby() -> None:
+            my_id = state["snapshot"].get("mac_id")
+            found = [h for h in discover_lan_macs(timeout=0.9) if h.get("device_id") != my_id]
+            if not found:
+                show_toast("No other NoBorders Hubs found on LAN")
+                return
+            hub0 = found[0]
+            urls = hub0.get("lan_urls") or []
+            pick = next((u for u in urls if u.startswith("http://")), urls[0] if urls else "")
+            if not pick and hub0.get("responder_ip") and hub0.get("port"):
+                pick = f"http://{hub0['responder_ip']}:{hub0['port']}"
+            if pick:
+                url_var.set(pick)
+                show_toast(f"Found {hub0.get('device_name', 'Hub')}")
+
+        styled_button(
+            url_row,
+            text="Scan Nearby",
+            command=scan_nearby,
+            bg=THEME["brown_soft"],
+            fg=THEME["brown"],
+            hover_bg=THEME["linen_hover"],
+            font_size=8,
+            padx=9,
+            pady=3,
+        ).pack(side="right")
+
+        tk.Entry(
+            dlg,
+            textvariable=url_var,
+            font=mono_font,
+            bg=THEME["white"],
+            fg=THEME["ink"],
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=THEME["border_strong"],
+            highlightcolor=THEME["brown"],
+        ).pack(fill="x", padx=s(18), pady=(0, s(8)), ipady=s(4))
+
+        tk.Label(
+            dlg,
+            text="6-Digit PIN (from the other Hub)",
+            font=(font_family, 9, "bold"),
+            fg=THEME["ink"],
+            bg=THEME["ivory"],
+        ).pack(anchor="w", padx=s(18), pady=(2, s(4)))
+        tk.Entry(
+            dlg,
+            textvariable=pin_var,
+            font=mono_font,
+            bg=THEME["white"],
+            fg=THEME["ink"],
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=THEME["border_strong"],
+            highlightcolor=THEME["brown"],
+        ).pack(fill="x", padx=s(18), pady=(0, s(8)), ipady=s(4))
+
+        tk.Label(
+            dlg,
+            text="Or Relay URL & Host ID (when on different Wi-Fi networks)",
+            font=(font_family, 9, "bold"),
+            fg=THEME["muted"],
+            bg=THEME["ivory"],
+        ).pack(anchor="w", padx=s(18), pady=(4, s(4)))
+        relay_pair_row = tk.Frame(dlg, bg=THEME["ivory"])
+        relay_pair_row.pack(fill="x", padx=s(18), pady=(0, s(12)))
+        tk.Entry(
+            relay_pair_row,
+            textvariable=relay_peer_var,
+            font=mono_font,
+            bg=THEME["white"],
+            fg=THEME["ink"],
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=THEME["border_strong"],
+            highlightcolor=THEME["brown"],
+        ).pack(side="left", fill="x", expand=True, ipady=s(4))
+        tk.Entry(
+            relay_pair_row,
+            textvariable=mac_id_var,
+            width=14,
+            font=mono_font,
+            bg=THEME["white"],
+            fg=THEME["ink"],
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=THEME["border_strong"],
+            highlightcolor=THEME["brown"],
+        ).pack(side="left", padx=(s(8), 0), ipady=s(4))
+
+        def do_connect() -> None:
+            pin_clean = pin_var.get().replace(" ", "").strip()
+            mac_u = url_var.get().strip() or None
+            rel_u = relay_peer_var.get().strip() or None
+            mid = mac_id_var.get().strip() or None
+            if not pin_clean:
+                messagebox.showwarning("Link PC / Mac", "Enter the 6-digit pairing PIN.")
+                return
+            if not mac_u and not (rel_u and mid):
+                messagebox.showwarning("Link PC / Mac", "Click Scan Nearby, enter Host URL, or enter Relay URL + Host ID.")
+                return
+
+            async def _pair(h: MacHubServer) -> dict[str, Any]:
+                if controller._peer_agent is not None:
+                    await controller._peer_agent.stop()
+                agent = controller._build_peer_agent(h, mac_url=mac_u, relay_url=rel_u, mac_device_id=mid)
+                saved = await agent.pair(
+                    mac_url=mac_u,
+                    relay_url=rel_u,
+                    mac_id=mid,
+                    pin=pin_clean,
+                )
+                controller._peer_agent = agent
+                await agent.start()
+                return saved
+
+            try:
+                saved = controller.submit(_pair, timeout=15.0)
+                dlg.destroy()
+                refresh_ui_now()
+                show_toast(f"Linked to {saved.get('mac_name', 'Remote Hub')}")
+            except Exception as exc:
+                messagebox.showerror("Link PC / Mac", str(exc))
+
+        btns = tk.Frame(dlg, bg=THEME["ivory"])
+        btns.pack(fill="x", padx=s(18), pady=(s(4), s(14)))
+        styled_button(
+            btns,
+            text="Connect",
+            command=do_connect,
+            bg=THEME["brown"],
+            fg=THEME["white"],
+            hover_bg=THEME["brown_hover"],
+        ).pack(side="right")
+        styled_button(
+            btns,
+            text="Close",
+            command=dlg.destroy,
+            bg=THEME["linen"],
+            fg=THEME["ink"],
+            hover_bg=THEME["linen_hover"],
+            bold=False,
+        ).pack(side="right", padx=(0, s(8)))
+        dlg.bind("<Escape>", lambda _e: dlg.destroy())
+
     def open_web_ui() -> None:
         port = state["snapshot"].get("port") or 8765
         webbrowser.open(f"http://127.0.0.1:{port}")
 
     styled_button(
         actions_frame,
-        text="Relay",
-        command=open_relay_dialog,
+        text="Link PC / Mac",
+        command=open_link_pc_dialog,
         bg=THEME["charcoal"],
         fg=THEME["white"],
         hover_bg=THEME["charcoal_hover"],
         font_size=9,
-        padx=11,
+        padx=10,
+        pady=5,
+    ).pack(side="left", padx=(s(6), 0))
+    styled_button(
+        actions_frame,
+        text="Settings",
+        command=open_settings_dialog,
+        bg=THEME["charcoal"],
+        fg=THEME["white"],
+        hover_bg=THEME["charcoal_hover"],
+        font_size=9,
+        padx=10,
         pady=5,
     ).pack(side="left", padx=(s(6), 0))
     styled_button(
@@ -897,7 +1304,7 @@ def launch_gui() -> None:
         fg=THEME["white"],
         hover_bg=THEME["charcoal_hover"],
         font_size=9,
-        padx=11,
+        padx=10,
         pady=5,
     ).pack(side="left", padx=(s(6), 0))
     styled_button(
@@ -1051,7 +1458,7 @@ def launch_gui() -> None:
     iface_var = tk.StringVar(value="")
 
     def cycle_interface() -> None:
-        lan_urls = state["snapshot"].get("lan_urls") or []
+        lan_urls = select_qr_lan_urls(state["snapshot"].get("lan_urls") or [])
         if not lan_urls:
             return
         state["selected_lan_idx"] = (state["selected_lan_idx"] + 1) % len(lan_urls)
@@ -1293,7 +1700,38 @@ def launch_gui() -> None:
         hist = state["snapshot"].get("clipboard_history") or []
         if not hist:
             return
-        copy_to_clipboard(str(hist[0].get("text", "")), "Copied latest clip")
+        top = hist[0]
+        if top.get("kind") == "image" and top.get("image_b64"):
+            try:
+                raw = base64.b64decode(top["image_b64"])
+
+                async def _copy_img(h: MacHubServer) -> None:
+                    await asyncio.to_thread(h.clipboard._write_system_clipboard_image, raw)
+
+                controller.submit(_copy_img)
+                show_toast("Copied image to Windows clipboard")
+            except Exception as exc:
+                messagebox.showerror("Clipboard", str(exc))
+            return
+        copy_to_clipboard(str(top.get("text", "")), "Copied latest clip")
+
+    def save_latest_clip_image() -> None:
+        hist = state["snapshot"].get("clipboard_history") or []
+        if not hist or not hist[0].get("image_b64"):
+            return
+        dest = filedialog.asksaveasfilename(
+            title="Save Clipboard Image",
+            defaultextension=".png",
+            initialfile=f"noborders-clip-{hist[0].get('id', 'image')}.png",
+            filetypes=[("PNG Image", "*.png"), ("All Files", "*.*")],
+        )
+        if not dest:
+            return
+        try:
+            Path(dest).write_bytes(base64.b64decode(hist[0]["image_b64"]))
+            show_toast(f"Saved {Path(dest).name}")
+        except Exception as exc:
+            messagebox.showerror("Save Image", str(exc))
 
     styled_button(
         clip_btn_row,
@@ -1329,6 +1767,21 @@ def launch_gui() -> None:
         pady=5,
     ).pack(side="left", padx=(s(8), 0))
 
+    clip_img_bar = tk.Frame(clip_card, bg=THEME["ivory"], highlightbackground=THEME["border"], highlightthickness=1, padx=s(8), pady=s(6))
+    clip_img_preview = tk.Label(clip_img_bar, bg=THEME["ivory"])
+    clip_img_preview.pack(side="left")
+    styled_button(
+        clip_img_bar,
+        text="Save Image…",
+        command=save_latest_clip_image,
+        bg=THEME["brown_soft"],
+        fg=THEME["brown"],
+        hover_bg=THEME["linen_hover"],
+        font_size=9,
+        padx=10,
+        pady=4,
+    ).pack(side="right")
+
     clip_hist_list = tk.Listbox(
         clip_card,
         height=4,
@@ -1350,7 +1803,20 @@ def launch_gui() -> None:
             return
         hist = state["snapshot"].get("clipboard_history") or []
         if sel[0] < len(hist):
-            copy_to_clipboard(str(hist[sel[0]].get("text", "")), "Copied clip from history")
+            item = hist[sel[0]]
+            if item.get("kind") == "image" and item.get("image_b64"):
+                try:
+                    raw = base64.b64decode(item["image_b64"])
+
+                    async def _copy_img(h: MacHubServer) -> None:
+                        await asyncio.to_thread(h.clipboard._write_system_clipboard_image, raw)
+
+                    controller.submit(_copy_img)
+                    show_toast("Copied image to Windows clipboard")
+                except Exception:
+                    pass
+                return
+            copy_to_clipboard(str(item.get("text", "")), "Copied clip from history")
 
     clip_hist_list.bind("<<ListboxSelect>>", on_hist_select)
 
@@ -1367,6 +1833,59 @@ def launch_gui() -> None:
             refresh_ui_now()
         except Exception as exc:
             messagebox.showerror("Explorer Mount", str(exc))
+
+    def send_files_to_peer(peer_id: str, name: str) -> None:
+        chosen = filedialog.askopenfilenames(title=f"Send Files to {name}")
+        if not chosen:
+            return
+        paths = [Path(p) for p in chosen if Path(p).is_file()]
+        if not paths:
+            return
+
+        async def _send_bg(h: MacHubServer) -> int:
+            conn = h.connected_peers.get(peer_id)
+            if conn is None:
+                raise RuntimeError(f"{name} is not connected")
+            roots_res = await conn.rpc.call("fs.list", {"path": ""})
+            entries = roots_res.get("entries") or []
+            writable = [e for e in entries if e.get("is_dir") and not e.get("readonly")]
+            if not writable:
+                raise RuntimeError(f"{name} has no writable shared folder")
+            dest_root = str(writable[0].get("path") or "shared").strip("/") or "shared"
+            sent = 0
+            for fp in paths:
+                raw = await asyncio.to_thread(fp.read_bytes)
+                await write_remote_file_bytes(conn.rpc, f"{dest_root}/{fp.name}", raw)
+                sent += 1
+            return sent
+
+        def _worker() -> None:
+            try:
+                cnt = controller.submit(_send_bg, timeout=300.0)
+                root.after(0, lambda: show_toast(f"Sent {cnt} file(s) to {name}"))
+            except Exception as exc:
+                msg = str(exc)
+                root.after(0, lambda: messagebox.showerror("Send Files", msg))
+
+        show_toast(f"Sending {len(paths)} file(s) to {name}...")
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def toggle_peer_access(peer_id: str, name: str, currently_readonly: bool) -> None:
+        new_ro = not currently_readonly
+
+        async def _set_access(h: MacHubServer) -> None:
+            h.pair_store.set_peer_readonly(peer_id, new_ro)
+            conn = h.connected_peers.get(peer_id)
+            if conn is not None:
+                await conn.rpc.notify("peer.access_changed", {"readonly": new_ro})
+            await h._broadcast_browser_event("peers.changed", {"peers": h._peers_payload()})
+
+        try:
+            controller.submit(_set_access)
+            refresh_ui_now()
+            show_toast(f"{name}: {'View Only' if new_ro else 'Full Access'}")
+        except Exception as exc:
+            messagebox.showerror("Device Access", str(exc))
 
     def revoke_peer(peer_id: str, name: str) -> None:
         if not messagebox.askyesno("Disconnect Device", f"Unlink {name}?"):
@@ -1392,7 +1911,7 @@ def launch_gui() -> None:
                 fg=THEME["white"] if active else THEME["ink"],
             )
 
-        lan_urls = snap.get("lan_urls") or []
+        lan_urls = select_qr_lan_urls(snap.get("lan_urls") or [])
         ifaces = snap.get("interfaces") or []
         selected_url: Optional[str] = None
         if lan_urls:
@@ -1487,15 +2006,17 @@ def launch_gui() -> None:
             sub_parts = ["Online" if connected else "Offline"]
             if connected and p.get("transport"):
                 sub_parts.append(str(p.get("transport")).upper())
-            if p.get("finder_mounted") and p.get("finder_path"):
-                sub_parts.append(f"Mounted {p['finder_path']}")
-            elif p.get("finder_error"):
-                sub_parts.append(str(p["finder_error"]))
+            ro_flag = bool(p.get("readonly"))
+            sub_parts.append("View Only" if ro_flag else "Full Access")
+            if p.get("finder_mounted") and p.get("mounted_path"):
+                sub_parts.append(f"Mounted {p['mounted_path']}")
+            elif p.get("mount_error"):
+                sub_parts.append(str(p["mount_error"]))
             tk.Label(
                 info,
                 text=" · ".join(sub_parts),
                 font=(font_family, 9),
-                fg=THEME["green"] if p.get("finder_mounted") else (THEME["amber"] if p.get("finder_error") else THEME["muted"]),
+                fg=THEME["green"] if p.get("finder_mounted") else (THEME["amber"] if p.get("mount_error") else THEME["muted"]),
                 bg=row["bg"],
                 wraplength=s(360),
                 justify="left",
@@ -1508,15 +2029,38 @@ def launch_gui() -> None:
             if connected:
                 styled_button(
                     btn_box,
-                    text="Reveal" if p.get("finder_mounted") else "Open in Explorer",
+                    text="Reveal" if p.get("finder_mounted") else "Explorer",
                     command=lambda d=pid: open_peer_explorer(d),
                     bg=THEME["obsidian"],
                     fg=THEME["white"],
                     hover_bg=THEME["charcoal_hover"],
                     font_size=9,
-                    padx=10,
+                    padx=9,
                     pady=4,
                 ).pack(side="left")
+                styled_button(
+                    btn_box,
+                    text="Send Files…",
+                    command=lambda d=pid, n=pname: send_files_to_peer(d, n),
+                    bg=THEME["brown"],
+                    fg=THEME["white"],
+                    hover_bg=THEME["brown_hover"],
+                    font_size=9,
+                    padx=9,
+                    pady=4,
+                ).pack(side="left", padx=(s(6), 0))
+            styled_button(
+                btn_box,
+                text="Full Access" if ro_flag else "View Only",
+                command=lambda d=pid, n=pname, r=ro_flag: toggle_peer_access(d, n, r),
+                bg=THEME["amber_soft"] if ro_flag else THEME["linen"],
+                fg=THEME["amber"] if ro_flag else THEME["ink"],
+                hover_bg=THEME["linen_hover"],
+                font_size=9,
+                bold=False,
+                padx=8,
+                pady=4,
+            ).pack(side="left", padx=(s(6), 0))
             styled_button(
                 btn_box,
                 text="Unlink",
@@ -1532,6 +2076,7 @@ def launch_gui() -> None:
 
     last_peer_sig = ""
     last_clip_sig = ""
+    state["clip_photo"] = None
 
     def refresh_ui_now() -> None:
         nonlocal last_peer_sig, last_clip_sig
@@ -1545,8 +2090,12 @@ def launch_gui() -> None:
             err_banner.pack_forget()
 
         online = bool(snap.get("online"))
+        linked = snap.get("linked_remote")
+        pill_txt = "Online" if online else "Starting..."
+        if linked and linked.get("connected"):
+            pill_txt = f"Online · Linked to {linked.get('mac_name', 'Hub')}"
         status_pill.configure(
-            text="Online" if online else "Starting...",
+            text=pill_txt,
             bg=THEME["green"] if online else THEME["brown"],
         )
         device_lbl.configure(text=f"{snap.get('mac_name', '')}  ·  http://127.0.0.1:{snap.get('port', 8765)}")
@@ -1569,14 +2118,31 @@ def launch_gui() -> None:
             render_peers(peers)
 
         hist = snap.get("clipboard_history") or []
-        clip_sig = json.dumps(hist[:10], sort_keys=True)
+        clip_sig = json.dumps([(h.get("id"), h.get("sha256"), h.get("kind")) for h in hist[:10]], sort_keys=True)
         if clip_sig != last_clip_sig:
             last_clip_sig = clip_sig
+            if hist and hist[0].get("kind") == "image" and hist[0].get("image_b64"):
+                try:
+                    raw = base64.b64decode(hist[0]["image_b64"])
+                    with Image.open(io.BytesIO(raw)) as im:
+                        im_thumb = im.copy()
+                        im_thumb.thumbnail((s(200), s(96)))
+                        clip_photo = ImageTk.PhotoImage(im_thumb)
+                    state["clip_photo"] = clip_photo
+                    clip_img_preview.configure(image=clip_photo)
+                    if not clip_img_bar.winfo_ismapped():
+                        clip_img_bar.pack(fill="x", pady=(0, s(8)), before=clip_hist_list)
+                except Exception:
+                    clip_img_bar.pack_forget()
+            else:
+                clip_img_bar.pack_forget()
+
             clip_hist_list.delete(0, "end")
             for item in hist[:12]:
                 preview = str(item.get("text", "")).replace("\n", " ")[:90]
                 src = str(item.get("source_name", "Device"))
-                clip_hist_list.insert("end", f" [{src}]  {preview}")
+                prefix = "Image · " if item.get("kind") == "image" else ""
+                clip_hist_list.insert("end", f" [{src}]  {prefix}{preview}")
             if hist:
                 clip_source_lbl.configure(text=f"Latest from {hist[0].get('source_name', 'Device')} (click to copy)")
 
@@ -1584,9 +2150,54 @@ def launch_gui() -> None:
         refresh_ui_now()
         root.after(700, tick)
 
-    def on_close() -> None:
+    tray_icon_ref: dict[str, Any] = {"icon": None}
+
+    def quit_app() -> None:
+        ic = tray_icon_ref.get("icon")
+        if ic is not None:
+            try:
+                ic.stop()
+            except Exception:
+                pass
+            tray_icon_ref["icon"] = None
         controller.stop()
-        root.destroy()
+        try:
+            root.destroy()
+        except Exception:
+            pass
+
+    def restore_window() -> None:
+        root.deiconify()
+        root.lift()
+        try:
+            root.focus_force()
+        except Exception:
+            pass
+
+    def setup_tray() -> None:
+        if sys.platform != "win32":
+            return
+        try:
+            import pystray  # type: ignore[import-not-found]
+        except Exception:
+            return
+
+        menu = pystray.Menu(
+            pystray.MenuItem("Open NoBorders", lambda _i, _m: root.after(0, restore_window), default=True),
+            pystray.MenuItem("Copy Pairing PIN", lambda _i, _m: root.after(0, copy_pin)),
+            pystray.MenuItem("Quit NoBorders", lambda _i, _m: root.after(0, quit_app)),
+        )
+        icon = pystray.Icon("NoBorders", build_app_icon_image(64), "NoBorders Hub", menu)
+        tray_icon_ref["icon"] = icon
+        threading.Thread(target=icon.run, name="noborders-tray", daemon=True).start()
+
+    setup_tray()
+
+    def on_close() -> None:
+        if controller.settings.minimize_to_tray and tray_icon_ref.get("icon") is not None:
+            root.withdraw()
+            return
+        quit_app()
 
     root.protocol("WM_DELETE_WINDOW", on_close)
     refresh_ui_now()

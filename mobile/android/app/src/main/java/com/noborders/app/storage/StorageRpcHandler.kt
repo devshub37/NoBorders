@@ -3,6 +3,7 @@ package com.noborders.app.storage
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
@@ -20,6 +21,7 @@ class StorageRpcException(val code: String, val status: Int, message: String) : 
 class StorageRpcHandler(private val context: Context) {
 
     private val imageExts = setOf(".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp")
+    private val videoExts = setOf(".mp4", ".mov", ".m4v", ".mkv", ".webm")
     private val textExts = setOf(
         ".txt", ".md", ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg",
         ".py", ".js", ".ts", ".kt", ".swift", ".java", ".html", ".css", ".xml", ".csv", ".log"
@@ -89,7 +91,7 @@ class StorageRpcHandler(private val context: Context) {
             .put("ctime", mtime)
             .put("mime", mime)
             .put("ext", ext)
-            .put("has_thumb", !isDir && ext in imageExts)
+            .put("has_thumb", !isDir && (ext in imageExts || ext in videoExts))
             .put("editable", editable)
             .put("readonly", false)
     }
@@ -271,26 +273,52 @@ class StorageRpcHandler(private val context: Context) {
 
             "fs.thumbnail" -> {
                 val (_, f) = resolve(params.getString("path"))
-                val maxSize = params.optInt("max_size", 320)
-                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(f.absolutePath, opts)
-                var sample = 1
-                while (opts.outWidth / sample > maxSize * 2 || opts.outHeight / sample > maxSize * 2) {
-                    sample *= 2
+                if (!f.exists() || f.isDirectory) {
+                    throw StorageRpcException("not_found", 404, "File not found")
                 }
-                val bmp = BitmapFactory.decodeFile(
-                    f.absolutePath,
-                    BitmapFactory.Options().apply { inSampleSize = sample }
-                ) ?: throw StorageRpcException("bad_request", 400, "Cannot decode image")
+                val maxSize = params.optInt("max_size", 320).coerceIn(32, 1600)
+                val ext = if (f.extension.isEmpty()) "" else ".${f.extension.lowercase(Locale.ROOT)}"
+                val bmp = if (ext in videoExts) {
+                    val retriever = MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(f.absolutePath)
+                        retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                            ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                            ?: retriever.frameAtTime
+                    } catch (_: Exception) {
+                        null
+                    } finally {
+                        try {
+                            retriever.release()
+                        } catch (_: Exception) {}
+                    } ?: throw StorageRpcException("bad_request", 400, "Cannot extract video thumbnail")
+                } else {
+                    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(f.absolutePath, opts)
+                    var sample = 1
+                    while (opts.outWidth / sample > maxSize * 2 || opts.outHeight / sample > maxSize * 2) {
+                        sample *= 2
+                    }
+                    BitmapFactory.decodeFile(
+                        f.absolutePath,
+                        BitmapFactory.Options().apply { inSampleSize = sample }
+                    ) ?: throw StorageRpcException("bad_request", 400, "Cannot decode image")
+                }
                 val scale = minOf(maxSize.toFloat() / bmp.width, maxSize.toFloat() / bmp.height, 1f)
-                val scaled = Bitmap.createScaledBitmap(
-                    bmp,
-                    (bmp.width * scale).toInt().coerceAtLeast(1),
-                    (bmp.height * scale).toInt().coerceAtLeast(1),
-                    true
-                )
+                val scaled = if (scale < 1f) {
+                    Bitmap.createScaledBitmap(
+                        bmp,
+                        (bmp.width * scale).toInt().coerceAtLeast(1),
+                        (bmp.height * scale).toInt().coerceAtLeast(1),
+                        true
+                    )
+                } else {
+                    bmp
+                }
                 val out = ByteArrayOutputStream()
                 scaled.compress(Bitmap.CompressFormat.JPEG, 82, out)
+                if (scaled !== bmp) bmp.recycle()
+                scaled.recycle()
                 JSONObject()
                     .put("data_b64", Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP))
                     .put("mime", "image/jpeg")

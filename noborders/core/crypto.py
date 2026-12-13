@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import datetime
+import hashlib
 import ipaddress
 import json
 import os
@@ -189,3 +190,11 @@ def ensure_local_tls_cert(
     cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
     san_meta.write_text(json.dumps(desired_state), encoding="utf-8")
     return cert_path, key_path
+
+
+def cert_sha256_fingerprint(cert_path: Path) -> str:
+    """Return lowercase hex SHA-256 fingerprint of a PEM certificate's DER bytes."""
+    pem_bytes = cert_path.read_bytes()
+    cert = x509.load_pem_x509_certificate(pem_bytes)
+    der = cert.public_bytes(serialization.Encoding.DER)
+    return hashlib.sha256(der).hexdigest()

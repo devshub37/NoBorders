@@ -295,3 +295,157 @@ async def test_finder_auto_open_on_connect_and_reconnect(tmp_path: Path, monkeyp
     finally:
         await agent.stop()
         await hub.stop()
+
+
+@pytest.mark.asyncio
+async def test_pinned_tls_readonly_resumable_upload_streaming_and_image_clipboard(tmp_path: Path):
+    import base64
+    from PIL import Image
+    from noborders.core.rpc import stream_remote_file_range, write_remote_file_bytes
+
+    mac_root = tmp_path / "mac_home"
+    mac_root.mkdir()
+    phone_root = tmp_path / "phone_root"
+    phone_root.mkdir()
+
+    # Create a > 6 MB file to exercise 6-way sliding-window multi-chunk transfer
+    big_payload = (b"NoBordersSlidingWindow!" * 300_000)[: 6 * 1024 * 1024 + 777]
+    (mac_root / "large.bin").write_bytes(big_payload)
+
+    hub = MacHubServer(
+        MacConfig(
+            host="127.0.0.1",
+            port=0,
+            tls_port=0,
+            enable_tls=True,
+            discovery_port=0,
+            webdav_port=-1,
+            enable_webdav=False,
+            enable_bonjour=False,
+            enable_clipboard_sync=False,
+            device_name="PinnedHub",
+            state_dir=tmp_path / "mac_state",
+            roots=[RootSpec(id="home", name="Home", path=mac_root)],
+        )
+    )
+    await hub.start()
+    assert hub.bound_tls_port is not None
+    assert hub.tls_cert_sha256 and len(hub.tls_cert_sha256) == 64
+
+    agent = PhonePeerAgent(
+        PhoneAgentConfig(
+            device_name="PinnedPhone",
+            state_dir=tmp_path / "phone_state",
+            roots=[RootSpec(id="internal", name="Phone", path=phone_root)],
+            enable_clipboard_sync=False,
+        ),
+        prefer_lan=True,
+    )
+
+    try:
+        base = f"http://127.0.0.1:{hub.bound_port}"
+        tls_base = f"https://127.0.0.1:{hub.bound_tls_port}"
+        pin = hub.get_pairing_payload()["pin"]
+
+        paired = await agent.pair(pin=pin, mac_url=base)
+        assert paired["tls_cert_sha256"] == hub.tls_cert_sha256
+        assert paired["readonly"] is False
+
+        # Connect strictly over pinned HTTPS/WSS LAN URL
+        agent.pairing["lan_urls"] = [tls_base]
+        agent._save_pairing(agent.pairing)
+        await agent.start()
+        await asyncio.wait_for(agent.connected_event.wait(), timeout=5.0)
+        assert agent.active_transport == "lan"
+        assert agent.rpc is not None
+
+        # Verify wrong cert fingerprint is rejected (MITM protection)
+        bad_agent = PhonePeerAgent(
+            PhoneAgentConfig(device_name="BadPin", state_dir=tmp_path / "bad_state", roots=[RootSpec(id="i", name="I", path=phone_root)], enable_clipboard_sync=False),
+            prefer_lan=True,
+        )
+        bad_agent.pairing = dict(agent.pairing, tls_cert_sha256="0" * 64, lan_urls=[tls_base])
+        async with aiohttp.ClientSession() as probe_sess:
+            assert await bad_agent._probe_one_lan(probe_sess, tls_base, None) is None
+
+        # Multi-chunk sliding-window read & write over pinned encrypted WSS RPC
+        downloaded = bytearray()
+        async for chunk in stream_remote_file_range(agent.rpc, "home/large.bin", 0, len(big_payload) - 1):
+            downloaded.extend(chunk)
+        assert bytes(downloaded) == big_payload
+
+        write_payload = b"WriteBack!" * 350_000
+        await write_remote_file_bytes(agent.rpc, "home/pushed.bin", write_payload)
+        assert (mac_root / "pushed.bin").read_bytes() == write_payload
+
+        # Read-only enforcement via /api/peers/{id}/access (admin allowed, peer blocked)
+        async with aiohttp.ClientSession() as session:
+            async with session.get(f"{base}/api/local/bootstrap") as r:
+                admin_token = (await r.json())["token"]
+            admin_hdrs = {"Authorization": f"Bearer {admin_token}"}
+            peer_hdrs = {"Authorization": f"Bearer {paired['auth_token']}"}
+            pid = agent.identity.device_id
+
+            async with session.post(f"{base}/api/peers/{pid}/access", headers=peer_hdrs, json={"readonly": True}) as r:
+                assert r.status == 403
+
+            async with session.post(f"{base}/api/peers/{pid}/access", headers=admin_hdrs, json={"readonly": True}) as r:
+                assert r.status == 200
+                assert (await r.json())["readonly"] is True
+
+            for _ in range(30):
+                if agent.readonly:
+                    break
+                await asyncio.sleep(0.05)
+            assert agent.readonly is True
+
+            # HTTP mutations rejected with 403 while read & zip continue working
+            async with session.post(f"{base}/api/mac/fs/mkdir", headers=peer_hdrs, json={"path": "home/ro_blocked"}) as r:
+                assert r.status == 403
+            async with session.post(f"{base}/api/mac/fs/zip", headers=peer_hdrs, json={"paths": ["home/pushed.bin"]}) as r:
+                assert r.status == 200
+            # RPC mutation rejected with permission_denied
+            with pytest.raises(Exception):
+                await agent.rpc.call("fs.mkdir", {"path": "home/ro_rpc_blocked"})
+
+            # Re-enable writes -> works again
+            async with session.post(f"{base}/api/peers/{pid}/access", headers=admin_hdrs, json={"readonly": False}) as r:
+                assert r.status == 200
+            for _ in range(30):
+                if not agent.readonly:
+                    break
+                await asyncio.sleep(0.05)
+            await agent.rpc.call("fs.mkdir", {"path": "home/allowed_after_ro"})
+            assert (mac_root / "allowed_after_ro").is_dir()
+
+            # Resumable multipart HTTP upload (first half, then start_offset second half)
+            resumable_data = b"0123456789ABCDEF" * 1024
+            split = 4096
+            f1 = aiohttp.FormData()
+            f1.add_field("file", resumable_data[:split], filename="resumable.bin")
+            async with session.post(f"{base}/api/mac/fs/upload?dir=home", headers=peer_hdrs, data=f1) as r:
+                assert r.status == 200
+            f2 = aiohttp.FormData()
+            f2.add_field("file", resumable_data[split:], filename="resumable.bin")
+            async with session.post(f"{base}/api/mac/fs/upload?dir=home&start_offset={split}", headers=peer_hdrs, data=f2) as r:
+                assert r.status == 200
+            assert (mac_root / "resumable.bin").read_bytes() == resumable_data
+
+            # Image clipboard sync
+            img_buf = io.BytesIO()
+            Image.new("RGB", (24, 24), color=(125, 78, 45)).save(img_buf, format="PNG")
+            img_b64 = base64.b64encode(img_buf.getvalue()).decode("ascii")
+            clip_events: list[dict] = []
+            agent.on_clipboard = lambda entry: clip_events.append(entry)
+            await agent.push_clipboard("[Image 24x24]", kind="image", image_b64=img_b64)
+            latest = hub.clipboard.latest()
+            assert latest is not None and latest.kind == "image" and latest.image_b64 == img_b64
+
+            async with session.get(f"{base}/api/clipboard", headers=admin_hdrs) as r:
+                assert r.status == 200
+                clip_json = await r.json()
+                assert clip_json["latest"]["kind"] == "image"
+                assert clip_json["latest"]["image_b64"] == img_b64
+    finally:
+        await agent.stop()
+        await hub.stop()

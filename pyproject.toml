@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "noborders"
-version = "0.2.4"
+version = "0.3.0"
 description = "Cross-network bidirectional storage sharing, Finder/Explorer mount, and shared clipboard between Mac, Windows, Android, and iPhone"
 requires-python = ">=3.11"
 dependencies = [
@@ -12,6 +12,7 @@ dependencies = [
   "cryptography>=42.0",
   "qrcode>=7.4",
   "pillow>=10.0",
+  "pystray>=0.19; sys_platform == 'win32'",
 ]
 
 [project.scripts]

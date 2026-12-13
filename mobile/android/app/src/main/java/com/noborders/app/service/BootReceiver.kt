@@ -12,7 +12,11 @@ class BootReceiver : BroadcastReceiver() {
             return
         }
         val prefs = context.getSharedPreferences("noborders_pairing", Context.MODE_PRIVATE)
-        if (prefs.getString("auth_token", null).isNullOrBlank()) {
+        val hasSavedHosts = runCatching {
+            val arr = org.json.JSONArray(prefs.getString("saved_hosts_json", "[]") ?: "[]")
+            arr.length() > 0
+        }.getOrDefault(false)
+        if (!hasSavedHosts && prefs.getString("auth_token", null).isNullOrBlank()) {
             return
         }
         try {
