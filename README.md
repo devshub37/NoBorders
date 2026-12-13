@@ -4,6 +4,7 @@
 
 **Your phone in Finder or Explorer. Your Mac or Windows PC in your pocket. Zero cables, zero cloud limits.**
 
+[![Website](https://img.shields.io/badge/Website-noborders--beta.vercel.app-FDADCA?style=for-the-badge&logo=vercel&logoColor=110F0D)](https://noborders-beta.vercel.app)
 [![macOS App](https://img.shields.io/badge/macOS-NoBorders.app-110F0D?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/devshub37/NoBorders/releases/latest)
 [![Windows App](https://img.shields.io/badge/Windows-NoBorders.zip-1E1A16?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/devshub37/NoBorders/releases/latest)
 [![Android](https://img.shields.io/badge/Android-NoBorders.apk-7D4E2D?style=for-the-badge&logo=android&logoColor=white)](https://github.com/devshub37/NoBorders/releases/latest)
@@ -13,7 +14,7 @@
 
 *Wirelessly browse, stream, preview, edit, and sync files and clipboard between **macOS**, **Windows**, **Android**, and **iOS** — over the same Wi-Fi, mobile hotspot, or completely different networks.*
 
-[Download Latest Release](https://github.com/devshub37/NoBorders/releases/latest) · [Connect in 30s](#-connect-in-30-seconds) · [How It Works](#-how-it-works) · [Speed & Sleep](#-under-the-hood-speed-sleep--security) · [Cross-Network Relay](#-different-wi-fi-or-cellular-relay) · [Build & Dev](#-build--development)
+[Live Website](https://noborders-beta.vercel.app) · [Download Latest Release](https://github.com/devshub37/NoBorders/releases/latest) · [Connect in 30s](#-connect-in-30-seconds) · [How It Works](#-how-it-works) · [Speed & Sleep](#-under-the-hood-speed-sleep--security) · [Cross-Network Relay](#-different-wi-fi-or-cellular-relay) · [Build & Dev](#-build--development)
 
 </div>
 

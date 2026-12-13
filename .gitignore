@@ -20,4 +20,6 @@ NoBorders.app/
 dist/
 build/
 .gravitas/
+.vercel/
+website/.vercel/
 
