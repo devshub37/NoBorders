@@ -15,7 +15,7 @@
   --steel: #7EB5D6;
   --apricot: #F2BD78;
   --sage: #89B886;
-  --grid-paper: #F3EFEA;
+  --grid-paper: #F7F5F2;
   --brown: #7D4E2D;
   --brown-light: #C69A72;
 
@@ -23,11 +23,13 @@
   --font-serif: "Cormorant Garamond", Georgia, serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  /* Border-break scroll animation variables */
+  /* 3D Fence-break scroll & cursor variables */
   --charge: 0;
   --impact: 0;
   --shatter: 0;
   --stage-open: 0;
+  --tilt-x: 0deg;
+  --tilt-y: 0deg;
 
   --nav-bg: rgba(17, 15, 13, 0.84);
   --nav-ink: #F8F5F0;
@@ -496,8 +498,6 @@ button:focus-visible {
   animation: leafWiggle 3.2s ease-in-out infinite;
 }
 
-.border-layer .apple-body,
-.border-layer .apple-leaf,
 .stage-revealed .apple-body,
 .stage-revealed .apple-leaf,
 .faq-banner .apple-body,
@@ -509,7 +509,6 @@ button:focus-visible {
   stroke-linejoin: round;
 }
 
-.border-apple-svg,
 .stage-revealed .char-apple,
 .footer-flyers .char-sway {
   filter: drop-shadow(0 0 12px rgba(255, 255, 255, 0.14)) drop-shadow(0 14px 24px rgba(0, 0, 0, 0.48));
@@ -864,7 +863,7 @@ button:focus-visible {
 }
 
 /* =========================================================
-   BORDER BARRIER LAYER (Finder + Windows Left <-> Apple + Android Right)
+   3D Z-AXIS FENCE LANDING LAYER (Loopsii Drafting Paper + Port Research Type)
    ========================================================= */
 .border-layer {
   position: absolute;
@@ -872,11 +871,10 @@ button:focus-visible {
   z-index: 6;
   overflow: hidden;
   pointer-events: auto;
-  --char-size: clamp(82px, 9.8vw, 134px);
-  --duo-gap: clamp(8px, 1vw, 14px);
-  --duo-w: calc(var(--char-size) * 2 + var(--duo-gap));
-  --actor-rest: clamp(135px, 24vw, 338px);
-  --actor-travel: calc(var(--actor-rest) - var(--duo-w) * 0.45);
+  background: #F7F5F2;
+  --char-3d: clamp(104px, 10.6vw, 146px);
+  --lane-x: clamp(210px, 21vw, 310px);
+  opacity: calc(1 - max(0, var(--shatter) - 0.72) * 3.6);
 }
 
 .border-layer.is-cleared {
@@ -884,228 +882,88 @@ button:focus-visible {
   visibility: hidden;
 }
 
-.arena-side {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 50%;
-  transition: none;
-  will-change: transform, opacity;
-}
-
-.arena-left {
-  left: 0;
-  background:
-    radial-gradient(circle at 30% 60%, rgba(44, 168, 255, 0.18), transparent 58%),
-    linear-gradient(90deg, rgba(255, 255, 255, 0.04) 1px, transparent 1px),
-    linear-gradient(rgba(255, 255, 255, 0.04) 1px, transparent 1px),
-    var(--arena-mac);
-  background-size: 100% 100%, 42px 42px, 42px 42px, 100% 100%;
-  transform: translate3d(calc(var(--shatter) * -106%), 0, 0);
-}
-
-.arena-right {
-  right: 0;
-  background:
-    radial-gradient(circle at 70% 60%, rgba(52, 168, 83, 0.18), transparent 58%),
-    linear-gradient(90deg, rgba(255, 255, 255, 0.04) 1px, transparent 1px),
-    linear-gradient(rgba(255, 255, 255, 0.04) 1px, transparent 1px),
-    var(--arena-android);
-  background-size: 100% 100%, 42px 42px, 42px 42px, 100% 100%;
-  transform: translate3d(calc(var(--shatter) * 106%), 0, 0);
-}
-
-/* Center Architectural Border Wall */
-.border-wall {
-  position: absolute;
-  left: 50%;
-  top: 0;
-  bottom: 0;
-  width: 44px;
-  transform: translateX(-50%);
-  z-index: 4;
-  pointer-events: none;
-}
-
-.wall-half {
-  position: absolute;
-  left: 50%;
-  width: 24px;
-  margin-left: -12px;
-  background: var(--espresso);
-  border: 2.5px solid var(--coral);
-  overflow: hidden;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: 0 0 28px rgba(236, 93, 79, 0.25);
-  will-change: transform, opacity;
-}
-
-.wall-half-top {
-  top: 0;
-  height: 50.5%;
-  border-radius: 0 0 8px 8px;
-  transform: translate3d(calc(var(--shatter) * -60px), calc(var(--shatter) * -110%), 0) rotate(calc(var(--shatter) * -14deg));
-  opacity: calc(1 - var(--shatter) * 1.15);
-}
-
-.wall-half-bottom {
-  bottom: 0;
-  height: 50.5%;
-  border-radius: 8px 8px 0 0;
-  transform: translate3d(calc(var(--shatter) * 60px), calc(var(--shatter) * 110%), 0) rotate(calc(var(--shatter) * 14deg));
-  opacity: calc(1 - var(--shatter) * 1.15);
-}
-
-.wall-stripe {
+/* Loopsii Architectural Frame Lines & Corner Nodes */
+.drafting-chrome {
   position: absolute;
   inset: 0;
-  background: repeating-linear-gradient(
-    -45deg,
-    rgba(236, 93, 79, 0.25) 0 12px,
-    transparent 12px 24px
-  );
-}
-
-.wall-label {
-  position: relative;
-  writing-mode: vertical-rl;
-  transform: rotate(180deg);
-  font-family: var(--font-mono);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.22em;
-  color: var(--pink);
-  background: var(--espresso);
-  padding: 10px 3px;
-}
-
-.wall-core {
-  position: absolute;
-  left: 50%;
-  top: 66%;
-  transform: translate(-50%, -50%);
-  display: grid;
-  place-items: center;
-  z-index: 6;
-}
-
-.wall-seal {
-  padding: 9px 15px;
-  border-radius: 999px;
-  background: var(--coral);
-  color: var(--espresso);
-  border: 3px solid var(--ivory);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  font-weight: 900;
-  letter-spacing: 0.14em;
-  box-shadow: 0 0 24px rgba(236, 93, 79, 0.5);
-  transform: scale(calc(1 + var(--impact) * 0.28 - var(--shatter) * 0.7));
-  opacity: calc(1 - var(--shatter) * 1.4);
-}
-
-.impact-ring {
-  position: absolute;
-  width: 60px;
-  height: 60px;
-  border-radius: 50%;
-  border: 4px solid var(--lime);
-  opacity: calc(var(--impact) * (1 - var(--shatter) * 0.85));
-  transform: scale(calc(0.4 + var(--impact) * 3.8 + var(--shatter) * 2.5));
   pointer-events: none;
-}
-
-.impact-ring-2 {
-  border-color: var(--pink);
-  transform: scale(calc(0.3 + var(--impact) * 2.5 + var(--shatter) * 3.8));
-}
-
-.impact-flash {
-  position: absolute;
-  width: 200px;
-  height: 200px;
-  border-radius: 50%;
-  background: radial-gradient(circle, rgba(166, 255, 128, 0.85) 0%, rgba(253, 173, 202, 0.35) 45%, transparent 72%);
-  opacity: calc(var(--impact) * (1 - var(--shatter)));
-  transform: scale(calc(0.5 + var(--impact) * 2));
-}
-
-.wall-cracks {
-  position: absolute;
-  left: 50%;
-  top: 12%;
-  width: 190px;
-  height: 78%;
-  transform: translateX(-50%);
-  opacity: calc(var(--impact) * 1.1 * (1 - var(--shatter) * 0.9));
-  z-index: 5;
-}
-
-/* 12 Geometric Fracture Shards flying outward on Border Break */
-.wall-shards {
-  position: absolute;
-  left: 50%;
-  top: 66%;
-  width: 0;
-  height: 0;
   z-index: 7;
+  opacity: calc(1 - var(--shatter) * 2);
 }
 
-.shard {
+.frame-line {
   position: absolute;
-  width: 22px;
-  height: 22px;
-  margin: -11px 0 0 -11px;
-  border: 2px solid var(--espresso);
-  opacity: calc(min(1, var(--shatter) * 4) * (1 - var(--shatter) * 0.95));
-  transform: translate3d(calc(var(--sx) * var(--shatter)), calc(var(--sy) * var(--shatter)), 0)
-             rotate(calc(var(--sr) * var(--shatter)))
-             scale(calc(0.5 + var(--shatter) * 0.9));
+  background: rgba(34, 20, 9, 0.16);
 }
 
-.s1 { --sx: -240px; --sy: -210px; --sr: -220deg; background: var(--coral); clip-path: polygon(10% 0, 100% 30%, 40% 100%); }
-.s2 { --sx: 230px; --sy: -240px; --sr: 240deg; background: var(--pink); clip-path: polygon(0 20%, 90% 0, 70% 100%); }
-.s3 { --sx: -310px; --sy: -40px; --sr: -180deg; background: var(--lime); clip-path: polygon(20% 0, 100% 60%, 0 90%); }
-.s4 { --sx: 320px; --sy: 30px; --sr: 195deg; background: var(--coral); clip-path: polygon(0 0, 100% 40%, 30% 100%); }
-.s5 { --sx: -200px; --sy: 180px; --sr: -270deg; background: var(--ivory); clip-path: polygon(15% 0, 95% 25%, 50% 100%, 0 70%); }
-.s6 { --sx: 220px; --sy: 200px; --sr: 260deg; background: var(--lime); clip-path: polygon(0 15%, 100% 0, 80% 95%); }
-.s7 { --sx: -120px; --sy: -310px; --sr: -150deg; background: var(--ivory); clip-path: polygon(30% 0, 100% 50%, 10% 100%); }
-.s8 { --sx: 130px; --sy: -290px; --sr: 165deg; background: var(--coral); clip-path: polygon(0 40%, 85% 0, 100% 90%); }
-.s9 { --sx: -370px; --sy: 95px; --sr: -310deg; background: var(--pink); clip-path: polygon(10% 10%, 100% 25%, 65% 100%); }
-.s10 { --sx: 380px; --sy: -95px; --sr: 300deg; background: var(--ivory); clip-path: polygon(0 0, 90% 35%, 35% 100%); }
-.s11 { --sx: -130px; --sy: 260px; --sr: -200deg; background: var(--coral); clip-path: polygon(25% 0, 100% 70%, 0 100%); }
-.s12 { --sx: 140px; --sy: 270px; --sr: 215deg; background: var(--pink); clip-path: polygon(0 20%, 100% 10%, 70% 100%); }
+.frame-v-left {
+  top: 0;
+  bottom: 0;
+  left: clamp(20px, 3vw, 44px);
+  width: 1px;
+}
 
-/* Compact Left-Aligned Intro Card (keeps center BORDER wall unobstructed) */
+.frame-v-right {
+  top: 0;
+  bottom: 0;
+  right: clamp(20px, 3vw, 44px);
+  width: 1px;
+}
+
+.frame-h-horizon {
+  left: 0;
+  right: 0;
+  top: 41.5%;
+  height: 1px;
+}
+
+.corner-node {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  background: var(--obsidian);
+}
+
+.cn-tl { left: calc(clamp(20px, 3vw, 44px) - 3px); top: calc(41.5% - 3px); }
+.cn-tr { right: calc(clamp(20px, 3vw, 44px) - 3px); top: calc(41.5% - 3px); }
+.cn-bl { left: calc(clamp(20px, 3vw, 44px) - 3px); bottom: 16px; }
+.cn-br { right: calc(clamp(20px, 3vw, 44px) - 3px); bottom: 16px; }
+
+.chrome-label {
+  position: absolute;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: rgba(34, 20, 9, 0.65);
+}
+
+.cl-tl { left: calc(clamp(20px, 3vw, 44px) + 12px); top: calc(41.5% - 20px); }
+.cl-tr { right: calc(clamp(20px, 3vw, 44px) + 12px); top: calc(41.5% - 20px); }
+.cl-bl { left: calc(clamp(20px, 3vw, 44px) + 12px); bottom: 14px; }
+.cl-br { right: calc(clamp(20px, 3vw, 44px) + 12px); bottom: 14px; }
+
+/* Bare Editorial Left Intro Copy (no AI dark glass box!) */
 .border-intro-copy {
   position: absolute;
-  top: clamp(78px, 10vh, 104px);
-  left: clamp(20px, 3.2vw, 48px);
-  transform: translate3d(0, calc(var(--shatter) * -42px), 0);
-  opacity: calc(1 - var(--shatter) * 2.2);
-  width: min(86vw, 336px);
+  top: clamp(76px, 9.2vh, 94px);
+  left: calc(clamp(20px, 3vw, 44px) + 16px);
+  transform: translate3d(0, calc(var(--shatter) * -40px), 0);
+  opacity: calc(1 - var(--shatter) * 2.4);
+  width: min(84vw, 316px);
   text-align: left;
-  z-index: 8;
+  z-index: 9;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 9px;
-  background: rgba(17, 15, 13, 0.88);
-  border: 1.5px solid rgba(255, 255, 255, 0.14);
-  border-radius: 20px;
-  padding: 16px 20px;
-  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.45);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  gap: 7px;
 }
 
 .border-eyebrow {
   display: inline-block;
-  background: var(--espresso);
-  color: var(--lime);
-  border: 1.5px solid rgba(166, 255, 128, 0.35);
+  background: #E9F6DE;
+  color: var(--forest);
+  border: 1.5px solid var(--espresso);
   padding: 4px 10px;
   border-radius: 999px;
   font-family: var(--font-mono);
@@ -1116,24 +974,26 @@ button:focus-visible {
 
 .border-intro-copy h2 {
   margin: 0;
-  font-size: clamp(20px, 1.95vw, 27px);
+  font-size: clamp(24px, 2.25vw, 32px);
   font-weight: 900;
-  line-height: 1.08;
-  letter-spacing: -0.02em;
-  color: var(--ivory);
+  line-height: 1.04;
+  letter-spacing: -0.025em;
+  color: var(--obsidian);
 }
 
 .border-intro-copy h2 .serif-accent {
-  color: var(--pink);
-  font-size: 1.12em;
+  color: var(--coral);
+  font-size: 1.15em;
+  font-weight: 400;
 }
 
 .border-lead {
   margin: 0;
-  font-size: 13px;
+  font-size: 13.5px;
   line-height: 1.48;
-  color: #DDD1C4;
-  max-width: 34ch;
+  color: #554436;
+  max-width: 31ch;
+  font-weight: 500;
 }
 
 .border-cta-row {
@@ -1141,110 +1001,452 @@ button:focus-visible {
   flex-wrap: wrap;
   justify-content: flex-start;
   gap: 8px;
-  margin-top: 2px;
+  margin-top: 4px;
 }
 
 .border-cta-row .pill-hero {
-  padding: 9px 14px;
+  padding: 9px 15px;
   font-size: 12px;
+  border: 1.5px solid var(--obsidian);
+  box-shadow: 3px 3px 0 var(--obsidian);
 }
 
-/* Charging Left (Finder + Windows) & Right (Apple + Android) Teams */
-.border-actor {
+.border-cta-row .pill-hero:hover {
+  box-shadow: 5px 5px 0 var(--obsidian);
+}
+
+/* =========================================================
+   3D PERSPECTIVE SCENE ALONG Z-AXIS
+   ========================================================= */
+.arena-3d {
+  position: absolute;
+  inset: 0;
+  perspective: 780px;
+  perspective-origin: 59% 26%;
+  z-index: 4;
+}
+
+.world-3d {
+  position: absolute;
+  inset: 0;
+  transform-style: preserve-3d;
+  transform:
+    rotateY(calc(var(--tilt-x) * (1 - var(--shatter))))
+    rotateX(calc(var(--tilt-y) * (1 - var(--shatter))));
+  transition: transform 0.14s ease-out;
+}
+
+.floor-3d {
+  position: absolute;
+  left: 46%;
+  top: 54%;
+  width: 2200px;
+  height: 1400px;
+  margin-left: -1100px;
+  margin-top: -700px;
+  transform-style: preserve-3d;
+  transform:
+    translate3d(0, calc(120px + var(--shatter) * 260px), calc(-100px - var(--shatter) * 180px))
+    rotateX(78deg);
+  will-change: transform;
+}
+
+.floor-grid {
+  position: absolute;
+  inset: 0;
+  background-color: #EFEAE3;
+  background-image:
+    linear-gradient(90deg, rgba(236, 93, 79, 0.2) 1px, transparent 1px),
+    linear-gradient(rgba(236, 93, 79, 0.2) 1px, transparent 1px);
+  background-size: 46px 46px;
+  border-top: 2px solid var(--obsidian);
+  transform: translateZ(-2px);
+}
+
+/* Tactile geometric floor blocks matching loopsii.com */
+.floor-tile {
+  position: absolute;
+  transform: translateZ(-1px);
+  opacity: calc(0.85 * (1 - var(--shatter)));
+}
+
+.tile-sky-a { left: 660px; top: 540px; width: 220px; height: 220px; background: #CBE8F8; border-radius: 4px; }
+.tile-sky-b { left: 540px; top: 760px; width: 260px; height: 240px; background: #A6DDF5; border-radius: 4px; }
+.tile-lime-a { left: 1320px; top: 780px; width: 230px; height: 230px; background: #D2F49E; border-radius: 4px; }
+.tile-amber-a { left: 1210px; top: 430px; width: 210px; height: 190px; background: #F5DEC0; border-radius: 4px; }
+.tile-sage-a { left: 1420px; top: 520px; width: 170px; height: 170px; background: #B8CEBA; border-radius: 4px; }
+.tile-pink-a { left: 760px; top: 380px; width: 170px; height: 150px; background: #FADCE7; border-radius: 4px; }
+
+.fence-floor-shadow {
   position: absolute;
   left: 50%;
-  bottom: clamp(44px, 9vh, 96px);
-  width: var(--duo-w);
-  margin-left: calc(var(--duo-w) / -2);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 12px;
-  z-index: 5;
-  will-change: transform, opacity;
-  opacity: calc(1 - max(0, var(--shatter) - 0.35) * 1.6);
+  top: 290px;
+  width: 56px;
+  height: 700px;
+  margin-left: -14px;
+  background: radial-gradient(ellipse at center, rgba(34, 20, 9, 0.28) 0%, transparent 72%);
+  transform: translateZ(0px) skewY(14deg);
+  opacity: calc(1 - var(--shatter) * 1.4);
 }
 
-.border-actor-left {
-  transform: translate3d(calc(-1 * var(--actor-rest) + var(--charge) * var(--actor-travel) - var(--shatter) * 120px), 0, 0)
-             rotate(calc(var(--charge) * 7deg));
-}
-
-.border-actor-right {
-  transform: translate3d(calc(var(--actor-rest) - var(--charge) * var(--actor-travel) + var(--shatter) * 120px), 0, 0)
-             rotate(calc(var(--charge) * -7deg));
-}
-
-.border-duo {
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  gap: var(--duo-gap);
-  width: 100%;
-}
-
-.border-icon-svg {
-  width: var(--char-size);
-  height: auto;
-  flex: 0 0 auto;
-  filter: drop-shadow(0 16px 26px rgba(0, 0, 0, 0.42));
-}
-
-.border-apple-svg {
-  width: calc(var(--char-size) * 0.86);
-}
-
-.border-actor-tag {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  padding: 5px 12px;
-  border-radius: 999px;
-  white-space: nowrap;
-  border: 1.5px solid rgba(255, 255, 255, 0.2);
-}
-
-.tag-finder {
-  background: rgba(28, 141, 255, 0.22);
-  color: #D7ECFF;
-}
-
-.tag-android {
-  background: rgba(52, 168, 83, 0.22);
-  color: #D5F8DE;
-}
-
-.speed-lines {
+/* Flat Shockwaves on the 3D Floor Plane at both Z collision depths */
+.floor-shockwave {
   position: absolute;
-  top: 42%;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  opacity: calc(max(0, var(--charge) - 0.15) * 1.2 * (1 - var(--shatter)));
+  left: 50%;
+  width: 240px;
+  height: 240px;
+  margin: -120px 0 0 -120px;
+  border-radius: 50%;
+  border: 6px solid var(--coral);
+  background: radial-gradient(circle, rgba(236, 93, 79, 0.35), rgba(166, 255, 128, 0.2) 55%, transparent 72%);
+  opacity: calc(var(--impact) * (1 - var(--shatter) * 0.9));
+  transform: translateZ(4px) scale(calc(0.25 + var(--impact) * 1.5 + var(--shatter) * 1.1));
   pointer-events: none;
 }
 
-.speed-lines span {
+.sw-front { top: 750px; }
+.sw-back { top: 455px; border-color: var(--lime); }
+
+/* =========================================================
+   3D ARCHITECTURAL FENCE ALONG THE Z-AXIS
+   ========================================================= */
+.fence-3d {
+  position: absolute;
+  inset: 0;
+  transform-style: preserve-3d;
+  pointer-events: none;
+}
+
+.fence-post {
+  position: absolute;
+  left: 50%;
+  top: calc(var(--pz) * 1px - 166px);
+  width: 26px;
+  height: 166px;
+  margin-left: -13px;
+  transform-style: preserve-3d;
+  transform-origin: center bottom;
+  opacity: calc(1 - max(0, var(--shatter) - 0.45) * 1.85);
+  transform:
+    rotateX(-78deg)
+    translate3d(
+      calc(var(--fx) * var(--shatter)),
+      calc(var(--fy) * var(--shatter)),
+      calc(var(--fz) * var(--shatter))
+    )
+    rotateX(calc(var(--rx) * var(--shatter)))
+    rotateY(calc(var(--ry) * var(--shatter)))
+    rotateZ(calc(var(--rz) * var(--shatter)));
+}
+
+.p-face {
+  position: absolute;
   display: block;
-  height: 4px;
+}
+
+.p-front {
+  inset: 0;
+  background: #2C1D11;
+  border: 2px solid var(--obsidian);
+  transform: translateZ(13px);
+}
+
+.p-side-l {
+  inset: 0;
+  background: #4F3623;
+  border: 2px solid var(--obsidian);
+  transform: rotateY(-90deg) translateZ(13px);
+}
+
+.p-side-r {
+  inset: 0;
+  background: #1A1008;
+  border: 2px solid var(--obsidian);
+  transform: rotateY(90deg) translateZ(13px);
+}
+
+.p-cap {
+  left: 0;
+  top: 0;
+  width: 26px;
+  height: 26px;
+  margin-top: -13px;
+  background: var(--coral);
+  border: 2px solid var(--obsidian);
+  transform: rotateX(90deg);
+}
+
+/* Fence Spans standing out of the floor and extending along Z between Posts */
+.fence-span {
+  position: absolute;
+  left: 50%;
+  top: calc(var(--z0) * 1px - 140px);
+  width: 162px;
+  height: 140px;
+  transform-style: preserve-3d;
+  transform-origin: left center;
+  opacity: calc(1 - max(0, var(--shatter) - 0.35) * 1.6);
+  transform:
+    translate3d(
+      calc(var(--fx) * var(--shatter)),
+      calc(var(--fz) * var(--shatter) * 0.6),
+      calc(var(--fy) * -1 * var(--shatter))
+    )
+    rotateY(-90deg)
+    rotateX(calc(var(--rx) * var(--shatter)))
+    rotateY(calc(var(--ry) * var(--shatter)))
+    rotateZ(calc(var(--rz) * var(--shatter)));
+}
+
+.rail {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  transform-style: preserve-3d;
+  border: 2px solid var(--obsidian);
+}
+
+.rail-top {
+  left: 136px;
+  width: 16px;
+  background: var(--coral);
+}
+
+.rail-mid {
+  left: 80px;
+  width: 14px;
+  background: var(--apricot);
+}
+
+.rail-bot {
+  left: 22px;
+  width: 13px;
+  background: #3A2718;
+}
+
+.rail-cap {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 16px;
+  margin-left: -8px;
+  background: rgba(255, 255, 255, 0.25);
+  border-top: 2px solid var(--obsidian);
+  border-bottom: 2px solid var(--obsidian);
+  transform: rotateY(90deg);
+  display: block;
+}
+
+.pickets {
+  position: absolute;
+  left: 34px;
+  width: 116px;
+  top: 0;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-evenly;
+}
+
+.pickets span {
+  display: block;
+  width: 100%;
+  height: 11px;
+  background: #2C1D11;
+  border-top: 2px solid #63462E;
+  border-bottom: 2px solid var(--obsidian);
+}
+
+.brace {
+  position: absolute;
+  left: 36px;
+  top: 8px;
+  width: 112px;
+  height: 8px;
+  background: var(--ivory);
+  border: 1.5px solid var(--obsidian);
+  transform-origin: center;
+}
+
+.brace-a { top: 44%; transform: rotate(28deg) scaleX(1.1); }
+.brace-b { top: 44%; transform: rotate(-28deg) scaleX(1.1); }
+
+.fence-badge-3d {
+  position: absolute;
+  left: 50%;
+  top: 840px;
+  transform: translate(-50%, 0) rotateX(-78deg) translateY(-194px) scale(calc(1 + var(--impact) * 0.2 - var(--shatter) * 0.7));
+  padding: 5px 12px;
   border-radius: 999px;
-  background: var(--lime);
+  background: var(--coral);
+  color: var(--ivory);
+  border: 2px solid var(--obsidian);
+  box-shadow: 3px 3px 0 var(--obsidian);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  white-space: nowrap;
+  opacity: calc(1 - var(--shatter) * 1.8);
 }
 
-.speed-lines span:nth-child(1) { width: 54px; }
-.speed-lines span:nth-child(2) { width: 78px; background: var(--pink); }
-.speed-lines span:nth-child(3) { width: 42px; }
-
-.speed-lines-left {
-  right: 102%;
-  align-items: flex-end;
+/* =========================================================
+   3D Z-ALIGNED EXTRUDED ICONS (Floor-anchored at Front & Back Z)
+   ========================================================= */
+.icon-slot {
+  position: absolute;
+  left: 50%;
+  width: var(--char-3d);
+  margin-left: calc(var(--char-3d) / -2);
+  transform-style: preserve-3d;
+  opacity: calc(1 - max(0, var(--shatter) - 0.42) * 1.8);
 }
 
-.speed-lines-right {
-  left: 102%;
-  align-items: flex-start;
+.slot-z-front { top: 755px; }
+.slot-z-back { top: 455px; }
+
+.slot-left {
+  transform: translate3d(
+    calc(-1 * var(--lane-x) + var(--charge) * (var(--lane-x) - 64px) - var(--shatter) * 150px),
+    0,
+    calc(var(--shatter) * 80px)
+  );
 }
+
+.slot-right {
+  transform: translate3d(
+    calc(var(--lane-x) - var(--charge) * (var(--lane-x) - 64px) + var(--shatter) * 150px),
+    0,
+    calc(var(--shatter) * 80px)
+  );
+}
+
+.icon-floor-shadow {
+  position: absolute;
+  left: 10%;
+  right: 10%;
+  bottom: -10px;
+  height: 36px;
+  border-radius: 50%;
+  background: radial-gradient(ellipse at center, rgba(34, 20, 9, 0.34) 0%, transparent 72%);
+  transform: translateZ(1px);
+}
+
+.icon-stand {
+  position: relative;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  transform-origin: center bottom;
+  transform-style: preserve-3d;
+}
+
+.icon-stand-left {
+  transform:
+    rotateX(-78deg)
+    rotateY(calc(24deg - var(--charge) * 14deg - var(--shatter) * 28deg))
+    rotateZ(calc(var(--charge) * 8deg - var(--shatter) * 12deg));
+}
+
+.icon-stand-right {
+  transform:
+    rotateX(-78deg)
+    rotateY(calc(-24deg + var(--charge) * 14deg + var(--shatter) * 28deg))
+    rotateZ(calc(var(--charge) * -8deg + var(--shatter) * 12deg));
+}
+
+/* Extruded multi-layer 3D depth slabs */
+.extrude-3d {
+  position: relative;
+  width: 100%;
+  transform-style: preserve-3d;
+}
+
+.extrude-3d .ext-slab {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.extrude-3d .d1 { transform: translateZ(-5px); }
+.extrude-3d .d2 { transform: translateZ(-10px); }
+.extrude-3d .d3 { transform: translateZ(-15px); }
+.extrude-3d .d4 { transform: translateZ(-20px); }
+
+.extrude-3d .ext-front {
+  position: relative;
+  width: 100%;
+  height: auto;
+  transform: translateZ(0px);
+}
+
+.tag-3d {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  padding: 4px 10px;
+  border-radius: 999px;
+  white-space: nowrap;
+  border: 1.5px solid var(--obsidian);
+  transform: translateZ(4px);
+}
+
+.tag-finder {
+  background: #DCEEFF;
+  color: #0D3566;
+}
+
+.tag-android {
+  background: #E2F7E6;
+  color: #103A1B;
+}
+
+/* 3D Broken Planks & Splinters exploding along X/Y/Z on Fence Break */
+.debris-3d {
+  position: absolute;
+  left: 50%;
+  top: 58%;
+  width: 0;
+  height: 0;
+  transform-style: preserve-3d;
+  z-index: 6;
+  pointer-events: none;
+}
+
+.splinter {
+  position: absolute;
+  width: 34px;
+  height: 12px;
+  margin: -6px 0 0 -17px;
+  border: 2px solid var(--obsidian);
+  opacity: calc(min(1, var(--shatter) * 4) * (1 - var(--shatter) * 0.92));
+  transform:
+    translate3d(
+      calc(var(--sx) * var(--shatter)),
+      calc(var(--sy) * var(--shatter)),
+      calc(var(--sz) * var(--shatter))
+    )
+    rotateX(calc(var(--rx) * var(--shatter)))
+    rotateY(calc(var(--ry) * var(--shatter)))
+    rotateZ(calc(var(--rz) * var(--shatter)));
+}
+
+.sp1 { --sx: -240px; --sy: -190px; --sz: 240px; --rx: 220deg; --ry: -160deg; --rz: -90deg; background: var(--coral); }
+.sp2 { --sx: 220px; --sy: -210px; --sz: 260px; --rx: -180deg; --ry: 210deg; --rz: 120deg; background: #2C1D11; }
+.sp3 { --sx: -310px; --sy: 30px; --sz: 190px; --rx: 140deg; --ry: -230deg; --rz: 75deg; background: var(--apricot); }
+.sp4 { --sx: 290px; --sy: 50px; --sz: 220px; --rx: -200deg; --ry: 150deg; --rz: -115deg; background: var(--lime); }
+.sp5 { --sx: -150px; --sy: 180px; --sz: 310px; --rx: 280deg; --ry: 90deg; --rz: 180deg; background: var(--coral); }
+.sp6 { --sx: 170px; --sy: 170px; --sz: 280px; --rx: -240deg; --ry: -120deg; --rz: -140deg; background: var(--pink); }
+.sp7 { --sx: -190px; --sy: -120px; --sz: -160px; --rx: 170deg; --ry: 240deg; --rz: 60deg; background: #4F3623; }
+.sp8 { --sx: 210px; --sy: -140px; --sz: -180px; --rx: -160deg; --ry: -220deg; --rz: -85deg; background: var(--apricot); }
+.sp9 { --sx: -80px; --sy: -280px; --sz: 130px; --rx: 320deg; --ry: 140deg; --rz: 200deg; background: var(--coral); }
+.sp10 { --sx: 95px; --sy: -260px; --sz: 140px; --rx: -290deg; --ry: -170deg; --rz: -185deg; background: var(--lime); }
 
 /* =========================================================
    SECTION 2: CORAL DUAL-ROW MARQUEE
@@ -3037,20 +3239,29 @@ button:focus-visible {
   }
 
   .border-layer {
-    --char-size: clamp(58px, 16vw, 78px);
-    --duo-gap: 6px;
-    --duo-w: calc(var(--char-size) * 2 + var(--duo-gap));
-    --actor-rest: clamp(86px, 24vw, 145px);
-    --actor-travel: calc(var(--actor-rest) - var(--duo-w) * 0.44);
+    --char-3d: clamp(68px, 18vw, 88px);
+    --lane-x: 96px;
+  }
+
+  .arena-3d {
+    perspective: 620px;
+    perspective-origin: 59% 27%;
+  }
+
+  .floor-3d {
+    left: 46%;
+    top: 55%;
+  }
+
+  .chrome-label {
+    font-size: 8.5px;
   }
 
   .border-intro-copy {
-    top: 68px;
-    left: 8px;
-    width: min(calc(50% - 20px), 174px);
-    padding: 10px 11px;
-    border-radius: 16px;
-    gap: 6px;
+    top: 72px;
+    left: 14px;
+    width: min(calc(50% - 22px), 174px);
+    gap: 5px;
   }
 
   .border-eyebrow {
@@ -3061,8 +3272,8 @@ button:focus-visible {
   }
 
   .border-intro-copy h2 {
-    font-size: 16px;
-    line-height: 1.06;
+    font-size: 16.5px;
+    line-height: 1.04;
   }
 
   .border-lead {
@@ -3081,6 +3292,14 @@ button:focus-visible {
     justify-content: space-between;
     padding: 6px 9px;
     font-size: 10px;
+  }
+
+  .slot-z-front { top: 755px; }
+  .slot-z-back { top: 470px; }
+
+  .tag-3d {
+    font-size: 8.5px;
+    padding: 3px 7px;
   }
 
   .stage-actors {
@@ -3120,15 +3339,6 @@ button:focus-visible {
     text-align: center;
     font-size: 12.5px;
     padding: 11px 14px;
-  }
-
-  .border-actor {
-    bottom: 54px;
-  }
-
-  .border-actor-tag {
-    font-size: 9.5px;
-    padding: 4px 8px;
   }
 
   .wheel-controls {

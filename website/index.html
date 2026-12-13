@@ -130,7 +130,6 @@
                   <rect x="68" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
                   <rect x="148" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
                 </g>
-                <path d="M64 226 Q116 268 168 226" fill="none" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round" />
               </svg>
             </span>
           </div>
@@ -233,7 +232,6 @@
                       <rect x="68" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
                       <rect x="148" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
                     </g>
-                    <path d="M64 226 Q116 268 168 226" fill="none" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round" />
                   </svg>
                   <svg class="char-android char-float-alt" viewBox="0 0 256 220" aria-hidden="true">
                     <g class="android-antennas">
@@ -288,55 +286,28 @@
           </div>
         </div>
 
-        <!-- Animated Border Barrier Layer (Finder + Windows on Left, Android + iOS on Right) -->
+        <!-- 3D Z-Axis Fence Hero Layer (Loopsii Drafting Paper + Geometric Tiles + 3D Z-Axis Fence & Extruded 3D Icons) -->
         <div class="border-layer" id="borderLayer" aria-hidden="true">
-          <div class="arena-side arena-left"></div>
-          <div class="arena-side arena-right"></div>
-
-          <!-- Center Physical Border Barrier + Fracture Lines + Shatter Shards -->
-          <div class="border-wall" id="borderWall">
-            <div class="wall-half wall-half-top">
-              <div class="wall-stripe"></div>
-              <span class="wall-label">CABLES · PAYWALLS</span>
-            </div>
-            <div class="wall-half wall-half-bottom">
-              <div class="wall-stripe"></div>
-              <span class="wall-label">OS BOUNDARIES</span>
-            </div>
-
-            <div class="wall-core">
-              <div class="impact-ring impact-ring-1"></div>
-              <div class="impact-ring impact-ring-2"></div>
-              <div class="impact-flash"></div>
-              <div class="wall-seal">BORDER</div>
-            </div>
-
-            <svg class="wall-cracks" viewBox="0 0 180 600" preserveAspectRatio="none">
-              <path d="M90 0 L78 85 L104 165 L74 245 L108 300 L72 355 L102 435 L78 515 L90 600" fill="none" stroke="#A6FF80" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" class="crack-main" />
-              <path d="M108 300 L28 248 M108 300 L158 238 M74 245 L18 290 M102 435 L162 470 M72 355 L22 395" fill="none" stroke="#FDADCA" stroke-width="4" stroke-linecap="round" class="crack-branch" />
-            </svg>
-
-            <div class="wall-shards">
-              <span class="shard s1"></span>
-              <span class="shard s2"></span>
-              <span class="shard s3"></span>
-              <span class="shard s4"></span>
-              <span class="shard s5"></span>
-              <span class="shard s6"></span>
-              <span class="shard s7"></span>
-              <span class="shard s8"></span>
-              <span class="shard s9"></span>
-              <span class="shard s10"></span>
-              <span class="shard s11"></span>
-              <span class="shard s12"></span>
-            </div>
+          <!-- Loopsii-style Architectural Drafting Frame & Corner Registration Markers -->
+          <div class="drafting-chrome">
+            <span class="frame-line frame-v-left"></span>
+            <span class="frame-line frame-v-right"></span>
+            <span class="frame-line frame-h-horizon"></span>
+            <span class="corner-node cn-tl"></span>
+            <span class="corner-node cn-tr"></span>
+            <span class="corner-node cn-bl"></span>
+            <span class="corner-node cn-br"></span>
+            <span class="chrome-label cl-tl">MAC FINDER · WINDOWS</span>
+            <span class="chrome-label cl-tr">APPLE · ANDROID</span>
+            <span class="chrome-label cl-bl">SCROLL TO BREAK FENCE</span>
+            <span class="chrome-label cl-br">NO BORDERS · V0.3.0</span>
           </div>
 
-          <!-- Compact Left-Aligned Title & CTAs leaving the center Border wall clear -->
+          <!-- Compact Left-Aligned Editorial Intro Copy (clean bare typography, no AI blur box) -->
           <div class="border-intro-copy" id="borderIntroCopy">
             <span class="border-eyebrow">MAC · WINDOWS · ANDROID · APPLE</span>
-            <h2>BREAK THE BORDER <span class="serif-accent">between devices</span></h2>
-            <p class="border-lead">Computers on the left. Phones on the right. Scroll to smash the wall and enter.</p>
+            <h2>BREAK THE FENCE <span class="serif-accent">between devices</span></h2>
+            <p class="border-lead">Computers on the left. Phones on the right. Scroll to smash through the 3D fence and enter.</p>
             <div class="border-cta-row">
               <button type="button" class="pill-btn pill-lime pill-hero" id="scrollOpenBtn">
                 <span>SCROLL TO BREAK</span>
@@ -349,81 +320,210 @@
             </div>
           </div>
 
-          <!-- Left Chargers: Mac Finder + Windows Animated Characters -->
-          <div class="border-actor border-actor-left" id="borderFinder">
-            <div class="speed-lines speed-lines-left"><span></span><span></span><span></span></div>
-            <div class="border-duo">
-              <svg class="border-icon-svg char-float" viewBox="0 0 280 280">
-                <defs>
-                  <linearGradient id="finderGradBorder" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stop-color="#3BB6FF" />
-                    <stop offset="100%" stop-color="#0765EE" />
-                  </linearGradient>
-                  <linearGradient id="finderLightBorder" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stop-color="#FFFFFF" />
-                    <stop offset="100%" stop-color="#CBE4FF" />
-                  </linearGradient>
-                  <clipPath id="finderClipBorder"><rect x="26" y="22" width="228" height="228" rx="54" /></clipPath>
-                </defs>
-                <g clip-path="url(#finderClipBorder)">
-                  <rect x="26" y="22" width="228" height="228" fill="url(#finderGradBorder)" />
-                  <path d="M148 22 L254 22 L254 250 L148 250 L148 162 L124 162 C122 120 129 70 148 22 Z" fill="url(#finderLightBorder)" />
-                  <path d="M148 22 C129 70 122 120 124 162 L148 162 L148 250" fill="none" stroke="#10499A" stroke-opacity="0.22" stroke-width="5" stroke-linejoin="round" />
-                </g>
-                <rect x="26" y="22" width="228" height="228" rx="54" fill="none" stroke="#221409" stroke-width="9" />
-                <g class="char-eyes">
-                  <rect x="92" y="86" width="16" height="36" rx="8" fill="#132238" />
-                  <rect x="184" y="86" width="16" height="36" rx="8" fill="#132238" />
-                </g>
-                <path d="M72 164 Q142 214 214 164" fill="none" stroke="#132238" stroke-width="13" stroke-linecap="round" />
-              </svg>
-              <svg class="border-icon-svg char-float-alt" viewBox="0 0 256 256">
-                <rect x="14" y="14" width="228" height="228" rx="52" fill="#EDF6FF" stroke="#132238" stroke-width="9" />
-                <rect x="44" y="44" width="78" height="78" rx="14" fill="#32B4FF" stroke="#132238" stroke-width="6" />
-                <rect x="134" y="44" width="78" height="78" rx="14" fill="#0B93F6" stroke="#132238" stroke-width="6" />
-                <rect x="44" y="134" width="78" height="78" rx="14" fill="#1896F8" stroke="#132238" stroke-width="6" />
-                <rect x="134" y="134" width="78" height="78" rx="14" fill="#006FD1" stroke="#132238" stroke-width="6" />
-                <path d="M56 58 Q83 52 108 56" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round" opacity="0.65" />
-                <path d="M146 58 Q173 52 198 56" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round" opacity="0.5" />
-                <g class="char-eyes">
-                  <rect x="75" y="67" width="16" height="34" rx="8" fill="#101B2E" />
-                  <rect x="165" y="67" width="16" height="34" rx="8" fill="#101B2E" />
-                  <circle cx="80" cy="76" r="3.5" fill="#FFFFFF" />
-                  <circle cx="170" cy="76" r="3.5" fill="#FFFFFF" />
-                </g>
-              </svg>
-            </div>
-            <span class="border-actor-tag tag-finder">MAC FINDER · WINDOWS</span>
-          </div>
+          <!-- True 3D Perspective Stage receding along the Z-Axis -->
+          <div class="arena-3d" id="arena3D">
+            <div class="world-3d" id="world3D">
+              <!-- Tactile Perspective Floor extending along Z-Axis into horizon -->
+              <div class="floor-3d">
+                <div class="floor-grid"></div>
+                <span class="floor-tile tile-sky-a"></span>
+                <span class="floor-tile tile-sky-b"></span>
+                <span class="floor-tile tile-lime-a"></span>
+                <span class="floor-tile tile-amber-a"></span>
+                <span class="floor-tile tile-sage-a"></span>
+                <span class="floor-tile tile-pink-a"></span>
 
-          <!-- Right Chargers: Android + Apple Animated Characters -->
-          <div class="border-actor border-actor-right" id="borderAndroid">
-            <div class="speed-lines speed-lines-right"><span></span><span></span><span></span></div>
-            <div class="border-duo">
-              <svg class="border-icon-svg border-apple-svg char-float" viewBox="-14 -14 284 343">
-                <path class="apple-leaf" d="M174.239142,50.1987033 C185.218331,36.9088319 192.607958,18.4081019 190.591988,0 C174.766312,0.636050225 155.629514,10.5457909 144.278109,23.8283506 C134.10507,35.5906758 125.195775,54.4170275 127.599657,72.4607932 C145.239231,73.8255433 163.259413,63.4970262 174.239142,50.1987249 Z" fill="#000000" />
-                <path class="apple-body" d="M213.803394,167.030943 C214.2452,214.609646 255.542482,230.442639 256,230.644727 C255.650812,231.761357 249.401383,253.208293 234.24263,275.361446 C221.138555,294.513969 207.538253,313.596333 186.113759,313.991545 C165.062051,314.379442 158.292752,301.507828 134.22469,301.507828 C110.163898,301.507828 102.642899,313.596301 82.7151126,314.379442 C62.0350407,315.16201 46.2873831,293.668525 33.0744079,274.586162 C6.07529317,235.552544 -14.5576169,164.286328 13.147166,116.18047 C26.9103111,92.2909053 51.5060917,77.1630356 78.2026125,76.7751096 C98.5099145,76.3877456 117.677594,90.4371851 130.091705,90.4371851 C142.497945,90.4371851 165.790755,73.5415029 190.277627,76.0228474 C200.528668,76.4495055 229.303509,80.1636878 247.780625,107.209389 C246.291825,108.132333 213.44635,127.253405 213.803394,167.030988 Z" fill="#000000" />
-                <g class="char-eyes">
-                  <rect x="68" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
-                  <rect x="148" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
-                </g>
-                <path d="M64 226 Q116 268 168 226" fill="none" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round" />
-              </svg>
-              <svg class="border-icon-svg char-float-alt" viewBox="0 0 280 280">
-                <g class="android-antennas">
-                  <line x1="88" y1="68" x2="60" y2="30" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
-                  <line x1="192" y1="68" x2="220" y2="30" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
-                </g>
-                <path d="M36 164 C36 86 80 50 140 50 C200 50 244 86 244 164 Z" fill="#34A853" stroke="#132218" stroke-width="9" stroke-linejoin="round" />
-                <rect x="42" y="168" width="196" height="78" rx="30" fill="#34A853" stroke="#132218" stroke-width="9" />
-                <line x1="42" y1="166" x2="238" y2="166" stroke="#132218" stroke-width="7" />
-                <g class="char-eyes">
-                  <ellipse cx="90" cy="112" rx="13" ry="17" transform="rotate(14 90 112)" fill="#132218" />
-                  <ellipse cx="182" cy="112" rx="13" ry="17" transform="rotate(-14 182 112)" fill="#132218" />
-                </g>
-              </svg>
+                <div class="fence-floor-shadow"></div>
+                <div class="floor-shockwave sw-front"></div>
+                <div class="floor-shockwave sw-back"></div>
+
+                <!-- 3D Fence built along the Z-axis (4 Z spans + 5 extruded 3D posts) -->
+                <div class="fence-3d" id="fence3D">
+                  <div class="fence-span fs-0" style="--z0: 840; --fx: -150px; --fy: -120px; --fz: 380px; --rx: 42deg; --ry: -65deg; --rz: -28deg;">
+                    <div class="rail rail-top"><i class="rail-cap"></i></div>
+                    <div class="rail rail-mid"><i class="rail-cap"></i></div>
+                    <div class="rail rail-bot"><i class="rail-cap"></i></div>
+                    <div class="pickets"><span></span><span></span><span></span><span></span></div>
+                    <div class="brace brace-a"></div>
+                    <div class="brace brace-b"></div>
+                  </div>
+                  <div class="fence-span fs-1" style="--z0: 700; --fx: 160px; --fy: -165px; --fz: 260px; --rx: -55deg; --ry: 78deg; --rz: 34deg;">
+                    <div class="rail rail-top"><i class="rail-cap"></i></div>
+                    <div class="rail rail-mid"><i class="rail-cap"></i></div>
+                    <div class="rail rail-bot"><i class="rail-cap"></i></div>
+                    <div class="pickets"><span></span><span></span><span></span><span></span></div>
+                    <div class="brace brace-a"></div>
+                    <div class="brace brace-b"></div>
+                  </div>
+                  <div class="fence-span fs-2" style="--z0: 560; --fx: -175px; --fy: -140px; --fz: -190px; --rx: 68deg; --ry: -95deg; --rz: -40deg;">
+                    <div class="rail rail-top"><i class="rail-cap"></i></div>
+                    <div class="rail rail-mid"><i class="rail-cap"></i></div>
+                    <div class="rail rail-bot"><i class="rail-cap"></i></div>
+                    <div class="pickets"><span></span><span></span><span></span><span></span></div>
+                    <div class="brace brace-a"></div>
+                    <div class="brace brace-b"></div>
+                  </div>
+                  <div class="fence-span fs-3" style="--z0: 420; --fx: 165px; --fy: -115px; --fz: -320px; --rx: -48deg; --ry: 110deg; --rz: 26deg;">
+                    <div class="rail rail-top"><i class="rail-cap"></i></div>
+                    <div class="rail rail-mid"><i class="rail-cap"></i></div>
+                    <div class="rail rail-bot"><i class="rail-cap"></i></div>
+                    <div class="pickets"><span></span><span></span><span></span><span></span></div>
+                    <div class="brace brace-a"></div>
+                    <div class="brace brace-b"></div>
+                  </div>
+
+                  <div class="fence-post fp-0" style="--pz: 840; --fx: -115px; --fy: 95px; --fz: 420px; --rx: 75deg; --ry: -45deg; --rz: -52deg;">
+                    <i class="p-face p-front"></i><i class="p-face p-side-l"></i><i class="p-face p-side-r"></i><i class="p-face p-cap"></i>
+                  </div>
+                  <div class="fence-post fp-1" style="--pz: 700; --fx: 145px; --fy: -85px; --fz: 280px; --rx: -60deg; --ry: 68deg; --rz: 44deg;">
+                    <i class="p-face p-front"></i><i class="p-face p-side-l"></i><i class="p-face p-side-r"></i><i class="p-face p-cap"></i>
+                  </div>
+                  <div class="fence-post fp-2" style="--pz: 560; --fx: -165px; --fy: -195px; --fz: 90px; --rx: 85deg; --ry: -115deg; --rz: -36deg;">
+                    <i class="p-face p-front"></i><i class="p-face p-side-l"></i><i class="p-face p-side-r"></i><i class="p-face p-cap"></i>
+                  </div>
+                  <div class="fence-post fp-3" style="--pz: 420; --fx: 175px; --fy: -135px; --fz: -220px; --rx: -75deg; --ry: 95deg; --rz: 58deg;">
+                    <i class="p-face p-front"></i><i class="p-face p-side-l"></i><i class="p-face p-side-r"></i><i class="p-face p-cap"></i>
+                  </div>
+                  <div class="fence-post fp-4" style="--pz: 280; --fx: -95px; --fy: -175px; --fz: -390px; --rx: 55deg; --ry: -80deg; --rz: 24deg;">
+                    <i class="p-face p-front"></i><i class="p-face p-side-l"></i><i class="p-face p-side-r"></i><i class="p-face p-cap"></i>
+                  </div>
+                </div>
+
+                <!-- LEFT Z-AXIS LANE: Mac Finder (Front-Z) + Boxed Windows (Rear-Z) -->
+                <div class="icon-slot slot-left slot-z-front" id="slotFinder">
+                  <div class="icon-floor-shadow"></div>
+                  <div class="icon-stand icon-stand-left">
+                    <div class="extrude-3d char-float">
+                      <svg class="ext-slab d4" viewBox="0 0 256 256"><rect x="14" y="14" width="228" height="228" rx="52" fill="#0B3B78" /></svg>
+                      <svg class="ext-slab d3" viewBox="0 0 256 256"><rect x="14" y="14" width="228" height="228" rx="52" fill="#0E4A94" /></svg>
+                      <svg class="ext-slab d2" viewBox="0 0 256 256"><rect x="14" y="14" width="228" height="228" rx="52" fill="#125CB8" /></svg>
+                      <svg class="ext-slab d1" viewBox="0 0 256 256"><rect x="14" y="14" width="228" height="228" rx="52" fill="#132238" /></svg>
+                      <svg class="ext-front" viewBox="0 0 256 256">
+                        <rect x="14" y="14" width="228" height="228" rx="52" fill="#1E90FF" />
+                        <path d="M136 14 L190 14 A52 52 0 0 1 242 66 L242 190 A52 52 0 0 1 190 242 L136 242 L136 154 L112 154 C110 112 117 62 136 14 Z" fill="#EDF6FF" />
+                        <rect x="14" y="14" width="228" height="228" rx="52" fill="none" stroke="#132238" stroke-width="10" />
+                        <g class="char-eyes">
+                          <rect x="74" y="78" width="16" height="36" rx="8" fill="#132238" />
+                          <rect x="166" y="78" width="16" height="36" rx="8" fill="#132238" />
+                        </g>
+                        <path d="M54 156 Q128 214 202 156" fill="none" stroke="#132238" stroke-width="13" stroke-linecap="round" />
+                      </svg>
+                    </div>
+                    <span class="tag-3d tag-finder">MAC FINDER</span>
+                  </div>
+                </div>
+
+                <div class="icon-slot slot-left slot-z-back" id="slotWindows">
+                  <div class="icon-floor-shadow"></div>
+                  <div class="icon-stand icon-stand-left">
+                    <div class="extrude-3d char-float-alt">
+                      <svg class="ext-slab d4" viewBox="0 0 256 256"><rect x="14" y="14" width="228" height="228" rx="52" fill="#5D7D9E" /></svg>
+                      <svg class="ext-slab d3" viewBox="0 0 256 256"><rect x="14" y="14" width="228" height="228" rx="52" fill="#7D9EC0" /></svg>
+                      <svg class="ext-slab d2" viewBox="0 0 256 256"><rect x="14" y="14" width="228" height="228" rx="52" fill="#A3C2E0" /></svg>
+                      <svg class="ext-slab d1" viewBox="0 0 256 256"><rect x="14" y="14" width="228" height="228" rx="52" fill="#132238" /></svg>
+                      <svg class="ext-front" viewBox="0 0 256 256">
+                        <rect x="14" y="14" width="228" height="228" rx="52" fill="#EDF6FF" stroke="#132238" stroke-width="10" />
+                        <rect x="44" y="44" width="78" height="78" rx="14" fill="#32B4FF" stroke="#132238" stroke-width="6" />
+                        <rect x="134" y="44" width="78" height="78" rx="14" fill="#0B93F6" stroke="#132238" stroke-width="6" />
+                        <rect x="44" y="134" width="78" height="78" rx="14" fill="#1896F8" stroke="#132238" stroke-width="6" />
+                        <rect x="134" y="134" width="78" height="78" rx="14" fill="#006FD1" stroke="#132238" stroke-width="6" />
+                        <path d="M56 58 Q83 52 108 56" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round" opacity="0.65" />
+                        <path d="M146 58 Q173 52 198 56" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round" opacity="0.5" />
+                        <g class="char-eyes">
+                          <rect x="75" y="67" width="16" height="34" rx="8" fill="#101B2E" />
+                          <rect x="165" y="67" width="16" height="34" rx="8" fill="#101B2E" />
+                          <circle cx="80" cy="76" r="3.5" fill="#FFFFFF" />
+                          <circle cx="170" cy="76" r="3.5" fill="#FFFFFF" />
+                        </g>
+                      </svg>
+                    </div>
+                    <span class="tag-3d tag-finder">WINDOWS</span>
+                  </div>
+                </div>
+
+                <!-- RIGHT Z-AXIS LANE: Solid Black Apple (Front-Z) + Android (Rear-Z) -->
+                <div class="icon-slot slot-right slot-z-front" id="slotApple">
+                  <div class="icon-floor-shadow shadow-apple"></div>
+                  <div class="icon-stand icon-stand-right">
+                    <div class="extrude-3d char-float">
+                      <svg class="ext-slab d4" viewBox="-14 -14 284 343">
+                        <path class="apple-leaf" d="M174.239142,50.1987033 C185.218331,36.9088319 192.607958,18.4081019 190.591988,0 C174.766312,0.636050225 155.629514,10.5457909 144.278109,23.8283506 C134.10507,35.5906758 125.195775,54.4170275 127.599657,72.4607932 C145.239231,73.8255433 163.259413,63.4970262 174.239142,50.1987249 Z" fill="#4A453F" />
+                        <path d="M213.803394,167.030943 C214.2452,214.609646 255.542482,230.442639 256,230.644727 C255.650812,231.761357 249.401383,253.208293 234.24263,275.361446 C221.138555,294.513969 207.538253,313.596333 186.113759,313.991545 C165.062051,314.379442 158.292752,301.507828 134.22469,301.507828 C110.163898,301.507828 102.642899,313.596301 82.7151126,314.379442 C62.0350407,315.16201 46.2873831,293.668525 33.0744079,274.586162 C6.07529317,235.552544 -14.5576169,164.286328 13.147166,116.18047 C26.9103111,92.2909053 51.5060917,77.1630356 78.2026125,76.7751096 C98.5099145,76.3877456 117.677594,90.4371851 130.091705,90.4371851 C142.497945,90.4371851 165.790755,73.5415029 190.277627,76.0228474 C200.528668,76.4495055 229.303509,80.1636878 247.780625,107.209389 C246.291825,108.132333 213.44635,127.253405 213.803394,167.030988 Z" fill="#4A453F" />
+                      </svg>
+                      <svg class="ext-slab d3" viewBox="-14 -14 284 343">
+                        <path class="apple-leaf" d="M174.239142,50.1987033 C185.218331,36.9088319 192.607958,18.4081019 190.591988,0 C174.766312,0.636050225 155.629514,10.5457909 144.278109,23.8283506 C134.10507,35.5906758 125.195775,54.4170275 127.599657,72.4607932 C145.239231,73.8255433 163.259413,63.4970262 174.239142,50.1987249 Z" fill="#3B3732" />
+                        <path d="M213.803394,167.030943 C214.2452,214.609646 255.542482,230.442639 256,230.644727 C255.650812,231.761357 249.401383,253.208293 234.24263,275.361446 C221.138555,294.513969 207.538253,313.596333 186.113759,313.991545 C165.062051,314.379442 158.292752,301.507828 134.22469,301.507828 C110.163898,301.507828 102.642899,313.596301 82.7151126,314.379442 C62.0350407,315.16201 46.2873831,293.668525 33.0744079,274.586162 C6.07529317,235.552544 -14.5576169,164.286328 13.147166,116.18047 C26.9103111,92.2909053 51.5060917,77.1630356 78.2026125,76.7751096 C98.5099145,76.3877456 117.677594,90.4371851 130.091705,90.4371851 C142.497945,90.4371851 165.790755,73.5415029 190.277627,76.0228474 C200.528668,76.4495055 229.303509,80.1636878 247.780625,107.209389 C246.291825,108.132333 213.44635,127.253405 213.803394,167.030988 Z" fill="#3B3732" />
+                      </svg>
+                      <svg class="ext-slab d2" viewBox="-14 -14 284 343">
+                        <path class="apple-leaf" d="M174.239142,50.1987033 C185.218331,36.9088319 192.607958,18.4081019 190.591988,0 C174.766312,0.636050225 155.629514,10.5457909 144.278109,23.8283506 C134.10507,35.5906758 125.195775,54.4170275 127.599657,72.4607932 C145.239231,73.8255433 163.259413,63.4970262 174.239142,50.1987249 Z" fill="#2A2724" />
+                        <path d="M213.803394,167.030943 C214.2452,214.609646 255.542482,230.442639 256,230.644727 C255.650812,231.761357 249.401383,253.208293 234.24263,275.361446 C221.138555,294.513969 207.538253,313.596333 186.113759,313.991545 C165.062051,314.379442 158.292752,301.507828 134.22469,301.507828 C110.163898,301.507828 102.642899,313.596301 82.7151126,314.379442 C62.0350407,315.16201 46.2873831,293.668525 33.0744079,274.586162 C6.07529317,235.552544 -14.5576169,164.286328 13.147166,116.18047 C26.9103111,92.2909053 51.5060917,77.1630356 78.2026125,76.7751096 C98.5099145,76.3877456 117.677594,90.4371851 130.091705,90.4371851 C142.497945,90.4371851 165.790755,73.5415029 190.277627,76.0228474 C200.528668,76.4495055 229.303509,80.1636878 247.780625,107.209389 C246.291825,108.132333 213.44635,127.253405 213.803394,167.030988 Z" fill="#2A2724" />
+                      </svg>
+                      <svg class="ext-front" viewBox="-14 -14 284 343">
+                        <path class="apple-leaf" d="M174.239142,50.1987033 C185.218331,36.9088319 192.607958,18.4081019 190.591988,0 C174.766312,0.636050225 155.629514,10.5457909 144.278109,23.8283506 C134.10507,35.5906758 125.195775,54.4170275 127.599657,72.4607932 C145.239231,73.8255433 163.259413,63.4970262 174.239142,50.1987249 Z" fill="#000000" />
+                        <path class="apple-body" d="M213.803394,167.030943 C214.2452,214.609646 255.542482,230.442639 256,230.644727 C255.650812,231.761357 249.401383,253.208293 234.24263,275.361446 C221.138555,294.513969 207.538253,313.596333 186.113759,313.991545 C165.062051,314.379442 158.292752,301.507828 134.22469,301.507828 C110.163898,301.507828 102.642899,313.596301 82.7151126,314.379442 C62.0350407,315.16201 46.2873831,293.668525 33.0744079,274.586162 C6.07529317,235.552544 -14.5576169,164.286328 13.147166,116.18047 C26.9103111,92.2909053 51.5060917,77.1630356 78.2026125,76.7751096 C98.5099145,76.3877456 117.677594,90.4371851 130.091705,90.4371851 C142.497945,90.4371851 165.790755,73.5415029 190.277627,76.0228474 C200.528668,76.4495055 229.303509,80.1636878 247.780625,107.209389 C246.291825,108.132333 213.44635,127.253405 213.803394,167.030988 Z" fill="#000000" />
+                        <g class="char-eyes">
+                          <rect x="68" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
+                          <rect x="148" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
+                        </g>
+                      </svg>
+                    </div>
+                    <span class="tag-3d tag-android">APPLE</span>
+                  </div>
+                </div>
+
+                <div class="icon-slot slot-right slot-z-back" id="slotAndroid">
+                  <div class="icon-floor-shadow"></div>
+                  <div class="icon-stand icon-stand-right">
+                    <div class="extrude-3d char-float-alt">
+                      <svg class="ext-slab d4" viewBox="0 0 280 280">
+                        <path d="M36 164 C36 86 80 50 140 50 C200 50 244 86 244 164 Z" fill="#174D24" />
+                        <rect x="42" y="168" width="196" height="78" rx="30" fill="#174D24" />
+                      </svg>
+                      <svg class="ext-slab d3" viewBox="0 0 280 280">
+                        <path d="M36 164 C36 86 80 50 140 50 C200 50 244 86 244 164 Z" fill="#1E6631" />
+                        <rect x="42" y="168" width="196" height="78" rx="30" fill="#1E6631" />
+                      </svg>
+                      <svg class="ext-slab d2" viewBox="0 0 280 280">
+                        <path d="M36 164 C36 86 80 50 140 50 C200 50 244 86 244 164 Z" fill="#257D3D" />
+                        <rect x="42" y="168" width="196" height="78" rx="30" fill="#257D3D" />
+                      </svg>
+                      <svg class="ext-slab d1" viewBox="0 0 280 280">
+                        <path d="M36 164 C36 86 80 50 140 50 C200 50 244 86 244 164 Z" fill="#132218" />
+                        <rect x="42" y="168" width="196" height="78" rx="30" fill="#132218" />
+                      </svg>
+                      <svg class="ext-front" viewBox="0 0 280 280">
+                        <g class="android-antennas">
+                          <line x1="88" y1="68" x2="60" y2="30" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
+                          <line x1="192" y1="68" x2="220" y2="30" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
+                        </g>
+                        <path d="M36 164 C36 86 80 50 140 50 C200 50 244 86 244 164 Z" fill="#34A853" stroke="#132218" stroke-width="9" stroke-linejoin="round" />
+                        <rect x="42" y="168" width="196" height="78" rx="30" fill="#34A853" stroke="#132218" stroke-width="9" />
+                        <line x1="42" y1="166" x2="238" y2="166" stroke="#132218" stroke-width="7" />
+                        <g class="char-eyes">
+                          <ellipse cx="90" cy="112" rx="13" ry="17" transform="rotate(14 90 112)" fill="#132218" />
+                          <ellipse cx="182" cy="112" rx="13" ry="17" transform="rotate(-14 182 112)" fill="#132218" />
+                        </g>
+                      </svg>
+                    </div>
+                    <span class="tag-3d tag-android">ANDROID</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 3D Broken Fence Planks & Splinters exploding along X/Y/Z on Break -->
+              <div class="debris-3d">
+                <span class="splinter sp1"></span>
+                <span class="splinter sp2"></span>
+                <span class="splinter sp3"></span>
+                <span class="splinter sp4"></span>
+                <span class="splinter sp5"></span>
+                <span class="splinter sp6"></span>
+                <span class="splinter sp7"></span>
+                <span class="splinter sp8"></span>
+                <span class="splinter sp9"></span>
+                <span class="splinter sp10"></span>
+              </div>
             </div>
-            <span class="border-actor-tag tag-android">APPLE · ANDROID</span>
           </div>
         </div>
       </div>
@@ -521,7 +621,6 @@
               <rect x="68" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
               <rect x="148" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
             </g>
-            <path d="M64 226 Q116 268 168 226" fill="none" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round" />
           </svg>
         </div>
         <div class="peeker peeker-right">
@@ -778,7 +877,6 @@
                     <rect x="68" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
                     <rect x="148" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
                   </g>
-                  <path d="M64 226 Q116 268 168 226" fill="none" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round" />
                 </svg>
                 <svg class="char-android char-sway-alt" width="92" height="62" viewBox="0 0 256 165">
                   <g class="android-antennas">
@@ -858,7 +956,6 @@
                     <rect x="68" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
                     <rect x="148" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
                   </g>
-                  <path d="M64 226 Q116 268 168 226" fill="none" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round" />
                 </svg>
                 <svg width="62" height="40" viewBox="0 0 256 150" aria-hidden="true">
                   <path d="M40 140 C40 72 80 34 128 34 C176 34 216 72 216 140 Z" fill="#34A853" stroke="#221409" stroke-width="10" />
@@ -921,7 +1018,6 @@
                 <path class="apple-body" d="M213.803394,167.030943 C214.2452,214.609646 255.542482,230.442639 256,230.644727 C255.650812,231.761357 249.401383,253.208293 234.24263,275.361446 C221.138555,294.513969 207.538253,313.596333 186.113759,313.991545 C165.062051,314.379442 158.292752,301.507828 134.22469,301.507828 C110.163898,301.507828 102.642899,313.596301 82.7151126,314.379442 C62.0350407,315.16201 46.2873831,293.668525 33.0744079,274.586162 C6.07529317,235.552544 -14.5576169,164.286328 13.147166,116.18047 C26.9103111,92.2909053 51.5060917,77.1630356 78.2026125,76.7751096 C98.5099145,76.3877456 117.677594,90.4371851 130.091705,90.4371851 C142.497945,90.4371851 165.790755,73.5415029 190.277627,76.0228474 C200.528668,76.4495055 229.303509,80.1636878 247.780625,107.209389 C246.291825,108.132333 213.44635,127.253405 213.803394,167.030988 Z" fill="#000000" />
                 <path d="M60 174 Q76 156 92 174" fill="none" stroke="#FFFFFF" stroke-width="12" stroke-linecap="round" />
                 <path d="M140 174 Q156 156 172 174" fill="none" stroke="#FFFFFF" stroke-width="12" stroke-linecap="round" />
-                <path d="M64 226 Q116 268 168 226" fill="none" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round" />
               </svg>
               <svg class="char-breathe-delay" width="122" height="92" viewBox="0 0 256 170">
                 <line x1="78" y1="44" x2="52" y2="10" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
@@ -1126,7 +1222,6 @@
                     <rect x="68" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
                     <rect x="148" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
                   </g>
-                  <path d="M64 226 Q116 268 168 226" fill="none" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round" />
                 </svg>
               </div>
               <span class="dl-file-tag">NoBorders-iOS-Unsigned.ipa</span>
@@ -1305,7 +1400,6 @@
                     <rect x="68" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
                     <rect x="148" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
                   </g>
-                  <path d="M64 226 Q116 268 168 226" fill="none" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round" />
                 </svg>
                 <svg class="char-sway-alt" width="52" height="44" viewBox="0 0 256 220">
                   <g class="android-antennas">
@@ -1466,7 +1560,6 @@
                 <rect x="68" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
                 <rect x="148" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
               </g>
-              <path d="M64 226 Q116 268 168 226" fill="none" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round" />
             </svg>
             <svg class="char-sway-alt" width="90" height="62" viewBox="0 0 256 165">
               <g class="android-antennas">

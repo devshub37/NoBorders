@@ -306,5 +306,29 @@
 
   window.addEventListener('scroll', requestScrollUpdate, { passive: true });
   window.addEventListener('resize', requestScrollUpdate, { passive: true });
+
+  // Subtle 3D cursor tilt on the Z-axis landing arena
+  if (borderLayer && !reducedMotion) {
+    borderLayer.addEventListener(
+      'pointermove',
+      (e) => {
+        if (e.pointerType !== 'mouse') return;
+        const nx = (e.clientX / (window.innerWidth || 1) - 0.5) * 2;
+        const ny = (e.clientY / (window.innerHeight || 1) - 0.5) * 2;
+        root.style.setProperty('--tilt-x', `${(nx * 3.4).toFixed(2)}deg`);
+        root.style.setProperty('--tilt-y', `${(-ny * 1.6).toFixed(2)}deg`);
+      },
+      { passive: true }
+    );
+    borderLayer.addEventListener(
+      'pointerleave',
+      () => {
+        root.style.setProperty('--tilt-x', '0deg');
+        root.style.setProperty('--tilt-y', '0deg');
+      },
+      { passive: true }
+    );
+  }
+
   updateOnScroll();
 })();
