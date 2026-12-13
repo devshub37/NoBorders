@@ -81,25 +81,57 @@
         <div class="drawer-duo" aria-hidden="true">
           <div class="os-tile-row">
             <span class="os-badge-tile">
-              <svg width="34" height="34" viewBox="0 0 256 256">
-                <rect x="14" y="14" width="228" height="228" rx="52" fill="#1C8DFF" stroke="#132238" stroke-width="10" />
-                <path d="M136 14 L242 14 L242 242 L136 242 L136 154 L112 154 C110 112 117 62 136 14 Z" fill="#EDF6FF" />
-                <rect x="74" y="80" width="16" height="34" rx="8" fill="#132238" />
-                <rect x="166" y="80" width="16" height="34" rx="8" fill="#132238" />
+              <svg class="char-breathe" width="38" height="38" viewBox="0 0 256 256">
+                <rect x="14" y="14" width="228" height="228" rx="52" fill="#1C8DFF" />
+                <path d="M136 14 L190 14 A52 52 0 0 1 242 66 L242 190 A52 52 0 0 1 190 242 L136 242 L136 154 L112 154 C110 112 117 62 136 14 Z" fill="#EDF6FF" />
+                <rect x="14" y="14" width="228" height="228" rx="52" fill="none" stroke="#132238" stroke-width="10" />
+                <g class="char-eyes">
+                  <rect x="74" y="80" width="16" height="34" rx="8" fill="#132238" />
+                  <rect x="166" y="80" width="16" height="34" rx="8" fill="#132238" />
+                </g>
                 <path d="M58 158 Q128 210 198 158" fill="none" stroke="#132238" stroke-width="14" stroke-linecap="round" />
               </svg>
             </span>
             <span class="os-badge-tile">
-              <img src="assets/icons/microsoft-windows-icon.svg" alt="" width="30" height="30" />
+              <svg class="char-breathe-delay" width="38" height="38" viewBox="0 0 256 256">
+                <rect x="14" y="14" width="228" height="228" rx="52" fill="#EDF6FF" stroke="#132238" stroke-width="10" />
+                <rect x="44" y="44" width="78" height="78" rx="14" fill="#32B4FF" stroke="#132238" stroke-width="6" />
+                <rect x="134" y="44" width="78" height="78" rx="14" fill="#0B93F6" stroke="#132238" stroke-width="6" />
+                <rect x="44" y="134" width="78" height="78" rx="14" fill="#1896F8" stroke="#132238" stroke-width="6" />
+                <rect x="134" y="134" width="78" height="78" rx="14" fill="#006FD1" stroke="#132238" stroke-width="6" />
+                <g class="char-eyes">
+                  <rect x="75" y="67" width="16" height="34" rx="8" fill="#101B2E" />
+                  <rect x="165" y="67" width="16" height="34" rx="8" fill="#101B2E" />
+                </g>
+              </svg>
             </span>
           </div>
           <span class="drawer-link-arrow">⇄</span>
           <div class="os-tile-row">
             <span class="os-badge-tile">
-              <img src="assets/icons/android-icon.svg" alt="" width="36" height="22" />
+              <svg class="char-breathe" width="40" height="36" viewBox="0 0 256 220">
+                <g class="android-antennas">
+                  <line x1="76" y1="44" x2="50" y2="12" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
+                  <line x1="180" y1="44" x2="206" y2="12" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
+                </g>
+                <path d="M22 150 C22 72 68 34 128 34 C188 34 234 72 234 150 Z" fill="#34A853" stroke="#132218" stroke-width="10" stroke-linejoin="round" />
+                <rect x="34" y="150" width="188" height="46" rx="18" fill="#2A8C44" stroke="#132218" stroke-width="9" />
+                <g class="char-eyes">
+                  <ellipse cx="82" cy="100" rx="13" ry="17" transform="rotate(14 82 100)" fill="#132218" />
+                  <ellipse cx="174" cy="100" rx="13" ry="17" transform="rotate(-14 174 100)" fill="#132218" />
+                </g>
+              </svg>
             </span>
             <span class="os-badge-tile">
-              <img src="assets/icons/ios.svg" alt="" width="36" height="18" />
+              <svg class="char-breathe-delay" width="34" height="40" viewBox="-14 -14 284 343">
+                <path class="apple-leaf" d="M174.239142,50.1987033 C185.218331,36.9088319 192.607958,18.4081019 190.591988,0 C174.766312,0.636050225 155.629514,10.5457909 144.278109,23.8283506 C134.10507,35.5906758 125.195775,54.4170275 127.599657,72.4607932 C145.239231,73.8255433 163.259413,63.4970262 174.239142,50.1987249 Z" fill="#000000" />
+                <path class="apple-body" d="M213.803394,167.030943 C214.2452,214.609646 255.542482,230.442639 256,230.644727 C255.650812,231.761357 249.401383,253.208293 234.24263,275.361446 C221.138555,294.513969 207.538253,313.596333 186.113759,313.991545 C165.062051,314.379442 158.292752,301.507828 134.22469,301.507828 C110.163898,301.507828 102.642899,313.596301 82.7151126,314.379442 C62.0350407,315.16201 46.2873831,293.668525 33.0744079,274.586162 C6.07529317,235.552544 -14.5576169,164.286328 13.147166,116.18047 C26.9103111,92.2909053 51.5060917,77.1630356 78.2026125,76.7751096 C98.5099145,76.3877456 117.677594,90.4371851 130.091705,90.4371851 C142.497945,90.4371851 165.790755,73.5415029 190.277627,76.0228474 C200.528668,76.4495055 229.303509,80.1636878 247.780625,107.209389 C246.291825,108.132333 213.44635,127.253405 213.803394,167.030988 Z" fill="#000000" />
+                <g class="char-eyes">
+                  <rect x="68" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
+                  <rect x="148" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
+                </g>
+                <path d="M64 226 Q116 268 168 226" fill="none" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round" />
+              </svg>
             </span>
           </div>
         </div>
@@ -133,10 +165,10 @@
           </div>
 
           <div class="stage-content">
-            <!-- Animated Bridge: Mac Finder + Windows <-> Android + iOS -->
-            <div class="stage-actors" aria-label="Mac Finder, Windows, Android, and iOS icons connected wirelessly">
+            <!-- Animated Bridge: Mac Finder + Windows <-> Android + Apple -->
+            <div class="stage-actors" aria-label="Mac Finder, Windows, Android, and Apple characters connected wirelessly">
               <div class="actor-card actor-finder">
-                <div class="actor-cluster">
+                <div class="actor-duo">
                   <svg class="char-finder char-float" viewBox="0 0 256 256" aria-hidden="true">
                     <defs>
                       <linearGradient id="finderGradStage" x1="0" y1="0" x2="0" y2="1">
@@ -161,9 +193,21 @@
                     </g>
                     <path d="M54 156 Q128 214 202 156" fill="none" stroke="#101B2E" stroke-width="13" stroke-linecap="round" />
                   </svg>
-                  <span class="companion-pill companion-win" title="Windows 10 / 11">
-                    <img src="assets/icons/microsoft-windows-icon.svg" alt="" width="24" height="24" />
-                  </span>
+                  <svg class="char-windows char-float-alt" viewBox="0 0 256 256" aria-hidden="true">
+                    <rect x="14" y="14" width="228" height="228" rx="52" fill="#EDF6FF" stroke="#0B192E" stroke-width="9" />
+                    <rect x="44" y="44" width="78" height="78" rx="14" fill="#32B4FF" stroke="#0B192E" stroke-width="6" />
+                    <rect x="134" y="44" width="78" height="78" rx="14" fill="#0B93F6" stroke="#0B192E" stroke-width="6" />
+                    <rect x="44" y="134" width="78" height="78" rx="14" fill="#1896F8" stroke="#0B192E" stroke-width="6" />
+                    <rect x="134" y="134" width="78" height="78" rx="14" fill="#006FD1" stroke="#0B192E" stroke-width="6" />
+                    <path d="M56 58 Q83 52 108 56" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round" opacity="0.65" />
+                    <path d="M146 58 Q173 52 198 56" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round" opacity="0.5" />
+                    <g class="char-eyes">
+                      <rect x="75" y="67" width="16" height="34" rx="8" fill="#101B2E" />
+                      <rect x="165" y="67" width="16" height="34" rx="8" fill="#101B2E" />
+                      <circle cx="80" cy="76" r="3.5" fill="#FFFFFF" />
+                      <circle cx="170" cy="76" r="3.5" fill="#FFFFFF" />
+                    </g>
+                  </svg>
                 </div>
                 <span class="actor-badge">MAC FINDER · WINDOWS</span>
               </div>
@@ -181,7 +225,16 @@
               </div>
 
               <div class="actor-card actor-android">
-                <div class="actor-cluster">
+                <div class="actor-duo">
+                  <svg class="char-apple char-float" viewBox="-14 -14 284 343" aria-hidden="true">
+                    <path class="apple-leaf" d="M174.239142,50.1987033 C185.218331,36.9088319 192.607958,18.4081019 190.591988,0 C174.766312,0.636050225 155.629514,10.5457909 144.278109,23.8283506 C134.10507,35.5906758 125.195775,54.4170275 127.599657,72.4607932 C145.239231,73.8255433 163.259413,63.4970262 174.239142,50.1987249 Z" fill="#000000" />
+                    <path class="apple-body" d="M213.803394,167.030943 C214.2452,214.609646 255.542482,230.442639 256,230.644727 C255.650812,231.761357 249.401383,253.208293 234.24263,275.361446 C221.138555,294.513969 207.538253,313.596333 186.113759,313.991545 C165.062051,314.379442 158.292752,301.507828 134.22469,301.507828 C110.163898,301.507828 102.642899,313.596301 82.7151126,314.379442 C62.0350407,315.16201 46.2873831,293.668525 33.0744079,274.586162 C6.07529317,235.552544 -14.5576169,164.286328 13.147166,116.18047 C26.9103111,92.2909053 51.5060917,77.1630356 78.2026125,76.7751096 C98.5099145,76.3877456 117.677594,90.4371851 130.091705,90.4371851 C142.497945,90.4371851 165.790755,73.5415029 190.277627,76.0228474 C200.528668,76.4495055 229.303509,80.1636878 247.780625,107.209389 C246.291825,108.132333 213.44635,127.253405 213.803394,167.030988 Z" fill="#000000" />
+                    <g class="char-eyes">
+                      <rect x="68" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
+                      <rect x="148" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
+                    </g>
+                    <path d="M64 226 Q116 268 168 226" fill="none" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round" />
+                  </svg>
                   <svg class="char-android char-float-alt" viewBox="0 0 256 220" aria-hidden="true">
                     <g class="android-antennas">
                       <line x1="76" y1="42" x2="50" y2="12" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
@@ -196,12 +249,8 @@
                     <rect x="86" y="156" width="84" height="30" rx="8" fill="#F8F5F0" stroke="#221409" stroke-width="4" />
                     <text x="128" y="176" text-anchor="middle" fill="#221409" font-family="Archivo, sans-serif" font-weight="900" font-size="14">4K + ZIP</text>
                   </svg>
-                  <span class="companion-pill companion-ios" title="iPhone & iPad">
-                    <img src="assets/icons/apple.svg" alt="" width="15" height="18" />
-                    <img src="assets/icons/ios.svg" alt="" width="24" height="12" />
-                  </span>
                 </div>
-                <span class="actor-badge">ANDROID · IPHONE &amp; IPAD</span>
+                <span class="actor-badge">APPLE · ANDROID</span>
               </div>
             </div>
 
@@ -283,9 +332,9 @@
             </div>
           </div>
 
-          <!-- Top Centered Title & CTAs cleanly spaced above the collision arena -->
+          <!-- Compact Left-Aligned Title & CTAs leaving the center Border wall clear -->
           <div class="border-intro-copy" id="borderIntroCopy">
-            <span class="border-eyebrow">MAC · WINDOWS · ANDROID · IPHONE</span>
+            <span class="border-eyebrow">MAC · WINDOWS · ANDROID · APPLE</span>
             <h2>BREAK THE BORDER <span class="serif-accent">between devices</span></h2>
             <p class="border-lead">Computers on the left. Phones on the right. Scroll to smash the wall and enter.</p>
             <div class="border-cta-row">
@@ -300,11 +349,11 @@
             </div>
           </div>
 
-          <!-- Left Chargers: Mac Finder Icon + Windows Badge -->
+          <!-- Left Chargers: Mac Finder + Windows Animated Characters -->
           <div class="border-actor border-actor-left" id="borderFinder">
             <div class="speed-lines speed-lines-left"><span></span><span></span><span></span></div>
-            <div class="border-actor-visual">
-              <svg class="border-icon-svg" viewBox="0 0 280 280">
+            <div class="border-duo">
+              <svg class="border-icon-svg char-float" viewBox="0 0 280 280">
                 <defs>
                   <linearGradient id="finderGradBorder" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="0%" stop-color="#3BB6FF" />
@@ -328,18 +377,39 @@
                 </g>
                 <path d="M72 164 Q142 214 214 164" fill="none" stroke="#132238" stroke-width="13" stroke-linecap="round" />
               </svg>
-              <div class="sidekick-badge sidekick-win">
-                <img src="assets/icons/microsoft-windows-icon.svg" alt="" width="28" height="28" />
-              </div>
+              <svg class="border-icon-svg char-float-alt" viewBox="0 0 256 256">
+                <rect x="14" y="14" width="228" height="228" rx="52" fill="#EDF6FF" stroke="#132238" stroke-width="9" />
+                <rect x="44" y="44" width="78" height="78" rx="14" fill="#32B4FF" stroke="#132238" stroke-width="6" />
+                <rect x="134" y="44" width="78" height="78" rx="14" fill="#0B93F6" stroke="#132238" stroke-width="6" />
+                <rect x="44" y="134" width="78" height="78" rx="14" fill="#1896F8" stroke="#132238" stroke-width="6" />
+                <rect x="134" y="134" width="78" height="78" rx="14" fill="#006FD1" stroke="#132238" stroke-width="6" />
+                <path d="M56 58 Q83 52 108 56" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round" opacity="0.65" />
+                <path d="M146 58 Q173 52 198 56" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round" opacity="0.5" />
+                <g class="char-eyes">
+                  <rect x="75" y="67" width="16" height="34" rx="8" fill="#101B2E" />
+                  <rect x="165" y="67" width="16" height="34" rx="8" fill="#101B2E" />
+                  <circle cx="80" cy="76" r="3.5" fill="#FFFFFF" />
+                  <circle cx="170" cy="76" r="3.5" fill="#FFFFFF" />
+                </g>
+              </svg>
             </div>
             <span class="border-actor-tag tag-finder">MAC FINDER · WINDOWS</span>
           </div>
 
-          <!-- Right Chargers: Android Icon + iOS Badge -->
+          <!-- Right Chargers: Android + Apple Animated Characters -->
           <div class="border-actor border-actor-right" id="borderAndroid">
             <div class="speed-lines speed-lines-right"><span></span><span></span><span></span></div>
-            <div class="border-actor-visual">
-              <svg class="border-icon-svg" viewBox="0 0 280 280">
+            <div class="border-duo">
+              <svg class="border-icon-svg border-apple-svg char-float" viewBox="-14 -14 284 343">
+                <path class="apple-leaf" d="M174.239142,50.1987033 C185.218331,36.9088319 192.607958,18.4081019 190.591988,0 C174.766312,0.636050225 155.629514,10.5457909 144.278109,23.8283506 C134.10507,35.5906758 125.195775,54.4170275 127.599657,72.4607932 C145.239231,73.8255433 163.259413,63.4970262 174.239142,50.1987249 Z" fill="#000000" />
+                <path class="apple-body" d="M213.803394,167.030943 C214.2452,214.609646 255.542482,230.442639 256,230.644727 C255.650812,231.761357 249.401383,253.208293 234.24263,275.361446 C221.138555,294.513969 207.538253,313.596333 186.113759,313.991545 C165.062051,314.379442 158.292752,301.507828 134.22469,301.507828 C110.163898,301.507828 102.642899,313.596301 82.7151126,314.379442 C62.0350407,315.16201 46.2873831,293.668525 33.0744079,274.586162 C6.07529317,235.552544 -14.5576169,164.286328 13.147166,116.18047 C26.9103111,92.2909053 51.5060917,77.1630356 78.2026125,76.7751096 C98.5099145,76.3877456 117.677594,90.4371851 130.091705,90.4371851 C142.497945,90.4371851 165.790755,73.5415029 190.277627,76.0228474 C200.528668,76.4495055 229.303509,80.1636878 247.780625,107.209389 C246.291825,108.132333 213.44635,127.253405 213.803394,167.030988 Z" fill="#000000" />
+                <g class="char-eyes">
+                  <rect x="68" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
+                  <rect x="148" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
+                </g>
+                <path d="M64 226 Q116 268 168 226" fill="none" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round" />
+              </svg>
+              <svg class="border-icon-svg char-float-alt" viewBox="0 0 280 280">
                 <g class="android-antennas">
                   <line x1="88" y1="68" x2="60" y2="30" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
                   <line x1="192" y1="68" x2="220" y2="30" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
@@ -352,12 +422,8 @@
                   <ellipse cx="182" cy="112" rx="13" ry="17" transform="rotate(-14 182 112)" fill="#132218" />
                 </g>
               </svg>
-              <div class="sidekick-badge sidekick-ios">
-                <img src="assets/icons/apple.svg" alt="" width="16" height="20" />
-                <img src="assets/icons/ios.svg" alt="" width="28" height="14" />
-              </div>
             </div>
-            <span class="border-actor-tag tag-android">ANDROID · IPHONE &amp; IPAD</span>
+            <span class="border-actor-tag tag-android">APPLE · ANDROID</span>
           </div>
         </div>
       </div>
@@ -435,13 +501,28 @@
           </svg>
         </div>
         <div class="peeker peeker-left-win">
-          <div class="peeker-tile"><img src="assets/icons/microsoft-windows-icon.svg" alt="" width="34" height="34" /></div>
+          <svg class="char-sway-alt" width="90" height="90" viewBox="0 0 256 256">
+            <rect x="14" y="14" width="228" height="228" rx="52" fill="#EDF6FF" stroke="#132238" stroke-width="9" />
+            <rect x="44" y="44" width="78" height="78" rx="14" fill="#32B4FF" stroke="#132238" stroke-width="6" />
+            <rect x="134" y="44" width="78" height="78" rx="14" fill="#0B93F6" stroke="#132238" stroke-width="6" />
+            <rect x="44" y="134" width="78" height="78" rx="14" fill="#1896F8" stroke="#132238" stroke-width="6" />
+            <rect x="134" y="134" width="78" height="78" rx="14" fill="#006FD1" stroke="#132238" stroke-width="6" />
+            <g class="char-eyes">
+              <rect x="75" y="67" width="16" height="34" rx="8" fill="#101B2E" />
+              <rect x="165" y="67" width="16" height="34" rx="8" fill="#101B2E" />
+            </g>
+          </svg>
         </div>
         <div class="peeker peeker-right-ios">
-          <div class="peeker-tile">
-            <img src="assets/icons/apple.svg" alt="" width="20" height="24" />
-            <img src="assets/icons/ios.svg" alt="" width="30" height="15" />
-          </div>
+          <svg class="char-sway" width="78" height="94" viewBox="-14 -14 284 343">
+            <path class="apple-leaf" d="M174.239142,50.1987033 C185.218331,36.9088319 192.607958,18.4081019 190.591988,0 C174.766312,0.636050225 155.629514,10.5457909 144.278109,23.8283506 C134.10507,35.5906758 125.195775,54.4170275 127.599657,72.4607932 C145.239231,73.8255433 163.259413,63.4970262 174.239142,50.1987249 Z" fill="#000000" />
+            <path class="apple-body" d="M213.803394,167.030943 C214.2452,214.609646 255.542482,230.442639 256,230.644727 C255.650812,231.761357 249.401383,253.208293 234.24263,275.361446 C221.138555,294.513969 207.538253,313.596333 186.113759,313.991545 C165.062051,314.379442 158.292752,301.507828 134.22469,301.507828 C110.163898,301.507828 102.642899,313.596301 82.7151126,314.379442 C62.0350407,315.16201 46.2873831,293.668525 33.0744079,274.586162 C6.07529317,235.552544 -14.5576169,164.286328 13.147166,116.18047 C26.9103111,92.2909053 51.5060917,77.1630356 78.2026125,76.7751096 C98.5099145,76.3877456 117.677594,90.4371851 130.091705,90.4371851 C142.497945,90.4371851 165.790755,73.5415029 190.277627,76.0228474 C200.528668,76.4495055 229.303509,80.1636878 247.780625,107.209389 C246.291825,108.132333 213.44635,127.253405 213.803394,167.030988 Z" fill="#000000" />
+            <g class="char-eyes">
+              <rect x="68" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
+              <rect x="148" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
+            </g>
+            <path d="M64 226 Q116 268 168 226" fill="none" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round" />
+          </svg>
         </div>
         <div class="peeker peeker-right">
           <svg width="118" height="92" viewBox="0 0 256 170">
@@ -532,7 +613,7 @@
                   <div class="scan-reticle">
                     <div class="scan-laser"></div>
                     <img src="assets/icons/android-icon.svg" alt="" width="24" height="14" />
-                    <img src="assets/icons/ios.svg" alt="" width="22" height="11" class="ic-invert" />
+                    <img src="assets/icons/apple.svg" alt="" width="15" height="18" class="ic-invert" />
                   </div>
                   <div class="udp-pulse">AUTO FIND</div>
                 </div>
@@ -560,13 +641,22 @@
                 <div class="mini-anim mini-mount" aria-hidden="true">
                   <div class="mini-os-pair">
                     <svg class="mini-finder-tile" width="24" height="24" viewBox="0 0 256 256">
-                      <rect x="14" y="14" width="228" height="228" rx="52" fill="#1C8DFF" stroke="#132238" stroke-width="10" />
-                      <path d="M136 14 L242 14 L242 242 L136 242 L136 154 L112 154 C110 112 117 62 136 14 Z" fill="#EDF6FF" />
+                      <rect x="14" y="14" width="228" height="228" rx="52" fill="#1C8DFF" />
+                      <path d="M136 14 L190 14 A52 52 0 0 1 242 66 L242 190 A52 52 0 0 1 190 242 L136 242 L136 154 L112 154 C110 112 117 62 136 14 Z" fill="#EDF6FF" />
+                      <rect x="14" y="14" width="228" height="228" rx="52" fill="none" stroke="#132238" stroke-width="10" />
                       <rect x="74" y="80" width="16" height="34" rx="8" fill="#132238" />
                       <rect x="166" y="80" width="16" height="34" rx="8" fill="#132238" />
                       <path d="M58 158 Q128 210 198 158" fill="none" stroke="#132238" stroke-width="14" stroke-linecap="round" />
                     </svg>
-                    <img src="assets/icons/microsoft-windows-icon.svg" alt="" width="22" height="22" />
+                    <svg width="24" height="24" viewBox="0 0 256 256">
+                      <rect x="14" y="14" width="228" height="228" rx="52" fill="#EDF6FF" stroke="#132238" stroke-width="10" />
+                      <rect x="44" y="44" width="78" height="78" rx="14" fill="#32B4FF" stroke="#132238" stroke-width="6" />
+                      <rect x="134" y="44" width="78" height="78" rx="14" fill="#0B93F6" stroke="#132238" stroke-width="6" />
+                      <rect x="44" y="134" width="78" height="78" rx="14" fill="#1896F8" stroke="#132238" stroke-width="6" />
+                      <rect x="134" y="134" width="78" height="78" rx="14" fill="#006FD1" stroke="#132238" stroke-width="6" />
+                      <rect x="75" y="67" width="16" height="34" rx="8" fill="#101B2E" />
+                      <rect x="165" y="67" width="16" height="34" rx="8" fill="#101B2E" />
+                    </svg>
                   </div>
                   <div class="mini-drive-pill">Phone Mounted</div>
                 </div>
@@ -668,11 +758,28 @@
                   </g>
                   <path d="M58 158 Q128 210 198 158" fill="none" stroke="#132238" stroke-width="13" stroke-linecap="round" />
                 </svg>
-                <span class="sheet-os-pill"><img src="assets/icons/microsoft-windows-icon.svg" alt="" width="30" height="30" /></span>
-                <span class="sheet-os-pill">
-                  <img src="assets/icons/apple.svg" alt="" width="20" height="24" />
-                  <img src="assets/icons/ios.svg" alt="" width="28" height="14" />
-                </span>
+                <svg class="char-sway-alt" width="84" height="84" viewBox="0 0 256 256">
+                  <rect x="14" y="14" width="228" height="228" rx="52" fill="#EDF6FF" stroke="#221409" stroke-width="8" />
+                  <rect x="44" y="44" width="78" height="78" rx="14" fill="#32B4FF" stroke="#132238" stroke-width="6" />
+                  <rect x="134" y="44" width="78" height="78" rx="14" fill="#0B93F6" stroke="#132238" stroke-width="6" />
+                  <rect x="44" y="134" width="78" height="78" rx="14" fill="#1896F8" stroke="#132238" stroke-width="6" />
+                  <rect x="134" y="134" width="78" height="78" rx="14" fill="#006FD1" stroke="#132238" stroke-width="6" />
+                  <g class="char-eyes">
+                    <rect x="75" y="67" width="16" height="34" rx="8" fill="#101B2E" />
+                    <rect x="165" y="67" width="16" height="34" rx="8" fill="#101B2E" />
+                    <circle cx="80" cy="76" r="3.5" fill="#FFFFFF" />
+                    <circle cx="170" cy="76" r="3.5" fill="#FFFFFF" />
+                  </g>
+                </svg>
+                <svg class="char-sway" width="70" height="84" viewBox="-14 -14 284 343">
+                  <path class="apple-leaf" d="M174.239142,50.1987033 C185.218331,36.9088319 192.607958,18.4081019 190.591988,0 C174.766312,0.636050225 155.629514,10.5457909 144.278109,23.8283506 C134.10507,35.5906758 125.195775,54.4170275 127.599657,72.4607932 C145.239231,73.8255433 163.259413,63.4970262 174.239142,50.1987249 Z" fill="#000000" />
+                  <path class="apple-body" d="M213.803394,167.030943 C214.2452,214.609646 255.542482,230.442639 256,230.644727 C255.650812,231.761357 249.401383,253.208293 234.24263,275.361446 C221.138555,294.513969 207.538253,313.596333 186.113759,313.991545 C165.062051,314.379442 158.292752,301.507828 134.22469,301.507828 C110.163898,301.507828 102.642899,313.596301 82.7151126,314.379442 C62.0350407,315.16201 46.2873831,293.668525 33.0744079,274.586162 C6.07529317,235.552544 -14.5576169,164.286328 13.147166,116.18047 C26.9103111,92.2909053 51.5060917,77.1630356 78.2026125,76.7751096 C98.5099145,76.3877456 117.677594,90.4371851 130.091705,90.4371851 C142.497945,90.4371851 165.790755,73.5415029 190.277627,76.0228474 C200.528668,76.4495055 229.303509,80.1636878 247.780625,107.209389 C246.291825,108.132333 213.44635,127.253405 213.803394,167.030988 Z" fill="#000000" />
+                  <g class="char-eyes">
+                    <rect x="68" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
+                    <rect x="148" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
+                  </g>
+                  <path d="M64 226 Q116 268 168 226" fill="none" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round" />
+                </svg>
                 <svg class="char-android char-sway-alt" width="92" height="62" viewBox="0 0 256 165">
                   <g class="android-antennas">
                     <line x1="78" y1="42" x2="52" y2="10" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
@@ -725,15 +832,34 @@
               <div class="suitcase-strap strap-r"><span></span></div>
               <div class="suitcase-content">
                 <svg width="56" height="56" viewBox="0 0 256 256" aria-hidden="true">
-                  <rect x="14" y="14" width="228" height="228" rx="52" fill="#1E8EFF" stroke="#221409" stroke-width="10" />
-                  <path d="M136 14 L242 14 L242 242 L136 242 L136 154 L112 154 C110 112 117 62 136 14 Z" fill="#EDF6FF" />
+                  <rect x="14" y="14" width="228" height="228" rx="52" fill="#1E8EFF" />
+                  <path d="M136 14 L190 14 A52 52 0 0 1 242 66 L242 190 A52 52 0 0 1 190 242 L136 242 L136 154 L112 154 C110 112 117 62 136 14 Z" fill="#EDF6FF" />
+                  <rect x="14" y="14" width="228" height="228" rx="52" fill="none" stroke="#221409" stroke-width="10" />
                   <rect x="74" y="80" width="16" height="34" rx="8" fill="#132238" />
                   <rect x="166" y="80" width="16" height="34" rx="8" fill="#132238" />
                   <path d="M58 158 Q128 210 198 158" fill="none" stroke="#132238" stroke-width="14" stroke-linecap="round" />
                 </svg>
-                <span class="suitcase-os-pill"><img src="assets/icons/microsoft-windows-icon.svg" alt="" width="28" height="28" /></span>
+                <svg class="char-sway-alt" width="56" height="56" viewBox="0 0 256 256" aria-hidden="true">
+                  <rect x="14" y="14" width="228" height="228" rx="52" fill="#EDF6FF" stroke="#221409" stroke-width="10" />
+                  <rect x="44" y="44" width="78" height="78" rx="14" fill="#32B4FF" stroke="#132238" stroke-width="6" />
+                  <rect x="134" y="44" width="78" height="78" rx="14" fill="#0B93F6" stroke="#132238" stroke-width="6" />
+                  <rect x="44" y="134" width="78" height="78" rx="14" fill="#1896F8" stroke="#132238" stroke-width="6" />
+                  <rect x="134" y="134" width="78" height="78" rx="14" fill="#006FD1" stroke="#132238" stroke-width="6" />
+                  <g class="char-eyes">
+                    <rect x="75" y="67" width="16" height="34" rx="8" fill="#101B2E" />
+                    <rect x="165" y="67" width="16" height="34" rx="8" fill="#101B2E" />
+                  </g>
+                </svg>
                 <div class="suitcase-path-pill">~/NoBorders Drives</div>
-                <span class="suitcase-os-pill"><img src="assets/icons/ios.svg" alt="" width="34" height="17" /></span>
+                <svg class="char-sway" width="48" height="58" viewBox="-14 -14 284 343" aria-hidden="true">
+                  <path class="apple-leaf" d="M174.239142,50.1987033 C185.218331,36.9088319 192.607958,18.4081019 190.591988,0 C174.766312,0.636050225 155.629514,10.5457909 144.278109,23.8283506 C134.10507,35.5906758 125.195775,54.4170275 127.599657,72.4607932 C145.239231,73.8255433 163.259413,63.4970262 174.239142,50.1987249 Z" fill="#000000" />
+                  <path class="apple-body" d="M213.803394,167.030943 C214.2452,214.609646 255.542482,230.442639 256,230.644727 C255.650812,231.761357 249.401383,253.208293 234.24263,275.361446 C221.138555,294.513969 207.538253,313.596333 186.113759,313.991545 C165.062051,314.379442 158.292752,301.507828 134.22469,301.507828 C110.163898,301.507828 102.642899,313.596301 82.7151126,314.379442 C62.0350407,315.16201 46.2873831,293.668525 33.0744079,274.586162 C6.07529317,235.552544 -14.5576169,164.286328 13.147166,116.18047 C26.9103111,92.2909053 51.5060917,77.1630356 78.2026125,76.7751096 C98.5099145,76.3877456 117.677594,90.4371851 130.091705,90.4371851 C142.497945,90.4371851 165.790755,73.5415029 190.277627,76.0228474 C200.528668,76.4495055 229.303509,80.1636878 247.780625,107.209389 C246.291825,108.132333 213.44635,127.253405 213.803394,167.030988 Z" fill="#000000" />
+                  <g class="char-eyes">
+                    <rect x="68" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
+                    <rect x="148" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
+                  </g>
+                  <path d="M64 226 Q116 268 168 226" fill="none" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round" />
+                </svg>
                 <svg width="62" height="40" viewBox="0 0 256 150" aria-hidden="true">
                   <path d="M40 140 C40 72 80 34 128 34 C176 34 216 72 216 140 Z" fill="#34A853" stroke="#221409" stroke-width="10" />
                   <line x1="80" y1="42" x2="56" y2="10" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
@@ -774,17 +900,29 @@
             </div>
             <div class="resting-pair">
               <svg class="char-breathe" width="112" height="112" viewBox="0 0 256 256">
-                <rect x="14" y="14" width="228" height="228" rx="52" fill="#239CFF" stroke="#221409" stroke-width="9" />
-                <path d="M136 14 L242 14 L242 242 L136 242 L136 154 L112 154 C110 112 117 62 136 14 Z" fill="#EDF6FF" />
+                <rect x="14" y="14" width="228" height="228" rx="52" fill="#239CFF" />
+                <path d="M136 14 L190 14 A52 52 0 0 1 242 66 L242 190 A52 52 0 0 1 190 242 L136 242 L136 154 L112 154 C110 112 117 62 136 14 Z" fill="#EDF6FF" />
+                <rect x="14" y="14" width="228" height="228" rx="52" fill="none" stroke="#221409" stroke-width="9" />
                 <path d="M68 100 Q84 86 100 100" fill="none" stroke="#132238" stroke-width="11" stroke-linecap="round" />
                 <path d="M156 100 Q172 86 188 100" fill="none" stroke="#132238" stroke-width="11" stroke-linecap="round" />
                 <path d="M58 158 Q128 212 198 158" fill="none" stroke="#132238" stroke-width="13" stroke-linecap="round" />
               </svg>
-              <span class="resting-tile"><img src="assets/icons/microsoft-windows-icon.svg" alt="" width="40" height="40" /></span>
-              <span class="resting-tile">
-                <img src="assets/icons/apple.svg" alt="" width="24" height="28" />
-                <img src="assets/icons/ios.svg" alt="" width="34" height="17" />
-              </span>
+              <svg class="char-breathe-delay" width="112" height="112" viewBox="0 0 256 256">
+                <rect x="14" y="14" width="228" height="228" rx="52" fill="#EDF6FF" stroke="#221409" stroke-width="9" />
+                <rect x="44" y="44" width="78" height="78" rx="14" fill="#32B4FF" stroke="#132238" stroke-width="6" />
+                <rect x="134" y="44" width="78" height="78" rx="14" fill="#0B93F6" stroke="#132238" stroke-width="6" />
+                <rect x="44" y="134" width="78" height="78" rx="14" fill="#1896F8" stroke="#132238" stroke-width="6" />
+                <rect x="134" y="134" width="78" height="78" rx="14" fill="#006FD1" stroke="#132238" stroke-width="6" />
+                <path d="M69 90 Q83 76 97 90" fill="none" stroke="#101B2E" stroke-width="10" stroke-linecap="round" />
+                <path d="M159 90 Q173 76 187 90" fill="none" stroke="#101B2E" stroke-width="10" stroke-linecap="round" />
+              </svg>
+              <svg class="char-breathe" width="96" height="116" viewBox="-14 -14 284 343">
+                <path class="apple-leaf" d="M174.239142,50.1987033 C185.218331,36.9088319 192.607958,18.4081019 190.591988,0 C174.766312,0.636050225 155.629514,10.5457909 144.278109,23.8283506 C134.10507,35.5906758 125.195775,54.4170275 127.599657,72.4607932 C145.239231,73.8255433 163.259413,63.4970262 174.239142,50.1987249 Z" fill="#000000" />
+                <path class="apple-body" d="M213.803394,167.030943 C214.2452,214.609646 255.542482,230.442639 256,230.644727 C255.650812,231.761357 249.401383,253.208293 234.24263,275.361446 C221.138555,294.513969 207.538253,313.596333 186.113759,313.991545 C165.062051,314.379442 158.292752,301.507828 134.22469,301.507828 C110.163898,301.507828 102.642899,313.596301 82.7151126,314.379442 C62.0350407,315.16201 46.2873831,293.668525 33.0744079,274.586162 C6.07529317,235.552544 -14.5576169,164.286328 13.147166,116.18047 C26.9103111,92.2909053 51.5060917,77.1630356 78.2026125,76.7751096 C98.5099145,76.3877456 117.677594,90.4371851 130.091705,90.4371851 C142.497945,90.4371851 165.790755,73.5415029 190.277627,76.0228474 C200.528668,76.4495055 229.303509,80.1636878 247.780625,107.209389 C246.291825,108.132333 213.44635,127.253405 213.803394,167.030988 Z" fill="#000000" />
+                <path d="M60 174 Q76 156 92 174" fill="none" stroke="#FFFFFF" stroke-width="12" stroke-linecap="round" />
+                <path d="M140 174 Q156 156 172 174" fill="none" stroke="#FFFFFF" stroke-width="12" stroke-linecap="round" />
+                <path d="M64 226 Q116 268 168 226" fill="none" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round" />
+              </svg>
               <svg class="char-breathe-delay" width="122" height="92" viewBox="0 0 256 170">
                 <line x1="78" y1="44" x2="52" y2="10" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
                 <line x1="178" y1="44" x2="204" y2="10" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
@@ -882,14 +1020,16 @@
           <article class="dl-card card-pink">
             <div class="dl-card-head">
               <div class="dl-os-badge">
-                <svg width="34" height="34" viewBox="0 0 256 256" aria-hidden="true">
-                  <rect x="14" y="14" width="228" height="228" rx="52" fill="#1C8DFF" stroke="#132238" stroke-width="10" />
-                  <path d="M136 14 L242 14 L242 242 L136 242 L136 154 L112 154 C110 112 117 62 136 14 Z" fill="#EDF6FF" />
-                  <rect x="74" y="80" width="16" height="34" rx="8" fill="#132238" />
-                  <rect x="166" y="80" width="16" height="34" rx="8" fill="#132238" />
+                <svg class="char-sway" width="44" height="44" viewBox="0 0 256 256" aria-hidden="true">
+                  <rect x="14" y="14" width="228" height="228" rx="52" fill="#1C8DFF" />
+                  <path d="M136 14 L190 14 A52 52 0 0 1 242 66 L242 190 A52 52 0 0 1 190 242 L136 242 L136 154 L112 154 C110 112 117 62 136 14 Z" fill="#EDF6FF" />
+                  <rect x="14" y="14" width="228" height="228" rx="52" fill="none" stroke="#132238" stroke-width="10" />
+                  <g class="char-eyes">
+                    <rect x="74" y="80" width="16" height="34" rx="8" fill="#132238" />
+                    <rect x="166" y="80" width="16" height="34" rx="8" fill="#132238" />
+                  </g>
                   <path d="M58 158 Q128 210 198 158" fill="none" stroke="#132238" stroke-width="14" stroke-linecap="round" />
                 </svg>
-                <img src="assets/icons/apple.svg" alt="" width="24" height="28" />
               </div>
               <span class="dl-file-tag">NoBorders-macOS.zip</span>
             </div>
@@ -912,7 +1052,17 @@
           <article class="dl-card card-coral">
             <div class="dl-card-head">
               <div class="dl-os-badge">
-                <img src="assets/icons/microsoft-windows-icon.svg" alt="" width="32" height="32" />
+                <svg class="char-sway-alt" width="44" height="44" viewBox="0 0 256 256" aria-hidden="true">
+                  <rect x="14" y="14" width="228" height="228" rx="52" fill="#EDF6FF" stroke="#132238" stroke-width="10" />
+                  <rect x="44" y="44" width="78" height="78" rx="14" fill="#32B4FF" stroke="#132238" stroke-width="6" />
+                  <rect x="134" y="44" width="78" height="78" rx="14" fill="#0B93F6" stroke="#132238" stroke-width="6" />
+                  <rect x="44" y="134" width="78" height="78" rx="14" fill="#1896F8" stroke="#132238" stroke-width="6" />
+                  <rect x="134" y="134" width="78" height="78" rx="14" fill="#006FD1" stroke="#132238" stroke-width="6" />
+                  <g class="char-eyes">
+                    <rect x="75" y="67" width="16" height="34" rx="8" fill="#101B2E" />
+                    <rect x="165" y="67" width="16" height="34" rx="8" fill="#101B2E" />
+                  </g>
+                </svg>
               </div>
               <span class="dl-file-tag">NoBorders-Windows.zip</span>
             </div>
@@ -935,7 +1085,18 @@
           <article class="dl-card card-lime">
             <div class="dl-card-head">
               <div class="dl-os-badge">
-                <img src="assets/icons/android-icon.svg" alt="" width="44" height="26" />
+                <svg class="char-sway" width="48" height="42" viewBox="0 0 256 220" aria-hidden="true">
+                  <g class="android-antennas">
+                    <line x1="76" y1="44" x2="50" y2="12" stroke="#132218" stroke-width="14" stroke-linecap="round" />
+                    <line x1="180" y1="44" x2="206" y2="12" stroke="#132218" stroke-width="14" stroke-linecap="round" />
+                  </g>
+                  <path d="M22 150 C22 72 68 34 128 34 C188 34 234 72 234 150 Z" fill="#34A853" stroke="#132218" stroke-width="10" stroke-linejoin="round" />
+                  <rect x="34" y="150" width="188" height="46" rx="18" fill="#2A8C44" stroke="#132218" stroke-width="9" />
+                  <g class="char-eyes">
+                    <ellipse cx="82" cy="100" rx="13" ry="17" transform="rotate(14 82 100)" fill="#132218" />
+                    <ellipse cx="174" cy="100" rx="13" ry="17" transform="rotate(-14 174 100)" fill="#132218" />
+                  </g>
+                </svg>
               </div>
               <span class="dl-file-tag">NoBorders.apk</span>
             </div>
@@ -958,8 +1119,15 @@
           <article class="dl-card card-taupe">
             <div class="dl-card-head">
               <div class="dl-os-badge">
-                <img src="assets/icons/apple.svg" alt="" width="24" height="28" />
-                <img src="assets/icons/ios.svg" alt="" width="38" height="19" />
+                <svg class="char-sway-alt" width="38" height="46" viewBox="-14 -14 284 343" aria-hidden="true">
+                  <path class="apple-leaf" d="M174.239142,50.1987033 C185.218331,36.9088319 192.607958,18.4081019 190.591988,0 C174.766312,0.636050225 155.629514,10.5457909 144.278109,23.8283506 C134.10507,35.5906758 125.195775,54.4170275 127.599657,72.4607932 C145.239231,73.8255433 163.259413,63.4970262 174.239142,50.1987249 Z" fill="#000000" />
+                  <path class="apple-body" d="M213.803394,167.030943 C214.2452,214.609646 255.542482,230.442639 256,230.644727 C255.650812,231.761357 249.401383,253.208293 234.24263,275.361446 C221.138555,294.513969 207.538253,313.596333 186.113759,313.991545 C165.062051,314.379442 158.292752,301.507828 134.22469,301.507828 C110.163898,301.507828 102.642899,313.596301 82.7151126,314.379442 C62.0350407,315.16201 46.2873831,293.668525 33.0744079,274.586162 C6.07529317,235.552544 -14.5576169,164.286328 13.147166,116.18047 C26.9103111,92.2909053 51.5060917,77.1630356 78.2026125,76.7751096 C98.5099145,76.3877456 117.677594,90.4371851 130.091705,90.4371851 C142.497945,90.4371851 165.790755,73.5415029 190.277627,76.0228474 C200.528668,76.4495055 229.303509,80.1636878 247.780625,107.209389 C246.291825,108.132333 213.44635,127.253405 213.803394,167.030988 Z" fill="#000000" />
+                  <g class="char-eyes">
+                    <rect x="68" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
+                    <rect x="148" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
+                  </g>
+                  <path d="M64 226 Q116 268 168 226" fill="none" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round" />
+                </svg>
               </div>
               <span class="dl-file-tag">NoBorders-iOS-Unsigned.ipa</span>
             </div>
@@ -1000,7 +1168,7 @@
                 <span>Android</span>
               </button>
               <button type="button" class="install-tab" data-guide="ios" role="tab" aria-selected="false">
-                <img src="assets/icons/ios.svg" alt="" width="24" height="12" class="tab-ic" />
+                <img src="assets/icons/apple.svg" alt="" width="14" height="17" class="tab-ic" />
                 <span>iPhone &amp; iPad</span>
               </button>
             </div>
@@ -1100,14 +1268,27 @@
           <div class="banner-diagram" aria-hidden="true">
             <div class="diag-node">
               <div class="diag-os-icons">
-                <svg width="46" height="46" viewBox="0 0 256 256">
-                  <rect x="14" y="14" width="228" height="228" rx="52" fill="#239CFF" stroke="#F8F5F0" stroke-width="10" />
-                  <path d="M136 14 L242 14 L242 242 L136 242 L136 154 L112 154 C110 112 117 62 136 14 Z" fill="#EDF6FF" />
-                  <rect x="74" y="80" width="16" height="34" rx="8" fill="#132238" />
-                  <rect x="166" y="80" width="16" height="34" rx="8" fill="#132238" />
+                <svg class="char-sway" width="46" height="46" viewBox="0 0 256 256">
+                  <rect x="14" y="14" width="228" height="228" rx="52" fill="#239CFF" />
+                  <path d="M136 14 L190 14 A52 52 0 0 1 242 66 L242 190 A52 52 0 0 1 190 242 L136 242 L136 154 L112 154 C110 112 117 62 136 14 Z" fill="#EDF6FF" />
+                  <rect x="14" y="14" width="228" height="228" rx="52" fill="none" stroke="#F8F5F0" stroke-width="10" />
+                  <g class="char-eyes">
+                    <rect x="74" y="80" width="16" height="34" rx="8" fill="#132238" />
+                    <rect x="166" y="80" width="16" height="34" rx="8" fill="#132238" />
+                  </g>
                   <path d="M58 158 Q128 210 198 158" fill="none" stroke="#132238" stroke-width="14" stroke-linecap="round" />
                 </svg>
-                <span class="diag-mini-tile"><img src="assets/icons/microsoft-windows-icon.svg" alt="" width="24" height="24" /></span>
+                <svg class="char-sway-alt" width="46" height="46" viewBox="0 0 256 256">
+                  <rect x="14" y="14" width="228" height="228" rx="52" fill="#EDF6FF" stroke="#132238" stroke-width="10" />
+                  <rect x="44" y="44" width="78" height="78" rx="14" fill="#32B4FF" stroke="#132238" stroke-width="6" />
+                  <rect x="134" y="44" width="78" height="78" rx="14" fill="#0B93F6" stroke="#132238" stroke-width="6" />
+                  <rect x="44" y="134" width="78" height="78" rx="14" fill="#1896F8" stroke="#132238" stroke-width="6" />
+                  <rect x="134" y="134" width="78" height="78" rx="14" fill="#006FD1" stroke="#132238" stroke-width="6" />
+                  <g class="char-eyes">
+                    <rect x="75" y="67" width="16" height="34" rx="8" fill="#101B2E" />
+                    <rect x="165" y="67" width="16" height="34" rx="8" fill="#101B2E" />
+                  </g>
+                </svg>
               </div>
               <span>MAC / WIN</span>
             </div>
@@ -1117,10 +1298,29 @@
             </div>
             <div class="diag-node">
               <div class="diag-os-icons">
-                <img src="assets/icons/android-icon.svg" alt="" width="54" height="32" />
-                <span class="diag-mini-tile"><img src="assets/icons/ios.svg" alt="" width="28" height="14" /></span>
+                <svg class="char-sway" width="40" height="48" viewBox="-14 -14 284 343">
+                  <path class="apple-leaf" d="M174.239142,50.1987033 C185.218331,36.9088319 192.607958,18.4081019 190.591988,0 C174.766312,0.636050225 155.629514,10.5457909 144.278109,23.8283506 C134.10507,35.5906758 125.195775,54.4170275 127.599657,72.4607932 C145.239231,73.8255433 163.259413,63.4970262 174.239142,50.1987249 Z" fill="#000000" />
+                  <path class="apple-body" d="M213.803394,167.030943 C214.2452,214.609646 255.542482,230.442639 256,230.644727 C255.650812,231.761357 249.401383,253.208293 234.24263,275.361446 C221.138555,294.513969 207.538253,313.596333 186.113759,313.991545 C165.062051,314.379442 158.292752,301.507828 134.22469,301.507828 C110.163898,301.507828 102.642899,313.596301 82.7151126,314.379442 C62.0350407,315.16201 46.2873831,293.668525 33.0744079,274.586162 C6.07529317,235.552544 -14.5576169,164.286328 13.147166,116.18047 C26.9103111,92.2909053 51.5060917,77.1630356 78.2026125,76.7751096 C98.5099145,76.3877456 117.677594,90.4371851 130.091705,90.4371851 C142.497945,90.4371851 165.790755,73.5415029 190.277627,76.0228474 C200.528668,76.4495055 229.303509,80.1636878 247.780625,107.209389 C246.291825,108.132333 213.44635,127.253405 213.803394,167.030988 Z" fill="#000000" />
+                  <g class="char-eyes">
+                    <rect x="68" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
+                    <rect x="148" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
+                  </g>
+                  <path d="M64 226 Q116 268 168 226" fill="none" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round" />
+                </svg>
+                <svg class="char-sway-alt" width="52" height="44" viewBox="0 0 256 220">
+                  <g class="android-antennas">
+                    <line x1="76" y1="44" x2="50" y2="12" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
+                    <line x1="180" y1="44" x2="206" y2="12" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
+                  </g>
+                  <path d="M22 150 C22 72 68 34 128 34 C188 34 234 72 234 150 Z" fill="#34A853" stroke="#F8F5F0" stroke-width="10" stroke-linejoin="round" />
+                  <rect x="34" y="150" width="188" height="46" rx="18" fill="#2A8C44" stroke="#F8F5F0" stroke-width="8" />
+                  <g class="char-eyes">
+                    <ellipse cx="82" cy="100" rx="13" ry="17" transform="rotate(14 82 100)" fill="#132218" />
+                    <ellipse cx="174" cy="100" rx="13" ry="17" transform="rotate(-14 174 100)" fill="#132218" />
+                  </g>
+                </svg>
               </div>
-              <span>ANDROID / IOS</span>
+              <span>APPLE · ANDROID</span>
             </div>
           </div>
           <div class="banner-headline">
@@ -1237,25 +1437,47 @@
 
         <div class="footer-wordmark-stage">
           <div class="footer-flyers" aria-hidden="true">
-            <svg width="82" height="82" viewBox="0 0 256 256">
-              <rect x="14" y="14" width="228" height="228" rx="52" fill="#239CFF" stroke="#221409" stroke-width="9" />
-              <path d="M136 14 L242 14 L242 242 L136 242 L136 154 L112 154 C110 112 117 62 136 14 Z" fill="#EDF6FF" />
-              <rect x="74" y="80" width="16" height="34" rx="8" fill="#132238" />
-              <rect x="166" y="80" width="16" height="34" rx="8" fill="#132238" />
+            <svg class="char-sway" width="80" height="80" viewBox="0 0 256 256">
+              <rect x="14" y="14" width="228" height="228" rx="52" fill="#239CFF" />
+              <path d="M136 14 L190 14 A52 52 0 0 1 242 66 L242 190 A52 52 0 0 1 190 242 L136 242 L136 154 L112 154 C110 112 117 62 136 14 Z" fill="#EDF6FF" />
+              <rect x="14" y="14" width="228" height="228" rx="52" fill="none" stroke="#221409" stroke-width="9" />
+              <g class="char-eyes">
+                <rect x="74" y="80" width="16" height="34" rx="8" fill="#132238" />
+                <rect x="166" y="80" width="16" height="34" rx="8" fill="#132238" />
+              </g>
               <path d="M58 158 Q128 210 198 158" fill="none" stroke="#132238" stroke-width="14" stroke-linecap="round" />
             </svg>
-            <span class="footer-os-pill"><img src="assets/icons/microsoft-windows-icon.svg" alt="" width="34" height="34" /></span>
+            <svg class="char-sway-alt" width="80" height="80" viewBox="0 0 256 256">
+              <rect x="14" y="14" width="228" height="228" rx="52" fill="#EDF6FF" stroke="#132238" stroke-width="9" />
+              <rect x="44" y="44" width="78" height="78" rx="14" fill="#32B4FF" stroke="#132238" stroke-width="6" />
+              <rect x="134" y="44" width="78" height="78" rx="14" fill="#0B93F6" stroke="#132238" stroke-width="6" />
+              <rect x="44" y="134" width="78" height="78" rx="14" fill="#1896F8" stroke="#132238" stroke-width="6" />
+              <rect x="134" y="134" width="78" height="78" rx="14" fill="#006FD1" stroke="#132238" stroke-width="6" />
+              <g class="char-eyes">
+                <rect x="75" y="67" width="16" height="34" rx="8" fill="#101B2E" />
+                <rect x="165" y="67" width="16" height="34" rx="8" fill="#101B2E" />
+              </g>
+            </svg>
             <span class="footer-envelope">⇄</span>
-            <span class="footer-os-pill">
-              <img src="assets/icons/apple.svg" alt="" width="22" height="26" />
-              <img src="assets/icons/ios.svg" alt="" width="30" height="15" />
-            </span>
-            <svg width="90" height="62" viewBox="0 0 256 165">
-              <line x1="78" y1="42" x2="52" y2="10" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
-              <line x1="178" y1="42" x2="204" y2="10" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
-              <path d="M22 155 C22 76 68 34 128 34 C188 34 234 76 234 155 Z" fill="#34A853" stroke="#132218" stroke-width="9" />
-              <ellipse cx="82" cy="100" rx="13" ry="17" transform="rotate(14 82 100)" fill="#132218" />
-              <ellipse cx="174" cy="100" rx="13" ry="17" transform="rotate(-14 174 100)" fill="#132218" />
+            <svg class="char-sway" width="70" height="84" viewBox="-14 -14 284 343">
+              <path class="apple-leaf" d="M174.239142,50.1987033 C185.218331,36.9088319 192.607958,18.4081019 190.591988,0 C174.766312,0.636050225 155.629514,10.5457909 144.278109,23.8283506 C134.10507,35.5906758 125.195775,54.4170275 127.599657,72.4607932 C145.239231,73.8255433 163.259413,63.4970262 174.239142,50.1987249 Z" fill="#000000" />
+              <path class="apple-body" d="M213.803394,167.030943 C214.2452,214.609646 255.542482,230.442639 256,230.644727 C255.650812,231.761357 249.401383,253.208293 234.24263,275.361446 C221.138555,294.513969 207.538253,313.596333 186.113759,313.991545 C165.062051,314.379442 158.292752,301.507828 134.22469,301.507828 C110.163898,301.507828 102.642899,313.596301 82.7151126,314.379442 C62.0350407,315.16201 46.2873831,293.668525 33.0744079,274.586162 C6.07529317,235.552544 -14.5576169,164.286328 13.147166,116.18047 C26.9103111,92.2909053 51.5060917,77.1630356 78.2026125,76.7751096 C98.5099145,76.3877456 117.677594,90.4371851 130.091705,90.4371851 C142.497945,90.4371851 165.790755,73.5415029 190.277627,76.0228474 C200.528668,76.4495055 229.303509,80.1636878 247.780625,107.209389 C246.291825,108.132333 213.44635,127.253405 213.803394,167.030988 Z" fill="#000000" />
+              <g class="char-eyes">
+                <rect x="68" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
+                <rect x="148" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
+              </g>
+              <path d="M64 226 Q116 268 168 226" fill="none" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round" />
+            </svg>
+            <svg class="char-sway-alt" width="90" height="62" viewBox="0 0 256 165">
+              <g class="android-antennas">
+                <line x1="78" y1="42" x2="52" y2="10" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
+                <line x1="178" y1="42" x2="204" y2="10" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
+              </g>
+              <path d="M22 155 C22 76 68 34 128 34 C188 34 234 76 234 155 Z" fill="#34A853" stroke="#132218" stroke-width="9" stroke-linejoin="round" />
+              <g class="char-eyes">
+                <ellipse cx="82" cy="100" rx="13" ry="17" transform="rotate(14 82 100)" fill="#132218" />
+                <ellipse cx="174" cy="100" rx="13" ry="17" transform="rotate(-14 174 100)" fill="#132218" />
+              </g>
             </svg>
           </div>
           <div class="footer-mega-word">NOBORDERS</div>

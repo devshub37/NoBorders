@@ -490,6 +490,37 @@ button:focus-visible {
   animation: antennaWiggle 3.4s ease-in-out infinite;
 }
 
+.apple-leaf {
+  transform-box: fill-box;
+  transform-origin: left bottom;
+  animation: leafWiggle 3.2s ease-in-out infinite;
+}
+
+.border-layer .apple-body,
+.border-layer .apple-leaf,
+.stage-revealed .apple-body,
+.stage-revealed .apple-leaf,
+.faq-banner .apple-body,
+.faq-banner .apple-leaf,
+.footer-section .apple-body,
+.footer-section .apple-leaf {
+  stroke: rgba(248, 245, 240, 0.45);
+  stroke-width: 6;
+  stroke-linejoin: round;
+}
+
+.border-apple-svg,
+.stage-revealed .char-apple,
+.footer-flyers .char-sway {
+  filter: drop-shadow(0 0 12px rgba(255, 255, 255, 0.14)) drop-shadow(0 14px 24px rgba(0, 0, 0, 0.48));
+}
+
+@keyframes leafWiggle {
+  0%, 100% { transform: rotate(0deg); }
+  35% { transform: rotate(8deg); }
+  70% { transform: rotate(-5deg); }
+}
+
 .char-float {
   animation: heroFloatA 4.8s ease-in-out infinite;
 }
@@ -642,10 +673,10 @@ button:focus-visible {
 .stage-content {
   position: relative;
   z-index: 2;
-  width: min(100%, 1160px);
+  width: min(100%, 1220px);
   display: grid;
-  grid-template-columns: 1fr 1.15fr;
-  gap: clamp(30px, 4.5vw, 64px);
+  grid-template-columns: 1.06fr 1fr;
+  gap: clamp(26px, 4vw, 56px);
   align-items: center;
 }
 
@@ -653,7 +684,7 @@ button:focus-visible {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 14px;
+  gap: 10px;
 }
 
 .actor-card {
@@ -663,32 +694,25 @@ button:focus-visible {
   gap: 12px;
 }
 
-.actor-cluster {
-  position: relative;
+.actor-duo {
   display: inline-flex;
-  align-items: center;
+  align-items: flex-end;
   justify-content: center;
+  gap: clamp(8px, 1vw, 14px);
 }
 
 .char-finder,
+.char-windows,
 .char-android {
-  width: clamp(98px, 11.5vw, 146px);
+  width: clamp(76px, 7.6vw, 108px);
   height: auto;
-  filter: drop-shadow(0 16px 28px rgba(0, 0, 0, 0.45));
+  filter: drop-shadow(0 14px 24px rgba(0, 0, 0, 0.42));
 }
 
-.companion-pill {
-  position: absolute;
-  bottom: -6px;
-  right: -12px;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  background: #FFFFFF;
-  border: 2px solid var(--espresso);
-  border-radius: 14px;
-  padding: 6px 9px;
-  box-shadow: 0 8px 18px rgba(17, 15, 13, 0.35);
+.char-apple {
+  width: clamp(66px, 6.6vw, 94px);
+  height: auto;
+  filter: drop-shadow(0 14px 24px rgba(0, 0, 0, 0.42));
 }
 
 .actor-badge {
@@ -840,16 +864,19 @@ button:focus-visible {
 }
 
 /* =========================================================
-   BORDER BARRIER LAYER (Mac/Windows Left <-> Android/iOS Right)
+   BORDER BARRIER LAYER (Finder + Windows Left <-> Apple + Android Right)
    ========================================================= */
 .border-layer {
   position: absolute;
   inset: 0;
   z-index: 6;
+  overflow: hidden;
   pointer-events: auto;
-  --actor-w: clamp(132px, 15.5vw, 224px);
-  --actor-rest: clamp(120px, 24vw, 350px);
-  --actor-travel: calc(var(--actor-rest) - var(--actor-w) * 0.42);
+  --char-size: clamp(82px, 9.8vw, 134px);
+  --duo-gap: clamp(8px, 1vw, 14px);
+  --duo-w: calc(var(--char-size) * 2 + var(--duo-gap));
+  --actor-rest: clamp(135px, 24vw, 338px);
+  --actor-travel: calc(var(--actor-rest) - var(--duo-w) * 0.45);
 }
 
 .border-layer.is-cleared {
@@ -1051,25 +1078,25 @@ button:focus-visible {
 .s11 { --sx: -130px; --sy: 260px; --sr: -200deg; background: var(--coral); clip-path: polygon(25% 0, 100% 70%, 0 100%); }
 .s12 { --sx: 140px; --sy: 270px; --sr: 215deg; background: var(--pink); clip-path: polygon(0 20%, 100% 10%, 70% 100%); }
 
-/* Top Framing Headline & Action Pills (Clean backdrop card above collision arena) */
+/* Compact Left-Aligned Intro Card (keeps center BORDER wall unobstructed) */
 .border-intro-copy {
   position: absolute;
-  top: clamp(78px, 10vh, 102px);
-  left: 50%;
-  transform: translate(-50%, calc(var(--shatter) * -48px));
+  top: clamp(78px, 10vh, 104px);
+  left: clamp(20px, 3.2vw, 48px);
+  transform: translate3d(0, calc(var(--shatter) * -42px), 0);
   opacity: calc(1 - var(--shatter) * 2.2);
-  width: min(92vw, 760px);
-  text-align: center;
+  width: min(86vw, 336px);
+  text-align: left;
   z-index: 8;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 14px;
-  background: rgba(17, 15, 13, 0.9);
+  align-items: flex-start;
+  gap: 9px;
+  background: rgba(17, 15, 13, 0.88);
   border: 1.5px solid rgba(255, 255, 255, 0.14);
-  border-radius: 28px;
-  padding: clamp(20px, 2.8vw, 28px) clamp(22px, 3.6vw, 40px);
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.48);
+  border-radius: 20px;
+  padding: 16px 20px;
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.45);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
 }
@@ -1079,19 +1106,19 @@ button:focus-visible {
   background: var(--espresso);
   color: var(--lime);
   border: 1.5px solid rgba(166, 255, 128, 0.35);
-  padding: 6px 14px;
+  padding: 4px 10px;
   border-radius: 999px;
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 10px;
   font-weight: 700;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.06em;
 }
 
 .border-intro-copy h2 {
   margin: 0;
-  font-size: clamp(32px, 4.7vw, 64px);
+  font-size: clamp(20px, 1.95vw, 27px);
   font-weight: 900;
-  line-height: 1.04;
+  line-height: 1.08;
   letter-spacing: -0.02em;
   color: var(--ivory);
 }
@@ -1103,27 +1130,32 @@ button:focus-visible {
 
 .border-lead {
   margin: 0;
-  font-size: clamp(15px, 1.3vw, 18px);
-  line-height: 1.55;
+  font-size: 13px;
+  line-height: 1.48;
   color: #DDD1C4;
-  max-width: 44ch;
+  max-width: 34ch;
 }
 
 .border-cta-row {
   display: flex;
   flex-wrap: wrap;
-  justify-content: center;
-  gap: 12px;
-  margin-top: 4px;
+  justify-content: flex-start;
+  gap: 8px;
+  margin-top: 2px;
 }
 
-/* Charging Left (Finder + Windows) & Right (Android + iOS) Actors */
+.border-cta-row .pill-hero {
+  padding: 9px 14px;
+  font-size: 12px;
+}
+
+/* Charging Left (Finder + Windows) & Right (Apple + Android) Teams */
 .border-actor {
   position: absolute;
   left: 50%;
   bottom: clamp(44px, 9vh, 96px);
-  width: var(--actor-w);
-  margin-left: calc(var(--actor-w) / -2);
+  width: var(--duo-w);
+  margin-left: calc(var(--duo-w) / -2);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1135,46 +1167,31 @@ button:focus-visible {
 
 .border-actor-left {
   transform: translate3d(calc(-1 * var(--actor-rest) + var(--charge) * var(--actor-travel) - var(--shatter) * 120px), 0, 0)
-             rotate(calc(var(--charge) * 9deg));
+             rotate(calc(var(--charge) * 7deg));
 }
 
 .border-actor-right {
   transform: translate3d(calc(var(--actor-rest) - var(--charge) * var(--actor-travel) + var(--shatter) * 120px), 0, 0)
-             rotate(calc(var(--charge) * -9deg));
+             rotate(calc(var(--charge) * -7deg));
 }
 
-.border-actor-visual {
-  position: relative;
+.border-duo {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: var(--duo-gap);
   width: 100%;
-  display: grid;
-  place-items: center;
 }
 
 .border-icon-svg {
-  width: 100%;
+  width: var(--char-size);
   height: auto;
-  filter: drop-shadow(0 18px 28px rgba(0, 0, 0, 0.42));
+  flex: 0 0 auto;
+  filter: drop-shadow(0 16px 26px rgba(0, 0, 0, 0.42));
 }
 
-.sidekick-badge {
-  position: absolute;
-  bottom: 4px;
-  background: #FFFFFF;
-  border: 2.5px solid var(--espresso);
-  border-radius: 16px;
-  padding: 7px 10px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  box-shadow: 0 10px 22px rgba(17, 15, 13, 0.35);
-}
-
-.sidekick-win {
-  left: -14px;
-}
-
-.sidekick-ios {
-  right: -14px;
+.border-apple-svg {
+  width: calc(var(--char-size) * 0.86);
 }
 
 .border-actor-tag {
@@ -1417,7 +1434,7 @@ button:focus-visible {
 
 .gate-peekers {
   position: absolute;
-  bottom: -14px;
+  bottom: -4px;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -3020,25 +3037,73 @@ button:focus-visible {
   }
 
   .border-layer {
-    --actor-w: clamp(114px, 30vw, 152px);
-    --actor-rest: clamp(104px, 28vw, 160px);
-    --actor-travel: calc(var(--actor-rest) - var(--actor-w) * 0.42);
+    --char-size: clamp(58px, 16vw, 78px);
+    --duo-gap: 6px;
+    --duo-w: calc(var(--char-size) * 2 + var(--duo-gap));
+    --actor-rest: clamp(86px, 24vw, 145px);
+    --actor-travel: calc(var(--actor-rest) - var(--duo-w) * 0.44);
   }
 
   .border-intro-copy {
-    top: 76px;
-    padding: 18px 16px;
-    border-radius: 22px;
-    gap: 10px;
+    top: 68px;
+    left: 8px;
+    width: min(calc(50% - 20px), 174px);
+    padding: 10px 11px;
+    border-radius: 16px;
+    gap: 6px;
+  }
+
+  .border-eyebrow {
+    font-size: 7.5px;
+    padding: 3px 6px;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+  }
+
+  .border-intro-copy h2 {
+    font-size: 16px;
+    line-height: 1.06;
+  }
+
+  .border-lead {
+    font-size: 11px;
+    line-height: 1.38;
   }
 
   .border-cta-row {
-    width: min(300px, calc(100% - 12px));
+    width: 100%;
     flex-direction: column;
+    gap: 5px;
   }
 
-  .border-cta-row .pill-btn {
+  .border-cta-row .pill-hero {
     width: 100%;
+    justify-content: space-between;
+    padding: 6px 9px;
+    font-size: 10px;
+  }
+
+  .stage-actors {
+    gap: 6px;
+  }
+
+  .char-finder,
+  .char-windows,
+  .char-android {
+    width: 54px;
+  }
+
+  .char-apple {
+    width: 47px;
+  }
+
+  .bridge-beam {
+    min-width: 56px;
+  }
+
+  .actor-badge {
+    font-size: 9px;
+    padding: 4px 8px;
   }
 
   .install-tip,
@@ -3060,14 +3125,6 @@ button:focus-visible {
   .border-actor {
     bottom: 54px;
   }
-
-  .sidekick-badge {
-    padding: 5px 7px;
-    border-radius: 12px;
-  }
-
-  .sidekick-win { left: -6px; }
-  .sidekick-ios { right: -6px; }
 
   .border-actor-tag {
     font-size: 9.5px;
