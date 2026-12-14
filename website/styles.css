@@ -604,7 +604,7 @@ button:focus-visible {
    ========================================================= */
 .hero-stage-track {
   position: relative;
-  height: 280vh;
+  height: 215vh;
   background: var(--espresso);
 }
 
@@ -629,7 +629,7 @@ button:focus-visible {
   color: var(--ivory);
   transform: scale(calc(0.94 + 0.06 * var(--stage-open)));
   opacity: var(--stage-open);
-  filter: blur(calc((1 - var(--stage-open)) * 10px));
+  filter: blur(calc((1 - var(--stage-open)) * 14px));
   will-change: transform, opacity, filter;
 }
 
@@ -641,7 +641,7 @@ button:focus-visible {
   z-index: 12;
   pointer-events: none;
   opacity: var(--pixel-alpha);
-  filter: blur(calc(var(--blur) * 24px));
+  filter: blur(calc(var(--blur) * 30px));
   will-change: opacity, filter;
 }
 

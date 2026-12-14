@@ -32,6 +32,13 @@
 
   let lastRenderedKey = '';
   let heroScrollRaf = null;
+  let lastDownwardInputAt = 0;
+  let touchStartY = null;
+  let touchStartScrollY = 0;
+  let lastHeroScrollY = window.scrollY || 0;
+  let heroAutoTriggered = false;
+  let heroAutoSuppressedUntilUp = false;
+  let ignoreAutoBreakUntil = 0;
 
   const gateSection = document.getElementById('gate');
   const gateYesBtn = document.getElementById('gateYesBtn');
@@ -202,55 +209,26 @@
     }
   }
 
-  window.addEventListener('wheel', cancelHeroScroll, { passive: true });
-  window.addEventListener('touchstart', cancelHeroScroll, { passive: true });
-  window.addEventListener(
-    'pointerdown',
-    (event) => {
-      if (event.target && event.target.closest && event.target.closest('#scrollOpenBtn')) return;
-      cancelHeroScroll();
-    },
-    { passive: true }
-  );
-  window.addEventListener('keydown', (event) => {
-    if (
-      event.key === 'ArrowDown' ||
-      event.key === 'ArrowUp' ||
-      event.key === 'PageDown' ||
-      event.key === 'PageUp' ||
-      event.key === ' ' ||
-      event.key === 'Spacebar' ||
-      event.key === 'Home' ||
-      event.key === 'End'
-    ) {
-      cancelHeroScroll();
-    }
-  });
-
-  // Hero "SCROLL TO BREAK" smooth charge + smash + pixelate/blur + reveal rAF scroll
-  scrollOpenBtn?.addEventListener('click', () => {
-    if (!heroSection) return;
-    const vh = window.innerHeight || 900;
-    const heroTravel = Math.max(1, heroSection.offsetHeight - vh);
-    const targetY = heroSection.offsetTop + heroTravel * 0.95;
-
+  function startHeroAutoScroll(targetY, durationMs, useFastBreakEase = true) {
     if (reducedMotion) {
       window.scrollTo({ top: targetY, behavior: 'auto' });
       return;
     }
-
     cancelHeroScroll();
     const startY = window.scrollY || window.pageYOffset;
     const delta = targetY - startY;
-    const duration = 1350;
+    if (Math.abs(delta) < 2) return;
     let startTime = null;
 
     function step(timestamp) {
       if (startTime === null) startTime = timestamp;
       const elapsed = timestamp - startTime;
-      const t = clamp01(elapsed / duration);
-      const eased = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
-      window.scrollTo({ top: startY + delta * eased, behavior: 'instant' });
+      const t = clamp01(elapsed / durationMs);
+      const eased = useFastBreakEase
+        ? 1 - Math.pow(1 - t, 2.8)
+        : (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+      window.scrollTo({ top: startY + delta * clamp01(eased), behavior: 'instant' });
+      updateOnScroll();
       if (t < 1) {
         heroScrollRaf = window.requestAnimationFrame(step);
       } else {
@@ -259,6 +237,101 @@
     }
 
     heroScrollRaf = window.requestAnimationFrame(step);
+  }
+
+  window.addEventListener(
+    'wheel',
+    (event) => {
+      if (event.deltaY < 0) {
+        lastDownwardInputAt = 0;
+        heroAutoSuppressedUntilUp = true;
+        cancelHeroScroll();
+      } else if (event.deltaY > 0) {
+        lastDownwardInputAt = performance.now();
+      }
+    },
+    { passive: true }
+  );
+
+  window.addEventListener(
+    'touchstart',
+    (event) => {
+      touchStartY = event.touches && event.touches[0] ? event.touches[0].clientY : null;
+      touchStartScrollY = window.scrollY || window.pageYOffset;
+      cancelHeroScroll();
+    },
+    { passive: true }
+  );
+
+  window.addEventListener(
+    'touchmove',
+    (event) => {
+      const y = event.touches && event.touches[0] ? event.touches[0].clientY : null;
+      if (touchStartY !== null && y !== null) {
+        if (y < touchStartY - 8) {
+          lastDownwardInputAt = performance.now();
+        } else if (y > touchStartY + 8) {
+          lastDownwardInputAt = 0;
+          heroAutoSuppressedUntilUp = true;
+        }
+      }
+    },
+    { passive: true }
+  );
+
+  window.addEventListener(
+    'touchend',
+    () => {
+      const curY = window.scrollY || window.pageYOffset;
+      if (curY > touchStartScrollY + 12) {
+        lastDownwardInputAt = performance.now();
+      }
+      touchStartY = null;
+    },
+    { passive: true }
+  );
+
+  window.addEventListener(
+    'pointerdown',
+    (event) => {
+      if (event.target && event.target.closest && event.target.closest('#scrollOpenBtn')) return;
+      cancelHeroScroll();
+    },
+    { passive: true }
+  );
+
+  document.addEventListener('click', (event) => {
+    const link = event.target && event.target.closest ? event.target.closest('a[href^="#"]') : null;
+    if (link) {
+      const href = link.getAttribute('href') || '';
+      if (href.length > 1) {
+        ignoreAutoBreakUntil = performance.now() + 1500;
+        lastDownwardInputAt = 0;
+        cancelHeroScroll();
+      }
+    }
+  });
+
+  window.addEventListener('keydown', (event) => {
+    if (event.key === 'ArrowDown' || event.key === 'PageDown' || event.key === ' ' || event.key === 'Spacebar') {
+      lastDownwardInputAt = performance.now();
+      return;
+    }
+    if (event.key === 'ArrowUp' || event.key === 'PageUp' || event.key === 'Home' || event.key === 'End') {
+      lastDownwardInputAt = 0;
+      heroAutoSuppressedUntilUp = true;
+      cancelHeroScroll();
+    }
+  });
+
+  // Hero "SCROLL TO BREAK" smooth charge + smash + spontaneous pixelate/blur + reveal rAF scroll
+  scrollOpenBtn?.addEventListener('click', () => {
+    if (!heroSection) return;
+    const vh = window.innerHeight || 900;
+    const heroTravel = Math.max(1, heroSection.offsetHeight - vh);
+    heroAutoTriggered = true;
+    heroAutoSuppressedUntilUp = false;
+    startHeroAutoScroll(heroSection.offsetTop + heroTravel, 1050, false);
   });
 
   // Interactive Pink Gate
@@ -382,70 +455,96 @@
     const scrollY = window.scrollY || window.pageYOffset;
     const vh = window.innerHeight || 900;
 
-    // 1. Border-Break Hero Physics (5-phase timeline: fence -> impact -> pixelate -> blur -> revealed)
+    // 1. Border-Break Hero Physics (5-phase timeline: fence -> impact -> pixelate -> spontaneous blur -> revealed)
     if (heroSection) {
       const heroTop = heroSection.offsetTop;
       const heroTravel = Math.max(1, heroSection.offsetHeight - vh);
       const p = reducedMotion ? 1 : clamp01((scrollY - heroTop) / heroTravel);
+      const now = performance.now();
+      const movingDown = scrollY > lastHeroScrollY;
+      lastHeroScrollY = scrollY;
+
+      if (p < 0.16) {
+        heroAutoTriggered = false;
+        heroAutoSuppressedUntilUp = false;
+      }
+
+      if (
+        !reducedMotion &&
+        p >= 0.24 &&
+        p < 0.92 &&
+        movingDown &&
+        !heroAutoTriggered &&
+        !heroAutoSuppressedUntilUp &&
+        heroScrollRaf === null &&
+        now - lastDownwardInputAt < 900 &&
+        now > ignoreAutoBreakUntil
+      ) {
+        heroAutoTriggered = true;
+        const remainFrac = Math.max(0.25, 1 - p);
+        startHeroAutoScroll(heroTop + heroTravel, Math.round(remainFrac * 860), true);
+      }
 
       let phase = 'fence';
-      if (p >= 0.88) {
+      if (p >= 0.80) {
         phase = 'revealed';
-      } else if (p >= 0.68) {
+      } else if (p >= 0.62) {
         phase = 'blur';
-      } else if (p >= 0.44) {
+      } else if (p >= 0.42) {
         phase = 'pixelate';
-      } else if (p >= 0.28) {
+      } else if (p >= 0.24) {
         phase = 'impact';
       }
       heroSection.dataset.heroPhase = phase;
 
-      // Windup slightly backward [0..0.06], then rush inward to hit fence at p=0.28
+      // Windup slightly backward [0..0.05], then rush inward to hit fence at p=0.24
       let charge = 0;
-      if (p < 0.06) {
-        charge = -(p / 0.06) * 0.08;
+      if (p < 0.05) {
+        charge = -(p / 0.05) * 0.08;
       } else {
-        const rush = clamp01((p - 0.06) / 0.22);
+        const rush = clamp01((p - 0.05) / 0.19);
         charge = -0.08 + 1.08 * (rush * rush);
       }
 
-      // Impact shockwaves peak [0.24..0.38], tapering out through 0.46
+      // Impact shockwaves peak [0.21..0.34], tapering out through 0.44
       let impact = 0;
-      if (p >= 0.24 && p <= 0.33) {
-        impact = clamp01((p - 0.24) / 0.09);
-      } else if (p > 0.33 && p <= 0.46) {
-        impact = 1 - clamp01((p - 0.33) / 0.13);
+      if (p >= 0.21 && p <= 0.30) {
+        impact = clamp01((p - 0.21) / 0.09);
+      } else if (p > 0.30 && p <= 0.44) {
+        impact = 1 - clamp01((p - 0.30) / 0.14);
       }
 
-      // Fence spans/posts & splinters shatter outward [0.28..0.52]
-      const shatter = clamp01((p - 0.28) / 0.24);
+      // Fence spans/posts & splinters shatter outward [0.24..0.46]
+      const shatter = clamp01((p - 0.24) / 0.22);
 
-      // Pixelation block growth [0.44..0.68] & blur ramp [0.68..0.80]
-      const pixelate = reducedMotion ? 0 : clamp01((p - 0.44) / 0.24);
-      const blur = reducedMotion ? 0 : clamp01((p - 0.68) / 0.12);
+      // Palette pixelation dissolves [0.42..0.62] -> spontaneous optical blur flash [0.62..0.76]
+      const pixelate = reducedMotion ? 0 : clamp01((p - 0.42) / 0.20);
+      const blurRaw = reducedMotion ? 0 : clamp01((p - 0.62) / 0.14);
+      const blur = Math.pow(blurRaw, 0.62);
 
-      // Pixel canvas coverage: ramps 0->1 [0.44..0.52], holds 1 [0.52..0.72], dissolves 1->0 [0.72..0.88]
+      // Pixel canvas coverage: ramps 0->1 [0.42..0.49], holds 1 [0.49..0.66], dissolves spontaneously [0.66..0.80]
       let pixelAlpha = 0;
-      if (!reducedMotion && p >= 0.44 && p < 0.88) {
-        if (p < 0.52) {
-          pixelAlpha = clamp01((p - 0.44) / 0.08);
-        } else if (p < 0.72) {
+      if (!reducedMotion && p >= 0.42 && p < 0.80) {
+        if (p < 0.49) {
+          pixelAlpha = clamp01((p - 0.42) / 0.07);
+        } else if (p < 0.66) {
           pixelAlpha = 1;
         } else {
-          pixelAlpha = 1 - clamp01((p - 0.72) / 0.16);
+          pixelAlpha = 1 - Math.pow(clamp01((p - 0.66) / 0.14), 1.4);
         }
       }
 
-      // Border layer stays opacity 1 until canvas covers it at p=0.52, then fades [0.52..0.66]
+      // Border layer stays opacity 1 until canvas covers it at p=0.49, then fades [0.49..0.61]
       let borderAlpha = 1;
-      if (reducedMotion || p >= 0.66) {
+      if (reducedMotion || p >= 0.61) {
         borderAlpha = 0;
-      } else if (p > 0.52) {
-        borderAlpha = 1 - clamp01((p - 0.52) / 0.14);
+      } else if (p > 0.49) {
+        borderAlpha = 1 - clamp01((p - 0.49) / 0.12);
       }
 
-      // Revealed NoBorders open stage dissolves in & de-blurs [0.70..0.88]
-      const stageOpen = reducedMotion ? 1 : clamp01((p - 0.70) / 0.18);
+      // Revealed NoBorders open stage snaps rapidly into crisp sharp focus [0.64..0.80]
+      const stageRaw = reducedMotion ? 1 : clamp01((p - 0.64) / 0.16);
+      const stageOpen = 1 - Math.pow(1 - stageRaw, 2.4);
 
       root.style.setProperty('--charge', charge.toFixed(4));
       root.style.setProperty('--impact', impact.toFixed(4));
@@ -457,10 +556,10 @@
       root.style.setProperty('--stage-open', stageOpen.toFixed(4));
 
       if (borderLayer) {
-        borderLayer.classList.toggle('is-cleared', reducedMotion || p >= 0.88);
+        borderLayer.classList.toggle('is-cleared', reducedMotion || p >= 0.80);
       }
       if (transitionCanvas) {
-        const hideCanvas = reducedMotion || p >= 0.88 || p < 0.44;
+        const hideCanvas = reducedMotion || p >= 0.80 || p < 0.42;
         transitionCanvas.classList.toggle('is-hidden', hideCanvas);
         if (!hideCanvas && pixelAlpha > 0) {
           renderPixelTransition(pixelate);

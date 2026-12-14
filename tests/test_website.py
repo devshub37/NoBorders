@@ -1198,3 +1198,64 @@ async def test_website_r6_tutorial_video_and_chapters() -> None:
             assert after_seek["currentTime"] >= 10.5, f"Chapter seek failed: {after_seek}"
             assert after_seek["activeIdx"] == 2, f"Expected chapter 2 active after seek: {after_seek}"
             page.assert_no_errors("r6_tutorial_video")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("width,height,is_mobile", [(1440, 900, False), (390, 844, True)])
+async def test_website_r7_spontaneous_blur_and_auto_scroll_past_break(
+    width: int, height: int, is_mobile: bool
+) -> None:
+    """R7: Scrolling down to break the fence triggers spontaneous pixelate/blur and auto-scrolls past hero."""
+    async with serve_website() as url:
+        async with open_cdp_page(url, width, height, is_mobile=is_mobile) as page:
+            hero_info = await page.eval(
+                """(() => {
+                    const hero = document.getElementById('hero');
+                    return {
+                        heroTop: hero.offsetTop,
+                        heroTravel: Math.max(1, hero.offsetHeight - window.innerHeight),
+                    };
+                })()"""
+            )
+            hero_top = hero_info["heroTop"]
+            hero_travel = hero_info["heroTravel"]
+
+            # Nudge wheel downward just past the fence impact point (~28% of hero travel)
+            wheel_delta = max(280, int(hero_travel * 0.30))
+            await page.wheel(width / 2, height / 2, wheel_delta)
+            await asyncio.sleep(1.15)
+
+            settled = await page.eval(
+                """(() => {
+                    const hero = document.getElementById('hero');
+                    const borderLayer = document.getElementById('borderLayer');
+                    const stage = document.getElementById('hero-stage');
+                    const canvas = document.getElementById('transitionCanvas');
+                    return {
+                        scrollY: window.scrollY,
+                        phase: hero.getAttribute('data-hero-phase'),
+                        cleared: borderLayer.classList.contains('is-cleared'),
+                        stageOpacity: parseFloat(getComputedStyle(stage).opacity || '0'),
+                        canvasHidden: canvas.classList.contains('is-hidden'),
+                    };
+                })()"""
+            )
+            assert settled["scrollY"] >= hero_top + hero_travel * 0.95, (
+                f"Expected wheel past fence break to auto-scroll cleanly to revealed hero end: {settled}, travel={hero_travel}"
+            )
+            assert settled["phase"] == "revealed", f"Expected phase='revealed' after auto-scroll: {settled}"
+            assert settled["cleared"] is True
+            assert settled["stageOpacity"] >= 0.99
+            assert settled["canvasHidden"] is True
+
+            # Verify reversing to top restores unbroken fence and upward wheel cancels auto-break
+            await page.scroll_to(0)
+            await page.wheel(width / 2, height / 2, wheel_delta)
+            await asyncio.sleep(0.06)
+            await page.wheel(width / 2, height / 2, -160)
+            await asyncio.sleep(0.5)
+            cancelled = await page.eval("window.scrollY")
+            assert cancelled < hero_top + hero_travel * 0.85, (
+                f"Expected upward wheel to cancel auto-scroll: scrollY={cancelled}"
+            )
+            page.assert_no_errors(f"r7_autoscroll_{width}x{height}")
