@@ -11,6 +11,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+
 jobs:
   test-python:
     runs-on: ubuntu-latest
@@ -117,7 +121,8 @@ jobs:
           name: NoBorders-Android-APK
           path: dist/NoBorders.apk
 
-  build-macos:
+  build-apple:
+    name: Build macOS & iOS
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -134,11 +139,6 @@ jobs:
         with:
           name: NoBorders-macOS-App
           path: dist/NoBorders-macOS.zip
-
-  build-ios:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
       - name: Generate Xcode project
         run: |
           brew install xcodegen
@@ -162,7 +162,7 @@ jobs:
 
   publish-release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test-python, build-windows, build-android, build-macos, build-ios]
+    needs: [test-python, build-windows, build-android, build-apple]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
