@@ -979,6 +979,11 @@ async def test_website_r4_word_spacing_and_no_overflow(width: int, height: int, 
                         '.beam-tag',
                         '.tag-3d',
                         '.faq-seal textPath',
+                        '.tutorial-kicker',
+                        '.tutorial-title',
+                        '.tutorial-sub',
+                        '.chapter-time',
+                        '.chapter-card strong',
                     ];
                     const samples = [];
                     for (const sel of selectors) {
@@ -1033,3 +1038,163 @@ async def test_website_r4_word_spacing_and_no_overflow(width: int, height: int, 
 
             assert not failures, f"Cramped word spacing at {width}x{height}: {failures[:10]}"
             page.assert_no_errors(f"r4_typography_{width}x{height}")
+
+
+@pytest.mark.asyncio
+async def test_website_r5_horizontal_boxes_mobile_and_desktop() -> None:
+    """R5: Same-kind items align horizontally in small boxes on phone (390x844) and desktop (1440x900)."""
+    async with serve_website() as url:
+        # 1. Phone layout (390x844)
+        async with open_cdp_page(url, 390, 844, is_mobile=True) as page:
+            mobile_layout = await page.eval(
+                """(() => {
+                    const rowRects = (sel) => Array.from(document.querySelectorAll(sel)).map((el) => {
+                        const r = el.getBoundingClientRect();
+                        return {
+                            left: r.left,
+                            right: r.right,
+                            top: r.top,
+                            bottom: r.bottom,
+                            centerY: (r.top + r.bottom) / 2,
+                            width: r.width,
+                            height: r.height,
+                        };
+                    });
+                    return {
+                        scrollWidth: document.documentElement.scrollWidth,
+                        innerWidth: window.innerWidth,
+                        stageCtas: rowRects('.stage-ctas > a'),
+                        quickOs: rowRects('.stage-quick-os > a'),
+                        gateChoices: rowRects('.gate-choices > button'),
+                        chapters: rowRects('.tutorial-chapters > .chapter-card'),
+                        wheelTabs: rowRects('.wheel-controls > button'),
+                        chartRows: rowRects('.chart-bars > .chart-row'),
+                        sheetMascots: rowRects('.sheet-mascots > svg'),
+                        features: rowRects('.feature-cards > .feature-card'),
+                        downloads: rowRects('.download-grid > .dl-card'),
+                        installTabs: rowRects('.install-tabs > .install-tab'),
+                        installSteps: rowRects('[data-guide-panel="mac"] .install-steps > li'),
+                        faqs: rowRects('.faq-list > .faq-item'),
+                        footerCtas: rowRects('.footer-cta-row > a'),
+                        footerFlyers: rowRects('.footer-flyers > *'),
+                    };
+                })()"""
+            )
+            assert mobile_layout["scrollWidth"] <= mobile_layout["innerWidth"] == 390
+
+            def assert_row(group_name: str, items: list[dict], indices: list[int], use_center: bool = False) -> None:
+                ref = items[indices[0]]
+                for idx in indices[1:]:
+                    cur = items[idx]
+                    prev = items[idx - 1]
+                    if use_center:
+                        assert abs(cur["centerY"] - ref["centerY"]) < 10, (
+                            f"{group_name}[{idx}] not on same horizontal row on phone: {items}"
+                        )
+                    else:
+                        assert abs(cur["top"] - ref["top"]) < 8, (
+                            f"{group_name}[{idx}] top mismatch on phone: {items}"
+                        )
+                    assert cur["left"] >= prev["right"] - 1, (
+                        f"{group_name}[{idx}] overlaps or is not to the right of [{idx-1}]: {items}"
+                    )
+                    assert cur["right"] <= 390.5 and ref["left"] >= -0.5, (
+                        f"{group_name}[{idx}] escapes 390px phone viewport: {items}"
+                    )
+
+            assert_row("stageCtas", mobile_layout["stageCtas"], [0, 1])
+            assert_row("quickOs_r0", mobile_layout["quickOs"], [0, 1])
+            assert_row("quickOs_r1", mobile_layout["quickOs"], [2, 3])
+            assert_row("gateChoices", mobile_layout["gateChoices"], [0, 1])
+            assert_row("chapters_r0", mobile_layout["chapters"], [0, 1])
+            assert_row("chapters_r1", mobile_layout["chapters"], [2, 3])
+            assert_row("wheelTabs", mobile_layout["wheelTabs"], [0, 1, 2, 3])
+            assert_row("chartRows_r0", mobile_layout["chartRows"], [0, 1])
+            assert_row("chartRows_r1", mobile_layout["chartRows"], [2, 3])
+            assert_row("sheetMascots", mobile_layout["sheetMascots"], [0, 1, 2, 3], use_center=True)
+            for row_start in (0, 2, 4):
+                assert_row(f"features_r{row_start}", mobile_layout["features"], [row_start, row_start + 1])
+                assert_row(f"faqs_r{row_start}", mobile_layout["faqs"], [row_start, row_start + 1])
+            assert_row("downloads_r0", mobile_layout["downloads"], [0, 1])
+            assert_row("downloads_r1", mobile_layout["downloads"], [2, 3])
+            assert_row("installTabs_r0", mobile_layout["installTabs"], [0, 1])
+            assert_row("installTabs_r1", mobile_layout["installTabs"], [2, 3])
+            assert_row("installSteps_r0", mobile_layout["installSteps"], [0, 1])
+            assert_row("installSteps_r1", mobile_layout["installSteps"], [2, 3])
+            assert_row("footerCtas", mobile_layout["footerCtas"], [0, 1])
+            assert_row("footerFlyers", mobile_layout["footerFlyers"], [0, 1, 2, 3, 4], use_center=True)
+            page.assert_no_errors("r5_mobile_boxes")
+
+        # 2. Desktop layout (1440x900): 4-up downloads, 3-up features & FAQs, 2x2 install steps
+        async with open_cdp_page(url, 1440, 900, is_mobile=False) as page:
+            desktop_layout = await page.eval(
+                """(() => {
+                    const rowRects = (sel) => Array.from(document.querySelectorAll(sel)).map((el) => {
+                        const r = el.getBoundingClientRect();
+                        return { left: r.left, right: r.right, top: r.top };
+                    });
+                    return {
+                        downloads: rowRects('.download-grid > .dl-card'),
+                        chapters: rowRects('.tutorial-chapters > .chapter-card'),
+                        features: rowRects('.feature-cards > .feature-card'),
+                        faqs: rowRects('.faq-list > .faq-item'),
+                        installSteps: rowRects('[data-guide-panel="mac"] .install-steps > li'),
+                    };
+                })()"""
+            )
+            for idx in range(1, 4):
+                assert abs(desktop_layout["downloads"][idx]["top"] - desktop_layout["downloads"][0]["top"]) < 8
+                assert desktop_layout["downloads"][idx]["left"] > desktop_layout["downloads"][idx - 1]["right"]
+                assert abs(desktop_layout["chapters"][idx]["top"] - desktop_layout["chapters"][0]["top"]) < 8
+                assert desktop_layout["chapters"][idx]["left"] > desktop_layout["chapters"][idx - 1]["right"]
+            for idx in range(1, 3):
+                assert abs(desktop_layout["features"][idx]["top"] - desktop_layout["features"][0]["top"]) < 8
+                assert abs(desktop_layout["faqs"][idx]["top"] - desktop_layout["faqs"][0]["top"]) < 8
+            assert abs(desktop_layout["installSteps"][0]["top"] - desktop_layout["installSteps"][1]["top"]) < 8
+            assert abs(desktop_layout["installSteps"][2]["top"] - desktop_layout["installSteps"][3]["top"]) < 8
+            page.assert_no_errors("r5_desktop_boxes")
+
+
+@pytest.mark.asyncio
+async def test_website_r6_tutorial_video_and_chapters() -> None:
+    """R6: Animated MP4 tutorial video loads cleanly (1280x720, >20s) and chapters seek interactively."""
+    async with serve_website() as url:
+        async with open_cdp_page(url, 1280, 800, is_mobile=False) as page:
+            await page.eval("document.getElementById('tutorial').scrollIntoView({behavior: 'instant'})")
+            await page.eval("document.getElementById('tutorialVideo').load()")
+            for _ in range(50):
+                meta = await page.eval(
+                    """(() => {
+                        const v = document.getElementById('tutorialVideo');
+                        return {
+                            readyState: v.readyState,
+                            videoWidth: v.videoWidth,
+                            videoHeight: v.videoHeight,
+                            duration: v.duration || 0,
+                            error: v.error ? v.error.code : null,
+                        };
+                    })()"""
+                )
+                if meta["readyState"] >= 1 and meta["videoWidth"] > 0:
+                    break
+                await asyncio.sleep(0.1)
+
+            assert meta["error"] is None, f"Video playback error: {meta}"
+            assert meta["videoWidth"] == 1280 and meta["videoHeight"] == 720, f"Unexpected video dimensions: {meta}"
+            assert meta["duration"] >= 20.0, f"Unexpected short video duration: {meta}"
+
+            await page.click_center('.chapter-card[data-seek="11.1"]')
+            await asyncio.sleep(0.25)
+            after_seek = await page.eval(
+                """(() => {
+                    const v = document.getElementById('tutorialVideo');
+                    const btns = Array.from(document.querySelectorAll('.chapter-card'));
+                    return {
+                        currentTime: v.currentTime,
+                        activeIdx: btns.findIndex((b) => b.classList.contains('is-active')),
+                    };
+                })()"""
+            )
+            assert after_seek["currentTime"] >= 10.5, f"Chapter seek failed: {after_seek}"
+            assert after_seek["activeIdx"] == 2, f"Expected chapter 2 active after seek: {after_seek}"
+            page.assert_no_errors("r6_tutorial_video")

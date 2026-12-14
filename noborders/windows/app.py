@@ -1399,7 +1399,7 @@ def launch_gui() -> None:
         state["qr_mode"] = m
         update_qr_display()
 
-    for m_key, m_label in [("lan", "Wi-Fi / Hotspot"), ("relay", "Relay"), ("get_app", "Mobile Web")]:
+    for m_key, m_label in [("lan", "Wi-Fi / Hotspot"), ("relay", "Other Wi-Fi"), ("get_app", "Mobile Web")]:
         b = tk.Button(
             mode_row,
             text=m_label,
@@ -1466,7 +1466,7 @@ def launch_gui() -> None:
 
     tk.Label(
         iface_row,
-        text="Network Route:",
+        text="Wi-Fi Address:",
         font=(font_family, 9, "bold"),
         fg=THEME["muted"],
         bg=THEME["white"],
@@ -1568,7 +1568,7 @@ def launch_gui() -> None:
     telemetry_bar.pack(fill="x", pady=(0, s(12)))
     telemetry_lbl = tk.Label(
         telemetry_bar,
-        text="Initializing local server...",
+        text="Ready — waiting for a device…",
         font=(font_family, 9),
         fg=THEME["muted"],
         bg=THEME["linen"],
@@ -1922,7 +1922,7 @@ def launch_gui() -> None:
             else:
                 iface_var.set(selected_url)
         else:
-            iface_var.set("No LAN IP detected")
+            iface_var.set("No Wi-Fi IP detected")
 
         port = snap.get("port") or 8765
         target = build_qr_target_url(
@@ -2102,8 +2102,8 @@ def launch_gui() -> None:
 
         roots_cnt = len(snap.get("roots") or [])
         wd_port = snap.get("webdav_port")
-        relay_state = "Relay Connected" if snap.get("relay_connected") else ("Relay Configured" if snap.get("relay_url") else "LAN / Hotspot")
-        wd_text = f"WebDAV :{wd_port}" if wd_port else "WebDAV Off"
+        relay_state = "Away-from-Home Active" if snap.get("relay_connected") else ("Relay Ready" if snap.get("relay_url") else "Same Wi-Fi / Hotspot")
+        wd_text = f"Explorer Drive Ready (:{wd_port})" if wd_port else "Explorer Drive Off"
         telemetry_lbl.configure(text=f"{roots_cnt} Shared Folders   ·   {wd_text}   ·   {relay_state}")
 
         raw_pin = str((snap.get("pairing") or {}).get("pin") or "------")

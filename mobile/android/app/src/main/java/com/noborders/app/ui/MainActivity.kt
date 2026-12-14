@@ -922,8 +922,8 @@ fun NoBordersApp(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                            Text("Keep connected in sleep", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = NbInk)
-                            Text("Disable battery limits so link stays active when locked", fontSize = 12.sp, color = NbMuted)
+                            Text("Stay connected when locked", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = NbInk)
+                            Text("Lets file transfers finish while your screen is off", fontSize = 12.sp, color = NbMuted)
                         }
                         Button(
                             onClick = requestIgnoreBatteryOptimization,
@@ -1578,7 +1578,7 @@ fun NoBordersApp(
                                                 Text(
                                                     when {
                                                         isConnectedActive && connState.transport == "relay" -> "Active · Relay"
-                                                        isConnectedActive -> "Active · Direct"
+                                                        isConnectedActive -> "Active · Same Wi-Fi"
                                                         isActive -> "Connecting…"
                                                         else -> "Tap to switch"
                                                     },
@@ -1675,7 +1675,7 @@ fun NoBordersApp(
                                     contentPadding = PaddingValues(0.dp),
                                     colors = ButtonDefaults.textButtonColors(contentColor = NbBrown)
                                 ) {
-                                    Text(if (showManual) "Hide manual options" else "Manual URL or Relay")
+                                    Text(if (showManual) "Hide manual options" else "Enter address manually")
                                 }
 
                                 if (showManual) {

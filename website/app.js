@@ -473,7 +473,7 @@
       navPill.classList.toggle('is-compact', scrollY > 120);
 
       const probeY = 48;
-      const lightSections = ['#gate', '#how-to-use', '.speed-cream', '#features', '.faq-lime-header', '.faq-list-wrap'];
+      const lightSections = ['#gate', '#tutorial', '#how-to-use', '.speed-cream', '#features', '.faq-lime-header', '.faq-list-wrap'];
       const overLight = lightSections.some((sel) => {
         const el = document.querySelector(sel);
         if (!el) return false;
@@ -559,4 +559,36 @@
 
   syncTransitionCanvasSize();
   updateOnScroll();
+
+  // Animated Tutorial Video chapter selector + live active indicator
+  const tutVideo = document.getElementById('tutorialVideo');
+  const chapterBtns = document.querySelectorAll('.chapter-card[data-seek]');
+  if (tutVideo && chapterBtns.length) {
+    const syncChapter = (idx) => {
+      chapterBtns.forEach((btn, i) => {
+        btn.classList.toggle('is-active', i === idx);
+      });
+    };
+
+    chapterBtns.forEach((btn, idx) => {
+      btn.addEventListener('click', () => {
+        const seek = parseFloat(btn.getAttribute('data-seek') || '0');
+        tutVideo.currentTime = Number.isFinite(seek) ? seek : 0;
+        syncChapter(idx);
+        const playPromise = tutVideo.play();
+        if (playPromise && typeof playPromise.catch === 'function') {
+          playPromise.catch(() => {});
+        }
+      });
+    });
+
+    tutVideo.addEventListener('timeupdate', () => {
+      const t = tutVideo.currentTime || 0;
+      let active = 0;
+      if (t >= 16.5) active = 3;
+      else if (t >= 11.0) active = 2;
+      else if (t >= 5.5) active = 1;
+      syncChapter(active);
+    });
+  }
 })();

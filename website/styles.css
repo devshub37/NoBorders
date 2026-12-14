@@ -419,9 +419,9 @@ button:focus-visible {
 }
 
 .menu-big-links {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
 }
 
 .drawer-big-pill {
@@ -430,12 +430,12 @@ button:focus-visible {
   justify-content: space-between;
   background: var(--espresso);
   color: var(--pink);
-  border-radius: 999px;
-  padding: clamp(16px, 2.2vw, 24px) clamp(24px, 3vw, 38px);
-  font-size: clamp(19px, 2.8vw, 36px);
+  border-radius: 24px;
+  padding: clamp(14px, 2vw, 22px) clamp(18px, 2.4vw, 28px);
+  font-size: clamp(15px, 2vw, 26px);
   font-weight: 900;
   letter-spacing: 0em;
-  word-spacing: 0.16em;
+  word-spacing: max(0.16em, 2px);
   transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.2s ease, color 0.2s ease;
 }
 
@@ -489,9 +489,9 @@ button:focus-visible {
 }
 
 .drawer-sub-links {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px 20px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
   font-size: 14px;
   font-weight: 700;
 }
@@ -1557,8 +1557,130 @@ button:focus-visible {
 }
 
 .gate-highlight {
-  color: var(--ivory);
-  text-shadow: 0 3px 0 rgba(34, 20, 9, 0.22);
+  display: inline-block;
+  background: var(--espresso);
+  color: var(--lime);
+  padding: 2px 14px;
+  border-radius: 14px;
+}
+
+/* =========================================================
+   SECTION 3B: ANIMATED VIDEO TUTORIAL PLAYER + CHAPTER BOXES
+   ========================================================= */
+.tutorial-section {
+  color: var(--espresso);
+  padding: clamp(68px, 8.5vw, 108px) 0;
+  border-top: 2px solid var(--espresso);
+  border-bottom: 2px solid var(--espresso);
+}
+
+.tutorial-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 24px;
+}
+
+.tutorial-head {
+  text-align: center;
+  max-width: 680px;
+}
+
+.tutorial-kicker {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  word-spacing: max(0.16em, 2px);
+  color: var(--coral);
+  margin-bottom: 8px;
+}
+
+.tutorial-title {
+  margin: 0;
+  font-size: clamp(28px, 4vw, 48px);
+  font-weight: 900;
+  line-height: 1.05;
+  word-spacing: max(0.16em, 2px);
+}
+
+.tutorial-sub {
+  margin: 10px 0 0;
+  font-size: 16px;
+  line-height: 1.55;
+  color: var(--brown);
+  word-spacing: max(0.14em, 2px);
+}
+
+.tutorial-frame {
+  width: min(100%, 880px);
+  border-radius: 24px;
+  border: 2.5px solid var(--espresso);
+  box-shadow: 8px 8px 0 var(--espresso);
+  overflow: hidden;
+  background: #F7F5F2;
+  aspect-ratio: 16 / 9;
+}
+
+.tutorial-video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: #F7F5F2;
+}
+
+.tutorial-chapters {
+  width: min(100%, 880px);
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.chapter-card {
+  background: #FFFFFF;
+  border: 2px solid var(--espresso);
+  border-radius: 18px;
+  padding: 14px 14px;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--espresso);
+  transition: transform 0.16s ease, background-color 0.16s ease;
+}
+
+.chapter-card:hover {
+  transform: translateY(-2px);
+  background: var(--cream);
+}
+
+.chapter-card.is-active {
+  background: var(--lime);
+  color: var(--forest);
+}
+
+.chapter-time {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  word-spacing: max(0.16em, 2px);
+  opacity: 0.85;
+}
+
+.chapter-card strong {
+  font-size: 15px;
+  font-weight: 900;
+  word-spacing: max(0.16em, 2px);
+}
+
+.chapter-card span:last-child {
+  font-size: 12.5px;
+  line-height: 1.38;
+  opacity: 0.9;
 }
 
 .gate-choices {
@@ -2099,18 +2221,29 @@ button:focus-visible {
 }
 
 .chart-bars {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.chart-row {
+  background: #FFFFFF;
+  border: 1.5px solid var(--espresso);
+  border-radius: 16px;
+  padding: 12px 14px;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  justify-content: space-between;
 }
 
 .chart-meta {
   display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  font-size: 14px;
-  font-weight: 700;
-  margin-bottom: 8px;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 800;
+  word-spacing: max(0.14em, 2px);
+  margin-bottom: 10px;
 }
 
 .chart-meta strong {
@@ -2140,12 +2273,12 @@ button:focus-visible {
 }
 
 .sheet-mascots {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   align-items: center;
-  justify-content: flex-end;
+  justify-items: center;
   gap: 12px;
-  margin-top: 26px;
-  flex-wrap: wrap;
+  margin-top: 22px;
 }
 
 .sheet-os-pill {
@@ -2219,13 +2352,13 @@ button:focus-visible {
 
 .feature-cards {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 28px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
 }
 
 .feature-card {
-  border-radius: 30px;
-  padding: clamp(30px, 3.4vw, 42px);
+  border-radius: 24px;
+  padding: clamp(22px, 2.4vw, 30px);
   border: 2px solid var(--espresso);
   transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -2352,83 +2485,91 @@ button:focus-visible {
 
 .download-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 28px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
 }
 
 .dl-card {
-  border-radius: 30px;
-  padding: clamp(28px, 3.2vw, 40px);
+  border-radius: 24px;
+  padding: 22px 18px;
   border: 2px solid rgba(255, 255, 255, 0.14);
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
 }
 
 .dl-card-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
 }
 
 .dl-os-badge {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   background: rgba(255, 255, 255, 0.8);
-  padding: 9px 15px;
-  border-radius: 16px;
+  padding: 7px 11px;
+  border-radius: 14px;
   border: 1.5px solid var(--espresso);
 }
 
 .dl-file-tag {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 700;
   background: rgba(34, 20, 9, 0.14);
-  padding: 6px 12px;
+  padding: 5px 10px;
   border-radius: 999px;
 }
 
 .dl-card h3 {
-  margin: 6px 0 0;
-  font-size: clamp(24px, 2.5vw, 32px);
+  margin: 4px 0 0;
+  font-size: clamp(18px, 1.8vw, 24px);
   font-weight: 900;
-  line-height: 1.1;
-  word-spacing: 0.16em;
+  line-height: 1.12;
+  word-spacing: max(0.16em, 2px);
 }
 
 .dl-version {
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: 11.5px;
   font-weight: 700;
   opacity: 0.85;
 }
 
 .dl-desc {
   margin: 0;
-  font-size: 15.5px;
-  line-height: 1.6;
+  font-size: 14px;
+  line-height: 1.5;
   font-weight: 500;
 }
 
 .dl-list {
-  margin: 4px 0 12px;
-  padding-left: 20px;
+  margin: 2px 0 8px;
+  padding-left: 18px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  font-size: 15px;
-  line-height: 1.5;
+  gap: 6px;
+  font-size: 13.5px;
+  line-height: 1.45;
 }
 
 .dl-actions {
   margin-top: auto;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-  padding-top: 10px;
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+  padding-top: 6px;
+}
+
+.dl-actions .pill-btn {
+  width: 100%;
+  justify-content: center;
+  padding: 10px 14px;
+  font-size: 12.5px;
+  word-spacing: max(0.16em, 2px);
 }
 
 /* Interactive Step-by-Step Install Guide Box */
@@ -2471,8 +2612,8 @@ button:focus-visible {
 }
 
 .install-tabs {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(4, auto);
   gap: 8px;
 }
 
@@ -2513,16 +2654,33 @@ button:focus-visible {
 
 .install-steps {
   margin: 0;
-  padding-left: 22px;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  font-size: 16px;
-  line-height: 1.65;
+  padding-left: 0;
+  list-style: none;
+  counter-reset: step;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  font-size: 14.5px;
+  line-height: 1.55;
 }
 
-.install-steps li::marker {
-  font-weight: 900;
+.install-steps li {
+  counter-increment: step;
+  background: #FFFFFF;
+  border: 1.5px solid rgba(34, 20, 9, 0.16);
+  border-radius: 18px;
+  padding: 14px 16px;
+  display: block;
+}
+
+.install-steps li::before {
+  content: "STEP 0" counter(step);
+  display: block;
+  margin-bottom: 5px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
   color: var(--coral);
 }
 
@@ -2541,16 +2699,22 @@ button:focus-visible {
 }
 
 .relay-callout {
-  margin-top: 30px;
-  border-radius: 28px;
+  margin-top: 24px;
+  border-radius: 24px;
   background: rgba(255, 255, 255, 0.08);
   border: 1.5px solid rgba(255, 255, 255, 0.18);
-  padding: 24px 28px;
+  padding: 20px 24px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 20px;
+  gap: 16px;
   flex-wrap: wrap;
+}
+
+.relay-callout-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
 }
 
 .relay-callout strong {
@@ -2625,50 +2789,57 @@ button:focus-visible {
 }
 
 .faq-list {
-  border-top: 2px solid rgba(34, 20, 9, 0.2);
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  align-items: start;
 }
 
 .faq-item {
-  border-bottom: 2px solid rgba(34, 20, 9, 0.2);
+  background: rgba(255, 255, 255, 0.72);
+  border: 2px solid var(--espresso);
+  border-radius: 20px;
+  overflow: hidden;
 }
 
 .faq-q {
   width: 100%;
   background: transparent;
   border: 0;
-  padding: 28px 8px;
+  padding: 18px 16px;
   display: grid;
-  grid-template-columns: 44px 1fr 36px;
-  align-items: center;
-  gap: 18px;
+  grid-template-columns: 28px 1fr 22px;
+  align-items: start;
+  gap: 10px;
   text-align: left;
   cursor: pointer;
   color: var(--espresso);
 }
 
 .faq-num {
-  font-size: 34px;
+  font-size: 24px;
   line-height: 1;
 }
 
 .faq-q-text {
   font-family: var(--font-sans);
-  font-size: clamp(16.5px, 1.75vw, 22px);
+  font-size: clamp(14px, 1.25vw, 17px);
   font-weight: 900;
-  line-height: 1.32;
-  word-spacing: 0.16em;
+  line-height: 1.3;
+  word-spacing: max(0.16em, 2px);
 }
 
 .faq-toggle {
-  font-size: 28px;
+  font-size: 22px;
   font-weight: 700;
   text-align: right;
+  line-height: 1;
 }
 
 .faq-a {
-  padding: 0 48px 32px 70px;
-  font-size: 16.5px;
-  line-height: 1.72;
+  padding: 0 16px 18px;
+  font-size: 14.5px;
+  line-height: 1.6;
 }
 
 .faq-a[hidden] {
@@ -2848,6 +3019,11 @@ button:focus-visible {
   .nav-dl-btn {
     display: none;
   }
+
+  .download-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 18px;
+  }
 }
 
 @media (max-width: 1023px) {
@@ -2855,6 +3031,12 @@ button:focus-visible {
   .speed-split,
   .menu-drawer-grid {
     grid-template-columns: 1fr;
+  }
+
+  .feature-cards,
+  .faq-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
   }
 
   .stage-actors {
@@ -2871,7 +3053,7 @@ button:focus-visible {
 
 @media (max-width: 767px) {
   .container {
-    width: calc(100% - 32px);
+    width: calc(100% - 24px);
   }
 
   .gh-label {
@@ -2882,16 +3064,324 @@ button:focus-visible {
     padding: 8px 11px;
   }
 
-  .gate-choices,
-  .feature-cards,
-  .download-grid {
-    grid-template-columns: 1fr;
+  .menu-drawer {
+    padding: 18px 14px 24px;
+  }
+
+  .menu-big-links {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .drawer-big-pill {
+    padding: 12px 13px;
+    font-size: 13px;
+    border-radius: 16px;
+  }
+
+  .menu-drawer-side {
+    padding: 16px;
+    border-radius: 20px;
+  }
+
+  .drawer-sub-links {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    font-size: 12.5px;
+  }
+
+  .stage-ctas {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    width: 100%;
+  }
+
+  .stage-ctas .pill-btn {
+    width: 100%;
+    justify-content: center;
+    padding: 11px 10px;
+    font-size: 12.5px;
+    word-spacing: max(0.16em, 2px);
+  }
+
+  .stage-quick-os {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    width: 100%;
+  }
+
+  .os-chip {
+    justify-content: center;
+    padding: 8px 10px;
+    font-size: 12px;
+    word-spacing: max(0.16em, 2px);
+  }
+
+  .gate-choices {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .gate-choice {
+    padding: 18px 10px;
+    border-radius: 20px;
+    gap: 8px;
+    word-spacing: max(0.16em, 2px);
+  }
+
+  .choice-serif {
+    font-size: 26px;
+    word-spacing: max(0.16em, 2px);
+  }
+
+  .choice-sub {
+    font-size: 12px;
+    line-height: 1.38;
+    word-spacing: max(0.16em, 2px);
+  }
+
+  .tutorial-section {
+    padding: 48px 0;
+  }
+
+  .tutorial-title {
+    font-size: 24px;
+  }
+
+  .tutorial-sub {
+    font-size: 13.5px;
+  }
+
+  .tutorial-frame {
+    border-radius: 18px;
+    box-shadow: 5px 5px 0 var(--espresso);
+  }
+
+  .tutorial-chapters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .chapter-card {
+    padding: 11px 10px;
+    border-radius: 14px;
+  }
+
+  .chapter-time {
+    font-size: 9.5px;
+  }
+
+  .chapter-card strong {
+    font-size: 13.5px;
+  }
+
+  .chapter-card span:last-child {
+    font-size: 11.5px;
+  }
+
+  .sheet-paper {
+    padding: 16px;
+    border-radius: 20px;
+    box-shadow: 5px 5px 0 var(--espresso);
+  }
+
+  .chart-bars {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .chart-row {
+    padding: 10px;
+    border-radius: 14px;
+  }
+
+  .chart-meta {
+    font-size: 11.5px;
+    margin-bottom: 6px;
+  }
+
+  .chart-meta strong {
+    font-size: 10px;
+  }
+
+  .chart-track {
+    height: 11px;
+  }
+
+  .sheet-mascots {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+    margin-top: 16px;
+  }
+
+  .sheet-mascots svg {
+    width: 44px;
+    height: auto;
+  }
+
+  .feature-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .feature-card {
+    padding: 14px 11px;
+    border-radius: 18px;
+  }
+
+  .feature-card-meta {
+    font-size: 9.5px;
+    margin-bottom: 6px;
+    word-spacing: max(0.16em, 2px);
+  }
+
+  .feature-card h3 {
+    font-size: 13.5px;
+    margin-bottom: 6px;
+    word-spacing: max(0.16em, 2px);
+  }
+
+  .feature-card p {
+    font-size: 12px;
+    line-height: 1.42;
   }
 
   .safety-banner {
     flex-direction: column;
-    gap: 14px;
-    padding: 24px;
+    gap: 10px;
+    padding: 16px;
+    border-radius: 20px;
+    margin-bottom: 20px;
+  }
+
+  .safety-copy h3 {
+    font-size: 15.5px;
+    word-spacing: max(0.16em, 2px);
+  }
+
+  .safety-copy p {
+    font-size: 13px;
+    line-height: 1.5;
+  }
+
+  .download-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .dl-card {
+    padding: 13px 11px;
+    border-radius: 18px;
+    gap: 7px;
+  }
+
+  .dl-card-head {
+    gap: 6px;
+  }
+
+  .dl-os-badge {
+    padding: 6px 8px;
+    border-radius: 12px;
+  }
+
+  .dl-os-badge svg {
+    width: 24px;
+    height: 24px;
+  }
+
+  .dl-file-tag {
+    font-size: 9.5px;
+    padding: 4px 7px;
+    white-space: nowrap;
+  }
+
+  .dl-card h3 {
+    font-size: 14.5px;
+    margin-top: 2px;
+    word-spacing: max(0.16em, 2px);
+  }
+
+  .dl-version {
+    font-size: 10.5px;
+  }
+
+  .dl-desc {
+    font-size: 12px;
+    line-height: 1.4;
+  }
+
+  .dl-list {
+    font-size: 11.5px;
+    line-height: 1.38;
+    padding-left: 14px;
+    gap: 4px;
+    margin: 2px 0 4px;
+  }
+
+  .dl-actions {
+    gap: 6px;
+    padding-top: 4px;
+  }
+
+  .dl-actions .pill-btn {
+    font-size: 11px;
+    padding: 8px;
+    word-spacing: max(0.16em, 2px);
+  }
+
+  .install-guide-box {
+    padding: 18px 14px;
+    border-radius: 22px;
+    margin-top: 24px;
+  }
+
+  .install-guide-header {
+    padding-bottom: 14px;
+    gap: 12px;
+  }
+
+  .install-guide-header h3 {
+    font-size: 20px;
+    word-spacing: max(0.16em, 2px);
+  }
+
+  .install-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+    gap: 6px;
+  }
+
+  .install-tab {
+    justify-content: center;
+    padding: 8px 10px;
+    font-size: 12px;
+    word-spacing: max(0.16em, 2px);
+  }
+
+  .install-steps {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    font-size: 12px;
+    line-height: 1.42;
+  }
+
+  .install-steps li {
+    padding: 11px 10px;
+    border-radius: 14px;
+  }
+
+  .relay-callout {
+    padding: 16px;
+    border-radius: 20px;
+  }
+
+  .relay-callout-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    width: 100%;
   }
 
   .border-layer {
@@ -3008,13 +3498,19 @@ button:focus-visible {
   }
 
   .wheel-controls {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 4px;
     padding: 4px;
+    width: min(100%, 366px);
   }
 
   .wheel-tab {
-    padding: 5px 8px;
-    font-size: 11px;
+    padding: 6px 4px;
+    font-size: 10.5px;
+    justify-content: center;
+    text-align: center;
+    word-spacing: max(0.16em, 2px);
   }
 
   .wheel-section {
@@ -3031,13 +3527,82 @@ button:focus-visible {
 
   .wheel-num { --period: 1.58em; }
 
+  .faq-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
   .faq-q {
-    grid-template-columns: 32px 1fr 24px;
-    gap: 10px;
+    grid-template-columns: 20px 1fr 16px;
+    gap: 6px;
+    padding: 12px 10px;
+  }
+
+  .faq-num {
+    font-size: 18px;
+  }
+
+  .faq-q-text {
+    font-size: 12px;
+    line-height: 1.28;
+    word-spacing: max(0.16em, 2px);
+  }
+
+  .faq-toggle {
+    font-size: 16px;
   }
 
   .faq-a {
-    padding: 0 12px 24px 42px;
+    padding: 0 10px 12px;
+    font-size: 12px;
+    line-height: 1.45;
+  }
+
+  .tumbling-word {
+    font-size: clamp(28px, 8.8vw, 42px);
+    gap: 0.02em;
+    word-spacing: max(0.16em, 2px);
+    margin-bottom: 20px;
+  }
+
+  .t-space {
+    width: 0.34em;
+  }
+
+  .footer-cta-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    width: 100%;
+  }
+
+  .footer-cta-row .pill-btn {
+    width: 100%;
+    justify-content: center;
+    padding: 11px 8px;
+    font-size: 12px;
+    word-spacing: max(0.16em, 2px);
+  }
+
+  .footer-flyers {
+    display: grid;
+    grid-template-columns: repeat(5, auto);
+    justify-content: center;
+    gap: 6px;
+  }
+
+  .footer-flyers svg {
+    width: 38px;
+    height: auto;
+  }
+
+  .footer-nav {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px 6px;
+    width: 100%;
+    text-align: center;
+    font-size: 11.5px;
   }
 }
 

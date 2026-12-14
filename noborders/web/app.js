@@ -199,10 +199,10 @@
 
     const pill = $('transportPill');
     if (IS_RELAY) {
-      pill.textContent = 'Encrypted Relay · Remote';
+      pill.textContent = 'Private Relay';
       pill.className = 'pill relay';
     } else {
-      pill.textContent = 'Direct LAN / Hotspot';
+      pill.textContent = 'Same Wi-Fi / Hotspot';
       pill.className = 'pill';
     }
 
@@ -336,7 +336,7 @@
             authed = true;
             state.peerReadonly = Boolean(msg.readonly);
             applyPeerAccessUi();
-            setBadge(state.peerReadonly ? 'View Only Link' : 'Phone Storage Linked', true);
+            setBadge(state.peerReadonly ? 'View Only' : 'Phone Linked', true);
           } else {
             ws.close();
           }
@@ -345,13 +345,13 @@
         if (msg.type === 'notify' && msg.method === 'peer.access_changed') {
           state.peerReadonly = Boolean(msg.params && msg.params.readonly);
           applyPeerAccessUi();
-          setBadge(state.peerReadonly ? 'View Only Link' : 'Phone Storage Linked', true);
-          toast(state.peerReadonly ? 'Host set your access to View Only' : 'Host enabled Full Access');
+          setBadge(state.peerReadonly ? 'View Only' : 'Phone Linked', true);
+          toast(state.peerReadonly ? 'View-only mode turned on' : 'Full file access turned on');
           renderEntries('mac');
           return;
         }
         if (msg.type === 'notify' && msg.method === 'peer.unlinked') {
-          toast('Unlinked by host');
+          toast('Device unlinked');
           state.token = null;
           state.role = null;
           localStorage.removeItem(storageKey('session'));
@@ -915,12 +915,12 @@
         for (const p of state.peers) {
           const row = document.createElement('div');
           row.className = 'paired-item';
-          const statusTxt = p.connected ? `Online (${p.transport})` : 'Offline';
+          const statusTxt = p.connected ? (p.transport === 'relay' ? 'Online · Relay' : 'Online · Same Wi-Fi') : 'Offline';
           const roBadge = p.readonly ? ' · View Only' : '';
           row.innerHTML = `<span><strong>${escapeHtml(p.name)}</strong> · ${escapeHtml(p.platform)} · ${escapeHtml(statusTxt)}${escapeHtml(roBadge)}</span>
             <div class="peer-actions">
               <button class="icon-btn" data-act="access" type="button">${p.readonly ? 'Allow Edits' : 'View Only'}</button>
-              <button class="icon-btn" data-act="revoke" type="button">Revoke</button>
+              <button class="icon-btn" data-act="revoke" type="button">Unlink</button>
             </div>`;
           row.querySelector('[data-act="access"]').onclick = async () => {
             await apiFetch('/api/peers/' + encodeURIComponent(p.peer_id) + '/access', {
@@ -934,7 +934,7 @@
           };
           row.querySelector('[data-act="revoke"]').onclick = async () => {
             await apiFetch('/api/peers/' + encodeURIComponent(p.peer_id), { method: 'DELETE' });
-            toast('Revoked ' + p.name);
+            toast('Unlinked ' + p.name);
             await refreshPeers();
             loadNetworkInfo();
           };
@@ -1097,16 +1097,21 @@
       <div class="onboard-card">
         <div>
           <strong>Link Phone</strong>
-          <div class="muted small">Scan QR or enter PIN</div>
+          <div class="muted small">Scan this QR code or enter the PIN</div>
+        </div>
+        <div class="onboard-steps">
+          <span>1. Open NoBorders</span>
+          <span>2. Scan QR or PIN</span>
+          <span>3. Browse files</span>
         </div>
         ${qrSrc ? `<img id="onboardQrImg" src="${escapeHtml(qrSrc)}" alt="QR code" />` : ''}
         <div class="onboard-pin-box">
-          <div class="onboard-pin-label">PIN</div>
+          <div class="onboard-pin-label">6-DIGIT PIN</div>
           <div class="onboard-pin">${escapeHtml(pin)}</div>
         </div>
         <div class="onboard-actions">
           ${apkHtml}
-          <button class="btn" id="btnOnboardMore" type="button">URLs &amp; Devices</button>
+          <button class="btn" id="btnOnboardMore" type="button">Addresses &amp; Devices</button>
         </div>
       </div>`;
     const moreBtn = document.getElementById('btnOnboardMore');

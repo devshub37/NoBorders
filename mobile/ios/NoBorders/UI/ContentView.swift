@@ -718,8 +718,8 @@ struct ContentView: View {
                     TextField("6-Digit PIN", text: $pin)
                         .keyboardType(.numberPad)
 
-                    DisclosureGroup("Manual Device URL / Relay", isExpanded: $showManual) {
-                        TextField("Device LAN URL (e.g. http://192.168.1.10:8765)", text: $macUrl)
+                    DisclosureGroup("Enter address manually", isExpanded: $showManual) {
+                        TextField("Wi-Fi Address (e.g. http://192.168.1.10:8765)", text: $macUrl)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                         TextField("Relay URL (optional)", text: $relayUrl)
@@ -780,7 +780,7 @@ struct ContentView: View {
                         }
                     }
                 } header: {
-                    Text("Nearby Hosts on LAN")
+                    Text("Computers on Same Wi-Fi")
                 }
             }
             .scrollContentBackground(.hidden)

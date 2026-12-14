@@ -59,14 +59,14 @@
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M2 20h20"/></svg>
               </span>
               <h2 id="hostPaneTitle">Device</h2>
-              <span class="pane-tag">Host</span>
+              <span class="pane-tag">This Device</span>
             </div>
             <span class="sel-pill hidden" id="selCountMac">0 selected</span>
           </div>
           <div class="pane-controls">
             <div class="search-wrap">
               <svg class="search-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-              <input class="search-input" id="searchMac" type="search" placeholder="Search device files…" />
+              <input class="search-input" id="searchMac" type="search" placeholder="Search computer files…" />
             </div>
             <label class="chk-inline"><input type="checkbox" id="hiddenMac" /> Hidden</label>
           </div>
@@ -209,7 +209,7 @@
           </div>
 
           <details class="termux-box">
-            <summary>Termux CLI (optional)</summary>
+            <summary>Terminal / Command Line (optional)</summary>
             <div class="cmd-row">
               <code id="mobileTermuxCmd">curl -sL ... | bash</code>
               <button class="btn btn-sm" id="btnCopyMobileTermux" type="button">Copy</button>
@@ -315,12 +315,12 @@
                   </div>
                 </div>
               </div>
-              <h4>Network URLs</h4>
+              <h4>Network Links</h4>
               <div class="endpoint-list" id="endpointList"></div>
               <h4>Linked Devices</h4>
               <div class="paired-list" id="pairedDevicesList"></div>
               <details class="termux-box">
-                <summary>Termux CLI (optional)</summary>
+                <summary>Terminal / Command Line (optional)</summary>
                 <div class="cmd-row">
                   <code id="termuxCmdText">curl -sL ... | bash</code>
                   <button class="icon-btn" id="btnCopyTermuxCmd" type="button">Copy</button>

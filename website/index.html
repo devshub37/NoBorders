@@ -35,10 +35,10 @@
       </a>
 
       <nav class="nav-links" aria-label="Primary navigation">
+        <a href="#tutorial" class="nav-link">Tutorial</a>
         <a href="#how-to-use" class="nav-link">How to Use</a>
         <a href="#features" class="nav-link">Features</a>
         <a href="#downloads" class="nav-link">Downloads</a>
-        <a href="#install-guide" class="nav-link">Install Guide</a>
         <a href="#faq" class="nav-link">FAQ</a>
       </nav>
 
@@ -71,10 +71,10 @@
 
     <div class="menu-drawer-grid">
       <div class="menu-big-links">
+        <a href="#tutorial" class="drawer-big-pill" data-drawer-link>VIDEO TUTORIAL →</a>
         <a href="#downloads" class="drawer-big-pill" data-drawer-link>DOWNLOAD APPS →</a>
-        <a href="#install-guide" class="drawer-big-pill" data-drawer-link>INSTALL &amp; SAFETY GUIDE →</a>
-        <a href="#how-to-use" class="drawer-big-pill" data-drawer-link>HOW TO USE WHEEL →</a>
-        <a href="#faq" class="drawer-big-pill" data-drawer-link>6 HONEST ANSWERS →</a>
+        <a href="#install-guide" class="drawer-big-pill" data-drawer-link>INSTALL GUIDE →</a>
+        <a href="#faq" class="drawer-big-pill" data-drawer-link>FAQS &amp; HELP →</a>
       </div>
 
       <div class="menu-drawer-side">
@@ -248,11 +248,11 @@
                 YOUR PHONE IN FINDER. YOUR COMPUTER IN YOUR <span class="serif-accent">pocket.</span>
               </h1>
               <p class="stage-sub">
-                Browse your phone like an external drive on Mac or Windows, copy-paste text and photos across devices, and stream videos straight over Wi-Fi — with no cables and no cloud limits.
+                Open your phone in Finder or File Explorer, share your clipboard, and browse files over Wi-Fi — no cables needed.
               </p>
               <div class="stage-ctas">
-                <a href="#downloads" class="pill-btn pill-coral pill-lg">DOWNLOAD APPS →</a>
-                <a href="#how-to-use" class="pill-btn pill-lime pill-lg">SEE HOW IT WORKS ↓</a>
+                <a href="#tutorial" class="pill-btn pill-lime pill-lg">WATCH TUTORIAL ▶</a>
+                <a href="#downloads" class="pill-btn pill-coral pill-lg">DOWNLOADS →</a>
               </div>
               <div class="stage-quick-os">
                 <a href="https://github.com/devshub37/NoBorders/releases/latest/download/NoBorders-macOS.zip" class="os-chip">
@@ -595,28 +595,28 @@
     <!-- SECTION 3: INTERACTIVE PINK DECISION GATE -->
     <section class="gate-section" id="gate">
       <div class="container gate-inner">
-        <div class="gate-eyebrow">QUICK QUESTION BEFORE YOU PLUG IN ANOTHER USB CABLE</div>
+        <div class="gate-eyebrow">NO CABLES · NO CLOUD UPLOADS</div>
         <h2 class="gate-title">
-          STILL EMAILING PHOTOS TO YOURSELF OR <span class="gate-highlight">HITTING CLOUD LIMITS?</span>
+          TIRED OF EMAILING FILES TO <span class="gate-highlight">YOURSELF?</span>
         </h2>
 
         <div class="gate-choices">
           <button type="button" class="gate-choice" id="gateYesBtn" data-choice="yes">
             <span class="choice-serif">YES</span>
-            <span class="choice-sub">Show me how to link my devices in 30 seconds</span>
+            <span class="choice-sub">Show me the quick guide</span>
             <span class="choice-arrow choice-arrow-down" aria-hidden="true">↓</span>
           </button>
 
           <button type="button" class="gate-choice" id="gateNoBtn" data-choice="cloud">
-            <span class="choice-serif">I USE CLOUD</span>
-            <span class="choice-sub">Wait… why pay to upload 6 inches away?</span>
+            <span class="choice-serif">CLOUD</span>
+            <span class="choice-sub">Send locally instead</span>
             <span class="choice-arrow choice-arrow-right" aria-hidden="true">→</span>
           </button>
         </div>
 
         <div class="gate-response" id="gateResponse" hidden>
           <p id="gateResponseText"></p>
-          <a href="#how-to-use" class="pill-btn pill-dark">START IN 30 SECONDS ↓</a>
+          <a href="#tutorial" class="pill-btn pill-dark">WATCH VIDEO GUIDE ↓</a>
         </div>
       </div>
 
@@ -682,6 +682,56 @@
               <ellipse cx="174" cy="112" rx="13" ry="17" transform="rotate(-14 174 112)" fill="#132218" />
             </g>
           </svg>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 3B: ANIMATED VIDEO TUTORIAL (Download + Install + Connect + Use) -->
+    <section class="tutorial-section grid-paper" id="tutorial" aria-label="Animated setup tutorial video">
+      <div class="container tutorial-inner">
+        <div class="tutorial-head">
+          <span class="tutorial-kicker">22-SECOND VIDEO GUIDE</span>
+          <h2 class="tutorial-title">WATCH HOW TO DOWNLOAD &amp; CONNECT</h2>
+          <p class="tutorial-sub">Pick a chapter below to jump straight to downloading, allowing first launch, scanning the QR, or opening Finder.</p>
+        </div>
+
+        <div class="tutorial-frame">
+          <video
+            id="tutorialVideo"
+            class="tutorial-video"
+            controls
+            playsinline
+            muted
+            loop
+            preload="metadata"
+            poster="assets/noborders-tutorial-poster.jpg"
+          >
+            <source src="assets/noborders-tutorial.mp4" type="video/mp4" />
+            <track kind="captions" src="assets/noborders-tutorial.vtt" srclang="en" label="English" />
+          </video>
+        </div>
+
+        <div class="tutorial-chapters" role="group" aria-label="Video chapters">
+          <button type="button" class="chapter-card is-active" data-chapter-idx="0" data-seek="0">
+            <span class="chapter-time">0:00 · PART 01</span>
+            <strong>Download App</strong>
+            <span>Mac, Windows, Android or iPhone</span>
+          </button>
+          <button type="button" class="chapter-card" data-chapter-idx="1" data-seek="5.6">
+            <span class="chapter-time">0:06 · PART 02</span>
+            <strong>Safe Open</strong>
+            <span>Allow once on first launch</span>
+          </button>
+          <button type="button" class="chapter-card" data-chapter-idx="2" data-seek="11.1">
+            <span class="chapter-time">0:11 · PART 03</span>
+            <strong>Scan QR / PIN</strong>
+            <span>Pair computer &amp; phone</span>
+          </button>
+          <button type="button" class="chapter-card" data-chapter-idx="3" data-seek="16.6">
+            <span class="chapter-time">0:17 · PART 04</span>
+            <strong>Open Files</strong>
+            <span>Finder, Explorer &amp; clipboard</span>
+          </button>
         </div>
       </div>
     </section>
@@ -862,19 +912,19 @@
 
               <div class="chart-bars" aria-label="NoBorders speed and reliability highlights">
                 <div class="chart-row">
-                  <div class="chart-meta"><span>Direct Wi-Fi &amp; Hotspot Transfers</span><strong>FULL WI-FI SPEED</strong></div>
+                  <div class="chart-meta"><span>Direct Wi-Fi Transfers</span><strong>FULL SPEED</strong></div>
                   <div class="chart-track"><div class="chart-fill" style="--w: 96%;"></div></div>
                 </div>
                 <div class="chart-row">
-                  <div class="chart-meta"><span>Fast Folder Browsing &amp; Streaming</span><strong>SMOOTH PLAYBACK</strong></div>
+                  <div class="chart-meta"><span>4K Video Streaming</span><strong>ZERO WAIT</strong></div>
                   <div class="chart-track"><div class="chart-fill" style="--w: 88%;"></div></div>
                 </div>
                 <div class="chart-row">
-                  <div class="chart-meta"><span>Auto-Resume Interrupted Uploads</span><strong>NEVER RESTARTS</strong></div>
+                  <div class="chart-meta"><span>Drop Recovery</span><strong>AUTO-RESUME</strong></div>
                   <div class="chart-track"><div class="chart-fill" style="--w: 82%;"></div></div>
                 </div>
                 <div class="chart-row">
-                  <div class="chart-meta"><span>Away From Home (Mobile Data / Other Wi-Fi)</span><strong>PRIVATE TUNNEL</strong></div>
+                  <div class="chart-meta"><span>Away From Home</span><strong>PRIVATE RELAY</strong></div>
                   <div class="chart-track"><div class="chart-fill" style="--w: 74%;"></div></div>
                 </div>
               </div>
@@ -942,11 +992,11 @@
 
           <div class="speed-copy">
             <div class="big-pink-label">BUILT FOR REAL LIFE</div>
-            <h2 class="speed-headline">FAST TRANSFERS, EVEN WITH YOUR SCREEN LOCKED</h2>
+            <h2 class="speed-headline">FAST TRANSFERS, EVEN SCREEN-LOCKED</h2>
             <p class="speed-lead">
-              Files move straight over Wi-Fi into <code>~/NoBorders Drives</code> on Mac or File Explorer on Windows — with zero cloud limits. Even when your phone locks, uploads resume automatically, and a private relay keeps rooms or cities linked.
+              Files move straight over Wi-Fi into <code>~/NoBorders Drives</code> on Mac or Explorer on Windows — zero cloud limits, auto-resume on drops, and a private relay away from home.
             </p>
-            <p class="speed-italic serif-accent">Direct at home. Private everywhere else.</p>
+            <p class="speed-italic serif-accent">Direct at home. Private everywhere.</p>
           </div>
         </div>
       </div>
@@ -962,39 +1012,39 @@
 
         <div class="feature-cards">
           <article class="feature-card card-pink">
-            <div class="feature-card-meta">01 / 06 · PHONE AS A DRIVE</div>
-            <h3>“OPEN YOUR PHONE IN FINDER OR FILE EXPLORER.”</h3>
-            <p>Once paired, your phone mounts automatically as a folder on Mac or a drive letter on Windows. Drag, drop, rename, and delete safely to Trash or Recycle Bin.</p>
+            <div class="feature-card-meta">01 · DRIVE MOUNT</div>
+            <h3>PHONE AS A DRIVE</h3>
+            <p>Mounts in Mac Finder or Windows Explorer. Drag, drop, and delete safely to Trash.</p>
           </article>
 
           <article class="feature-card card-espresso">
-            <div class="feature-card-meta">02 / 06 · SHARED CLIPBOARD</div>
-            <h3>“COPY ON ONE DEVICE, PASTE ON ANOTHER.”</h3>
-            <p>Copy a screenshot, image, or link on your Mac or Windows PC and paste it straight onto your Android or iPhone — or send text back the other way in one click.</p>
+            <div class="feature-card-meta">02 · CLIPBOARD</div>
+            <h3>SHARED CLIPBOARD</h3>
+            <p>Copy text, links, or images on one device and paste straight onto another.</p>
           </article>
 
           <article class="feature-card card-lime">
-            <div class="feature-card-meta">03 / 06 · STAYS CONNECTED</div>
-            <h3>“KEEPS WORKING EVEN WHEN YOUR PHONE LOCKS.”</h3>
-            <p>Android keeps your connection alive in the background, survives app swipes, and reconnects automatically if you restart your phone or switch Wi-Fi.</p>
+            <div class="feature-card-meta">03 · ALWAYS ON</div>
+            <h3>STAYS CONNECTED</h3>
+            <p>Keeps syncing while your screen is locked and reconnects automatically.</p>
           </article>
 
           <article class="feature-card card-coral">
-            <div class="feature-card-meta">04 / 06 · PHOTO &amp; VIDEO STREAMING</div>
-            <h3>“WATCH FULL VIDEOS &amp; ZOOM PHOTOS WITHOUT DOWNLOADING FIRST.”</h3>
-            <p>Browse your desktop folders from your pocket, pinch-zoom photos, scrub right into long videos over Wi-Fi, and send entire folders straight from Android’s Share menu.</p>
+            <div class="feature-card-meta">04 · STREAMING</div>
+            <h3>INSTANT STREAM</h3>
+            <p>Watch videos, zoom photos, and share whole folders from your pocket without downloading first.</p>
           </article>
 
           <article class="feature-card card-taupe">
-            <div class="feature-card-meta">05 / 06 · GUEST PROTECTION</div>
-            <h3>“SHARE READ-ONLY ACCESS OR SWITCH COMPUTERS EASILY.”</h3>
-            <p>Want to show photos to a friend without letting them edit files? Flip any linked device to <strong>View Only</strong> mode, and switch between saved Macs and PCs anytime.</p>
+            <div class="feature-card-meta">05 · GUEST MODE</div>
+            <h3>VIEW-ONLY ACCESS</h3>
+            <p>Flip any linked device to read-only for friends and switch saved PCs anytime.</p>
           </article>
 
           <article class="feature-card card-sky">
-            <div class="feature-card-meta">06 / 06 · PRIVATE BY DESIGN</div>
-            <h3>“LOCKED WITH ENCRYPTION &amp; ONLY YOUR PAIRED DEVICES.”</h3>
-            <p>Nothing touches public cloud storage. Pairing uses a live QR code or 6-digit PIN, and every file and clipboard transfer stays privately encrypted between your devices.</p>
+            <div class="feature-card-meta">06 · ENCRYPTED</div>
+            <h3>PRIVATE BY DESIGN</h3>
+            <p>Zero cloud storage. Paired via QR or 6-digit PIN with encrypted local traffic.</p>
           </article>
         </div>
       </div>
@@ -1006,28 +1056,28 @@
         <div class="downloads-header">
           <h2 class="downloads-mega">DOWNLOADS</h2>
           <p class="downloads-serif serif-accent">for every device</p>
-          <div class="downloads-badge">VERSION 0.3.0 · 100% FREE &amp; OPEN SOURCE</div>
+          <div class="downloads-badge">VERSION 0.3.0 · FREE &amp; OPEN SOURCE</div>
         </div>
 
         <!-- Safety Awareness Banner -->
         <div class="safety-banner" id="safety-notice">
-          <div class="safety-shield" aria-hidden="true">✓ 100% SAFE</div>
+          <div class="safety-shield" aria-hidden="true">✓ SAFE &amp; OPEN</div>
           <div class="safety-copy">
-            <h3>Why Mac, Windows, or Android might show a security warning — and why it’s completely safe to continue</h3>
+            <h3>Free &amp; open source — why first-run warnings can appear</h3>
             <p>
-              Apple, Microsoft, and Google charge yearly developer fees for store badges. Because NoBorders is completely free and open source with zero ads or tracking, your device may show a standard <em>“unverified developer”</em> or <em>“install unknown app”</em> prompt the first time you open it. <strong>Do not worry — NoBorders is safe.</strong> All binaries are compiled automatically on GitHub from public code. Follow the easy step-by-step guide below each app!
+              Without paid store fees, Mac, Windows, or Android may show a standard <em>“unverified developer”</em> prompt on first launch. <strong>It’s completely safe</strong> — all builds come from public GitHub code. Follow the quick install steps below.
             </p>
           </div>
         </div>
 
-        <!-- 2x2 Vibrant App Download Grid -->
+        <!-- 4-Up Desktop / 2x2 Phone App Download Grid -->
         <div class="download-grid">
 
           <!-- CARD 1: macOS (Pink) -->
           <article class="dl-card card-pink">
             <div class="dl-card-head">
               <div class="dl-os-badge">
-                <svg class="char-sway" width="44" height="44" viewBox="0 0 256 256" aria-hidden="true">
+                <svg class="char-sway" width="38" height="38" viewBox="0 0 256 256" aria-hidden="true">
                   <rect x="14" y="14" width="228" height="228" rx="52" fill="#1C8DFF" />
                   <path d="M136 14 L190 14 A52 52 0 0 1 242 66 L242 190 A52 52 0 0 1 190 242 L136 242 L136 154 L112 154 C110 112 117 62 136 14 Z" fill="#EDF6FF" />
                   <rect x="14" y="14" width="228" height="228" rx="52" fill="none" stroke="#132238" stroke-width="10" />
@@ -1038,20 +1088,19 @@
                   <path d="M58 158 Q128 210 198 158" fill="none" stroke="#132238" stroke-width="14" stroke-linecap="round" />
                 </svg>
               </div>
-              <span class="dl-file-tag">NoBorders-macOS.zip</span>
+              <span class="dl-file-tag">.zip · 417 KB</span>
             </div>
             <h3>MACOS APP</h3>
-            <div class="dl-version">v0.3.0 · 417 KB · macOS 13+</div>
-            <p class="dl-desc">Opens a clean Mac window with your pairing QR code and automatically mounts linked phones right inside Finder.</p>
+            <div class="dl-version">v0.3.0 · macOS 13+</div>
+            <p class="dl-desc">Shows your QR code &amp; mounts phones in Finder.</p>
             <ul class="dl-list">
-              <li>Shows your phone inside Finder automatically</li>
-              <li>Live QR code &amp; 6-digit PIN ready on launch</li>
-              <li>Copy-paste text &amp; images between Mac and phone</li>
-              <li>Safe Trash support so files aren’t lost by mistake</li>
+              <li>Auto-mounts inside Finder</li>
+              <li>QR code &amp; 6-digit PIN ready</li>
+              <li>Safe Trash &amp; clipboard sync</li>
             </ul>
             <div class="dl-actions">
-              <a href="https://github.com/devshub37/NoBorders/releases/latest/download/NoBorders-macOS.zip" class="pill-btn pill-dark">DOWNLOAD MACOS .ZIP ↓</a>
-              <button type="button" class="pill-btn pill-outline guide-jump" data-guide-target="mac">How to install ↓</button>
+              <a href="https://github.com/devshub37/NoBorders/releases/latest/download/NoBorders-macOS.zip" class="pill-btn pill-dark">DOWNLOAD .ZIP ↓</a>
+              <button type="button" class="pill-btn pill-outline guide-jump" data-guide-target="mac">Install guide ↓</button>
             </div>
           </article>
 
@@ -1059,7 +1108,7 @@
           <article class="dl-card card-coral">
             <div class="dl-card-head">
               <div class="dl-os-badge">
-                <svg class="char-sway-alt" width="44" height="44" viewBox="0 0 256 256" aria-hidden="true">
+                <svg class="char-sway-alt" width="38" height="38" viewBox="0 0 256 256" aria-hidden="true">
                   <rect x="14" y="14" width="228" height="228" rx="52" fill="#EDF6FF" stroke="#132238" stroke-width="10" />
                   <rect x="44" y="44" width="78" height="78" rx="14" fill="#32B4FF" stroke="#132238" stroke-width="6" />
                   <rect x="134" y="44" width="78" height="78" rx="14" fill="#0B93F6" stroke="#132238" stroke-width="6" />
@@ -1071,20 +1120,19 @@
                   </g>
                 </svg>
               </div>
-              <span class="dl-file-tag">NoBorders-Windows.zip</span>
+              <span class="dl-file-tag">.zip · 32.1 MB</span>
             </div>
-            <h3>WINDOWS 10 / 11 APP</h3>
-            <div class="dl-version">v0.3.0 · 32.1 MB Zip</div>
-            <p class="dl-desc">Simple desktop app (<code>NoBorders.exe</code>) with system tray support that opens your phone in Windows File Explorer.</p>
+            <h3>WINDOWS APP</h3>
+            <div class="dl-version">v0.3.0 · Win 10 / 11</div>
+            <p class="dl-desc">Tray app (<code>NoBorders.exe</code>) for File Explorer.</p>
             <ul class="dl-list">
-              <li>Mounts your phone as a drive letter in File Explorer</li>
-              <li>Two-way text &amp; image clipboard sync</li>
-              <li>System tray icon &amp; optional start-with-Windows</li>
-              <li>Built-in Recycle Bin protection &amp; fast file send</li>
+              <li>Phone drive in File Explorer</li>
+              <li>Two-way text &amp; image paste</li>
+              <li>System tray &amp; Recycle Bin</li>
             </ul>
             <div class="dl-actions">
-              <a href="https://github.com/devshub37/NoBorders/releases/latest/download/NoBorders-Windows.zip" class="pill-btn pill-dark">DOWNLOAD WINDOWS .ZIP ↓</a>
-              <button type="button" class="pill-btn pill-outline guide-jump" data-guide-target="windows">How to install ↓</button>
+              <a href="https://github.com/devshub37/NoBorders/releases/latest/download/NoBorders-Windows.zip" class="pill-btn pill-dark">DOWNLOAD .ZIP ↓</a>
+              <button type="button" class="pill-btn pill-outline guide-jump" data-guide-target="windows">Install guide ↓</button>
             </div>
           </article>
 
@@ -1092,7 +1140,7 @@
           <article class="dl-card card-lime">
             <div class="dl-card-head">
               <div class="dl-os-badge">
-                <svg class="char-sway" width="48" height="42" viewBox="0 0 256 220" aria-hidden="true">
+                <svg class="char-sway" width="42" height="36" viewBox="0 0 256 220" aria-hidden="true">
                   <g class="android-antennas">
                     <line x1="76" y1="44" x2="50" y2="12" stroke="#132218" stroke-width="14" stroke-linecap="round" />
                     <line x1="180" y1="44" x2="206" y2="12" stroke="#132218" stroke-width="14" stroke-linecap="round" />
@@ -1105,20 +1153,19 @@
                   </g>
                 </svg>
               </div>
-              <span class="dl-file-tag">NoBorders.apk</span>
+              <span class="dl-file-tag">.apk · 9.9 MB</span>
             </div>
             <h3>ANDROID APP</h3>
-            <div class="dl-version">v0.3.0 · 9.9 MB APK</div>
-            <p class="dl-desc">Native Android app that scans your computer’s QR code, stays awake in the background, and streams videos smoothly.</p>
+            <div class="dl-version">v0.3.0 · Android 8+</div>
+            <p class="dl-desc">Scans QR, stays alive locked &amp; streams 4K.</p>
             <ul class="dl-list">
-              <li>Quick QR camera scanner or 6-digit PIN login</li>
-              <li>Stays alive when locked or swiped from recents</li>
-              <li>Send multiple photos or whole folders via Share Sheet</li>
-              <li>Switch easily between multiple saved Macs &amp; PCs</li>
+              <li>Quick QR scan or PIN login</li>
+              <li>Runs locked in background</li>
+              <li>Share Sheet &amp; multi-PC switch</li>
             </ul>
             <div class="dl-actions">
-              <a href="https://github.com/devshub37/NoBorders/releases/latest/download/NoBorders.apk" class="pill-btn pill-dark">DOWNLOAD ANDROID .APK ↓</a>
-              <button type="button" class="pill-btn pill-outline guide-jump" data-guide-target="android">How to install ↓</button>
+              <a href="https://github.com/devshub37/NoBorders/releases/latest/download/NoBorders.apk" class="pill-btn pill-dark">DOWNLOAD .APK ↓</a>
+              <button type="button" class="pill-btn pill-outline guide-jump" data-guide-target="android">Install guide ↓</button>
             </div>
           </article>
 
@@ -1126,7 +1173,7 @@
           <article class="dl-card card-taupe">
             <div class="dl-card-head">
               <div class="dl-os-badge">
-                <svg class="char-sway-alt" width="38" height="46" viewBox="-14 -14 284 343" aria-hidden="true">
+                <svg class="char-sway-alt" width="32" height="38" viewBox="-14 -14 284 343" aria-hidden="true">
                   <path class="apple-leaf" d="M174.239142,50.1987033 C185.218331,36.9088319 192.607958,18.4081019 190.591988,0 C174.766312,0.636050225 155.629514,10.5457909 144.278109,23.8283506 C134.10507,35.5906758 125.195775,54.4170275 127.599657,72.4607932 C145.239231,73.8255433 163.259413,63.4970262 174.239142,50.1987249 Z" fill="#000000" />
                   <path class="apple-body" d="M213.803394,167.030943 C214.2452,214.609646 255.542482,230.442639 256,230.644727 C255.650812,231.761357 249.401383,253.208293 234.24263,275.361446 C221.138555,294.513969 207.538253,313.596333 186.113759,313.991545 C165.062051,314.379442 158.292752,301.507828 134.22469,301.507828 C110.163898,301.507828 102.642899,313.596301 82.7151126,314.379442 C62.0350407,315.16201 46.2873831,293.668525 33.0744079,274.586162 C6.07529317,235.552544 -14.5576169,164.286328 13.147166,116.18047 C26.9103111,92.2909053 51.5060917,77.1630356 78.2026125,76.7751096 C98.5099145,76.3877456 117.677594,90.4371851 130.091705,90.4371851 C142.497945,90.4371851 165.790755,73.5415029 190.277627,76.0228474 C200.528668,76.4495055 229.303509,80.1636878 247.780625,107.209389 C246.291825,108.132333 213.44635,127.253405 213.803394,167.030988 Z" fill="#000000" />
                   <g class="char-eyes">
@@ -1135,20 +1182,19 @@
                   </g>
                 </svg>
               </div>
-              <span class="dl-file-tag">NoBorders-iOS-Unsigned.ipa</span>
+              <span class="dl-file-tag">.ipa · Safari</span>
             </div>
             <h3>IPHONE &amp; IPAD</h3>
-            <div class="dl-version">v0.3.0 · 529 KB App / Zero-Install Safari</div>
-            <p class="dl-desc">Use the native iPhone app (sideload via AltStore or Sideloadly) — or just point your regular iPhone Camera at the QR code!</p>
+            <div class="dl-version">v0.3.0 · 529 KB / Zero-Install</div>
+            <p class="dl-desc">Sideload the native app or scan QR with Camera.</p>
             <ul class="dl-list">
-              <li><strong>Zero-install option:</strong> scan QR with iPhone Camera for Safari</li>
-              <li>Native app supports QR scan &amp; background auto-find</li>
-              <li>Watch computer videos smoothly &amp; preview PDFs</li>
-              <li>Upload directly from iPhone Photos &amp; Files app</li>
+              <li>Instant Safari mode via Camera</li>
+              <li>Stream videos &amp; preview PDFs</li>
+              <li>Upload from Photos &amp; Files</li>
             </ul>
             <div class="dl-actions">
-              <a href="https://github.com/devshub37/NoBorders/releases/latest/download/NoBorders-iOS-Unsigned.ipa" class="pill-btn pill-dark">DOWNLOAD IOS .IPA ↓</a>
-              <button type="button" class="pill-btn pill-outline guide-jump" data-guide-target="ios">How to install ↓</button>
+              <a href="https://github.com/devshub37/NoBorders/releases/latest/download/NoBorders-iOS-Unsigned.ipa" class="pill-btn pill-dark">DOWNLOAD .IPA ↓</a>
+              <button type="button" class="pill-btn pill-outline guide-jump" data-guide-target="ios">Install guide ↓</button>
             </div>
           </article>
         </div>
@@ -1158,7 +1204,7 @@
           <div class="install-guide-header">
             <div>
               <span class="install-kicker">STEP-BY-STEP INSTALL GUIDES</span>
-              <h3>How to install &amp; safely pass system warnings</h3>
+              <h3>Install &amp; pass system prompts</h3>
             </div>
             <div class="install-tabs" role="tablist" aria-label="Platform installation guides">
               <button type="button" class="install-tab is-active" data-guide="mac" role="tab" aria-selected="true">
@@ -1184,13 +1230,13 @@
             <!-- macOS Guide -->
             <div class="install-panel is-active" data-guide-panel="mac">
               <ol class="install-steps">
-                <li><strong>Download &amp; unzip:</strong> Click <em>Download macOS .zip</em> above and double-click <code>NoBorders-macOS.zip</code> in Downloads to extract <strong>NoBorders.app</strong>.</li>
-                <li><strong>Move to Applications:</strong> Drag <strong>NoBorders.app</strong> into your <strong>Applications</strong> folder.</li>
-                <li><strong>If macOS shows a warning:</strong> Because this is a free open-source app without a paid Apple badge, macOS may say <em>“cannot check for malicious software.”</em> Click <strong>Done</strong>, open <strong>System Settings → Privacy &amp; Security</strong>, scroll down, and click <strong>Open Anyway</strong> (or right-click <strong>NoBorders.app → Open</strong>).</li>
-                <li><strong>Start pairing:</strong> Open NoBorders — your QR code and 6-digit PIN appear automatically!</li>
+                <li><strong>Download &amp; unzip:</strong> Click <em>Download .zip</em> and double-click <code>NoBorders-macOS.zip</code> to extract <strong>NoBorders.app</strong>.</li>
+                <li><strong>Drag to Applications:</strong> Move <strong>NoBorders.app</strong> into your <strong>Applications</strong> folder.</li>
+                <li><strong>Pass Gatekeeper once:</strong> If warned, click <strong>Done</strong>, open <strong>System Settings → Privacy &amp; Security</strong>, and click <strong>Open Anyway</strong>.</li>
+                <li><strong>Start pairing:</strong> Launch NoBorders — your QR code and 6-digit PIN appear right away.</li>
               </ol>
               <div class="install-tip">
-                <span>Want to build directly from source instead?</span>
+                <span>Build from source instead?</span>
                 <button type="button" class="pill-btn pill-lime copy-cmd" data-copy="./scripts/build-mac-app.sh">Copy: ./scripts/build-mac-app.sh</button>
               </div>
             </div>
@@ -1198,13 +1244,13 @@
             <!-- Windows Guide -->
             <div class="install-panel" data-guide-panel="windows" hidden>
               <ol class="install-steps">
-                <li><strong>Download &amp; extract:</strong> Click <em>Download Windows .zip</em>, right-click <code>NoBorders-Windows.zip</code>, and select <strong>Extract All…</strong>.</li>
-                <li><strong>Launch the app:</strong> Open the extracted <code>NoBorders</code> folder and double-click <strong>NoBorders.exe</strong>.</li>
-                <li><strong>If Windows shows “Windows protected your PC”:</strong> Don’t worry — this only means the free open-source release isn’t commercially signed. Click <strong>More info</strong> and then click <strong>Run anyway</strong> (only needed once!).</li>
-                <li><strong>Optional File Explorer auto-mount:</strong> If your phone doesn’t show up as a drive letter automatically, press <code>Win + R</code>, type <code>services.msc</code>, find <strong>WebClient</strong>, and click <strong>Start</strong> (or click <strong>Open Web UI</strong> inside NoBorders).</li>
+                <li><strong>Download &amp; extract:</strong> Right-click <code>NoBorders-Windows.zip</code> and choose <strong>Extract All…</strong>.</li>
+                <li><strong>Run the app:</strong> Open the extracted folder and launch <strong>NoBorders.exe</strong>.</li>
+                <li><strong>Pass SmartScreen once:</strong> On <em>“Windows protected your PC”</em>, click <strong>More info → Run anyway</strong>.</li>
+                <li><strong>Explorer mount tip:</strong> Start <strong>WebClient</strong> in <code>services.msc</code> if auto-mount doesn’t show a drive letter.</li>
               </ol>
               <div class="install-tip">
-                <span>Prefer running directly from Python without downloading binaries?</span>
+                <span>Run directly with Python?</span>
                 <button type="button" class="pill-btn pill-lime copy-cmd" data-copy="scripts\start-windows.bat">Copy: scripts\start-windows.bat</button>
               </div>
             </div>
@@ -1212,27 +1258,27 @@
             <!-- Android Guide -->
             <div class="install-panel" data-guide-panel="android" hidden>
               <ol class="install-steps">
-                <li><strong>Download on your phone:</strong> Tap <em>Download Android .apk</em> in your phone’s browser to save <code>NoBorders.apk</code>.</li>
-                <li><strong>Allow browser install:</strong> Tap the downloaded file. If Android asks to <em>“Allow from this source”</em>, tap <strong>Settings</strong> and toggle it on — this is normal for apps installed outside Google Play.</li>
-                <li><strong>Confirm if Play Protect asks:</strong> Tap <strong>Install</strong>. If Play Protect prompts you, tap <strong>More details → Install anyway</strong> — the app is completely clean and open source.</li>
-                <li><strong>Link your computer:</strong> Open NoBorders, grant storage access (and optional battery exemption so transfers don’t pause when locked), and tap <strong>Scan QR Code</strong>!</li>
+                <li><strong>Download APK:</strong> Tap <em>Download .apk</em> in your phone’s browser to save <code>NoBorders.apk</code>.</li>
+                <li><strong>Allow browser install:</strong> Open the APK and enable <em>“Allow from this source”</em> in <strong>Settings</strong>.</li>
+                <li><strong>Confirm Play Protect:</strong> Tap <strong>Install</strong> (or <strong>More details → Install anyway</strong>).</li>
+                <li><strong>Scan &amp; sync:</strong> Allow storage + battery access, then tap <strong>Scan QR Code</strong>.</li>
               </ol>
               <div class="install-tip">
-                <span>All APK builds are compiled automatically by GitHub Actions from public code.</span>
-                <a href="https://github.com/devshub37/NoBorders/releases/latest" target="_blank" rel="noopener" class="pill-btn pill-pink">View Checksums &amp; Releases →</a>
+                <span>Public GitHub Actions builds with open checksums.</span>
+                <a href="https://github.com/devshub37/NoBorders/releases/latest" target="_blank" rel="noopener" class="pill-btn pill-pink">Releases →</a>
               </div>
             </div>
 
             <!-- iOS Guide -->
             <div class="install-panel" data-guide-panel="ios" hidden>
               <ol class="install-steps">
-                <li><strong>Easiest option (Zero install!):</strong> Open your iPhone’s regular <strong>Camera</strong> app, scan the QR code shown on your Mac or Windows computer, and tap the link to open NoBorders straight in Safari!</li>
-                <li><strong>Want the full native iPhone app?</strong> Download <code>NoBorders-iOS-Unsigned.ipa</code> on your Mac or Windows PC and install it using free tools like <strong>AltStore</strong> or <strong>Sideloadly</strong>.</li>
-                <li><strong>Trust the app once on iPhone:</strong> After installing via AltStore or Sideloadly, open iPhone <strong>Settings → General → VPN &amp; Device Management</strong>, tap your Apple ID, and tap <strong>Trust</strong>.</li>
-                <li><strong>Pair in seconds:</strong> Open NoBorders on iPhone, tap <strong>Scan QR Code</strong> (or enter the 6-digit PIN), and start browsing!</li>
+                <li><strong>Zero-install Safari:</strong> Scan the QR code with iPhone <strong>Camera</strong> to open NoBorders immediately.</li>
+                <li><strong>Optional native app:</strong> Install <code>NoBorders-iOS-Unsigned.ipa</code> via <strong>AltStore</strong> or <strong>Sideloadly</strong>.</li>
+                <li><strong>Trust profile once:</strong> Open <strong>Settings → General → VPN &amp; Device Management</strong> and tap <strong>Trust</strong>.</li>
+                <li><strong>Pair in seconds:</strong> Open NoBorders, scan the QR or enter the 6-digit PIN, and browse.</li>
               </ol>
               <div class="install-tip">
-                <span>Have a Mac with Xcode? Build and run the iOS app directly in one command:</span>
+                <span>Build with Xcode on Mac?</span>
                 <button type="button" class="pill-btn pill-lime copy-cmd" data-copy="cd mobile/ios && xcodegen generate">Copy: xcodegen generate</button>
               </div>
             </div>
@@ -1242,12 +1288,12 @@
         <!-- Optional Self-Hosted Relay Bar -->
         <div class="relay-callout">
           <div>
-            <strong>Want to reach your home computer from anywhere on mobile data?</strong>
-            <span>You can optionally run the free relay server on your own VPS, Docker, or Fly.io.</span>
+            <strong>Reach home files over mobile data?</strong>
+            <span>Run the free relay server on any VPS, Docker host, or Fly.io.</span>
           </div>
           <div class="relay-callout-actions">
-            <button type="button" class="pill-btn pill-lime copy-cmd" data-copy="./scripts/start-relay.sh --port 8787">Copy relay command</button>
-            <a href="https://github.com/devshub37/NoBorders/releases/latest" target="_blank" rel="noopener" class="pill-btn pill-pink">ALL GITHUB RELEASES →</a>
+            <button type="button" class="pill-btn pill-lime copy-cmd" data-copy="./scripts/start-relay.sh --port 8787">Copy relay cmd</button>
+            <a href="https://github.com/devshub37/NoBorders/releases/latest" target="_blank" rel="noopener" class="pill-btn pill-pink">ALL RELEASES →</a>
           </div>
         </div>
       </div>
@@ -1262,7 +1308,7 @@
             <defs>
               <path id="faqSealCircle" d="M 110, 110 m -80, 0 a 80,80 0 1,1 160,0 a 80,80 0 1,1 -160,0" />
             </defs>
-            <text fill="#03492F" font-family="Archivo, sans-serif" font-weight="900" font-size="22" letter-spacing="4">
+            <text fill="#03492F" font-family="Archivo, sans-serif" font-weight="900" font-size="14" letter-spacing="2.2">
               <textPath href="#faqSealCircle">6 HONEST ANSWERS • 6 HONEST ANSWERS • </textPath>
             </text>
           </svg>
@@ -1276,66 +1322,66 @@
             <div class="faq-item is-open">
               <button type="button" class="faq-q" aria-expanded="true">
                 <span class="faq-num serif-accent">1</span>
-                <span class="faq-q-text">IS NOBORDERS SAFE IF MY MAC, WINDOWS PC, OR ANDROID SHOWS A WARNING?</span>
+                <span class="faq-q-text">SAFE IF OS SHOWS A WARNING?</span>
                 <span class="faq-toggle" aria-hidden="true">−</span>
               </button>
               <div class="faq-a">
-                <p>Yes — 100%. Operating systems warn whenever a free app isn’t purchased from an official app store or signed with an expensive yearly corporate certificate. NoBorders has zero ads, zero tracking, and every line of source code is open on GitHub. Just use <strong>Open Anyway</strong> on Mac, <strong>More info → Run anyway</strong> on Windows, or <strong>Allow from this source</strong> on Android.</p>
+                <p>Yes — 100%. Systems warn when free open-source apps skip paid store fees. Use <strong>Open Anyway</strong> on Mac, <strong>Run anyway</strong> on Windows, or <strong>Allow from source</strong> on Android.</p>
               </div>
             </div>
 
             <div class="faq-item">
               <button type="button" class="faq-q" aria-expanded="false">
                 <span class="faq-num serif-accent">2</span>
-                <span class="faq-q-text">DO MY PHONE AND COMPUTER NEED TO BE ON THE SAME WI-FI?</span>
+                <span class="faq-q-text">NEED THE SAME WI-FI NETWORK?</span>
                 <span class="faq-toggle" aria-hidden="true">+</span>
               </button>
               <div class="faq-a" hidden>
-                <p>At home or on your phone’s hotspot, your devices discover each other automatically and transfer straight over Wi-Fi at top speed. If you’re out on mobile data or another Wi-Fi network, NoBorders can connect through a private relay so you can still grab files from your computer.</p>
+                <p>On the same Wi-Fi or hotspot, transfers go direct at top speed. Away from home, the private relay keeps your devices linked over mobile data.</p>
               </div>
             </div>
 
             <div class="faq-item">
               <button type="button" class="faq-q" aria-expanded="false">
                 <span class="faq-num serif-accent">3</span>
-                <span class="faq-q-text">WHAT HAPPENS IF WI-FI DROPS WHILE I’M SENDING A BIG VIDEO?</span>
+                <span class="faq-q-text">WHAT IF WI-FI DROPS MID-FILE?</span>
                 <span class="faq-toggle" aria-hidden="true">+</span>
               </button>
               <div class="faq-a" hidden>
-                <p>You don’t have to start over from zero. NoBorders remembers how much of a large upload already arrived and resumes right where it left off as soon as the connection comes back.</p>
+                <p>Large uploads remember where they stopped and automatically resume from that byte once your connection returns.</p>
               </div>
             </div>
 
             <div class="faq-item">
               <button type="button" class="faq-q" aria-expanded="false">
                 <span class="faq-num serif-accent">4</span>
-                <span class="faq-q-text">HOW DOES MY PHONE SHOW UP INSIDE MAC FINDER OR WINDOWS EXPLORER?</span>
+                <span class="faq-q-text">HOW DOES IT SHOW IN FINDER?</span>
                 <span class="faq-toggle" aria-hidden="true">+</span>
               </button>
               <div class="faq-a" hidden>
-                <p>As soon as your phone pairs, NoBorders mounts it like a connected USB drive inside <code>~/NoBorders Drives/</code> on Mac (opening Finder) or as a drive letter on Windows File Explorer — so you can drag, drop, and preview photos just like normal folders.</p>
+                <p>Paired phones mount automatically at <code>~/NoBorders Drives/</code> on Mac or as a drive letter in Windows File Explorer.</p>
               </div>
             </div>
 
             <div class="faq-item">
               <button type="button" class="faq-q" aria-expanded="false">
                 <span class="faq-num serif-accent">5</span>
-                <span class="faq-q-text">CAN STRANGERS ON PUBLIC WI-FI SEE MY FILES?</span>
+                <span class="faq-q-text">CAN STRANGERS SEE MY FILES?</span>
                 <span class="faq-toggle" aria-hidden="true">+</span>
               </button>
               <div class="faq-a" hidden>
-                <p>No. Nobody can connect without scanning your live QR code or typing your temporary 6-digit PIN. Everything sent between your phone and computer is locked with end-to-end encryption, and you can set any linked device to <strong>View Only</strong> mode anytime.</p>
+                <p>Never. Only devices holding your QR or 6-digit PIN connect over encrypted links, with optional <strong>View Only</strong> guest mode.</p>
               </div>
             </div>
 
             <div class="faq-item">
               <button type="button" class="faq-q" aria-expanded="false">
                 <span class="faq-num serif-accent">6</span>
-                <span class="faq-q-text">DO I HAVE TO INSTALL ANYTHING ON MY IPHONE TO TRY IT?</span>
+                <span class="faq-q-text">NO INSTALL NEEDED ON IPHONE?</span>
                 <span class="faq-toggle" aria-hidden="true">+</span>
               </button>
               <div class="faq-a" hidden>
-                <p>Nope! Just open your regular iPhone Camera, point it at the QR code on your computer, and tap the link to browse, view photos, and send files straight inside Safari — or install the native iOS app anytime with AltStore or Sideloadly.</p>
+                <p>Scan the QR code with iPhone Camera to browse straight in Safari, or install the native iOS app anytime with AltStore or Sideloadly.</p>
               </div>
             </div>
 
@@ -1365,10 +1411,10 @@
 
         <div class="footer-cta-center">
           <div class="footer-cta-row">
-            <a href="#downloads" class="pill-btn pill-pink pill-lg">DOWNLOAD &amp; INSTALL GUIDE ↑</a>
+            <a href="#downloads" class="pill-btn pill-pink pill-lg">DOWNLOADS ↑</a>
             <a href="https://github.com/devshub37/NoBorders" target="_blank" rel="noopener" class="pill-btn pill-lime pill-lg">
               <img src="assets/icons/github-icon.svg" alt="" width="18" height="18" />
-              <span>VIEW SOURCE ON GITHUB →</span>
+              <span>GITHUB REPO →</span>
             </a>
           </div>
           <p class="footer-serif serif-accent">Your phone in Finder. Your computer in your pocket.</p>

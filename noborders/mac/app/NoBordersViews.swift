@@ -119,12 +119,12 @@ struct NoBordersMainView: View {
 
     private var statusSubtitle: String {
         if client.hubStarting {
-            return "Starting Mac Hub…"
+            return "Starting Mac app…"
         }
         if !client.hubOnline {
-            return "Hub Offline"
+            return "Disconnected"
         }
-        let relayText = client.relayConnected ? "Relay Online" : "LAN / Hotspot"
+        let relayText = client.relayConnected ? "Relay Active" : "Same Wi-Fi"
         return "\(client.macName) · \(relayText)"
     }
 
@@ -136,7 +136,7 @@ struct NoBordersMainView: View {
                         Text("Pair a Phone")
                             .font(.system(size: 15, weight: .bold))
                             .foregroundStyle(NBTheme.ink)
-                        Text("No Terminal or Web Browser needed")
+                        Text("Scan QR or enter PIN on your phone")
                             .font(.system(size: 11.5))
                             .foregroundStyle(NBTheme.muted)
                     }
@@ -247,14 +247,14 @@ struct NoBordersMainView: View {
                 Image(systemName: "network")
                     .font(.system(size: 28))
                     .foregroundStyle(NBTheme.brown)
-                Text("Relay URL Not Set")
+                Text("Away from home Wi-Fi?")
                     .font(.system(size: 13.5, weight: .bold))
                     .foregroundStyle(NBTheme.ink)
-                Text("Add a Relay server URL to connect when Mac and phone are on different Wi-Fi or cellular networks.")
+                Text("Only needed if you want to access your Mac from mobile data or another Wi-Fi network.")
                     .font(.system(size: 11.5))
                     .foregroundStyle(NBTheme.muted)
                     .multilineTextAlignment(.center)
-                Button("Set Relay URL…") {
+                Button("Add Relay Link…") {
                     ui.relayDraft = client.settings.relayUrl
                     ui.showingRelaySheet = true
                 }
@@ -437,7 +437,7 @@ struct NoBordersMainView: View {
                             .foregroundStyle(NBTheme.ink)
                         if peer.connected {
                             NBBadgePill(
-                                peer.transport == "relay" ? "Relay" : "Direct LAN",
+                                peer.transport == "relay" ? "Relay" : "Same Wi-Fi",
                                 fg: NBTheme.ok,
                                 bg: Color(red: 45 / 255, green: 106 / 255, blue: 79 / 255, opacity: 0.11)
                             )
@@ -529,7 +529,7 @@ struct NoBordersMainView: View {
                         Text("Launch NoBorders in Menu Bar at Login")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(NBTheme.ink)
-                        Text("Connect anytime without opening Terminal")
+                        Text("Ready in your menu bar whenever your Mac wakes up")
                             .font(.system(size: 11.5))
                             .foregroundStyle(NBTheme.muted)
                     }
@@ -541,10 +541,10 @@ struct NoBordersMainView: View {
 
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Cross-Network Relay")
+                        Text("Access Away From Home")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(NBTheme.ink)
-                        Text((client.relayUrl ?? "").isEmpty ? "Not configured (LAN & Hotspot active)" : (client.relayUrl ?? ""))
+                        Text((client.relayUrl ?? "").isEmpty ? "Off (using home Wi-Fi or hotspot)" : (client.relayUrl ?? ""))
                             .font(.system(size: 11.5))
                             .foregroundStyle(NBTheme.muted)
                             .lineLimit(1)
