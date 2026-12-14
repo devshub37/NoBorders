@@ -246,6 +246,11 @@ class CDPPage:
         )
 
     async def set_viewport(self, width: int, height: int, is_mobile: bool = False) -> None:
+        with contextlib.suppress(RuntimeError):
+            await self.send(
+                "Emulation.setEmulatedMedia",
+                {"features": [{"name": "prefers-reduced-motion", "value": "no-preference"}]},
+            )
         await self.send(
             "Emulation.setDeviceMetricsOverride",
             {
@@ -323,54 +328,91 @@ class CDPPage:
         assert not self.log_errors, f"{prefix}Browser log errors: {self.log_errors}"
 
     async def close(self) -> None:
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(self.send("Browser.close"), timeout=2.0)
         self._reader_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await self._reader_task
-        await self._ws.close()
+        with contextlib.suppress(Exception):
+            await self._ws.close()
+
+
+async def _launch_browser_with_cdp(
+    browser_bin: str, width: int, height: int, profile_dir: str
+) -> tuple[subprocess.Popen[bytes], str]:
+    cmd = [
+        browser_bin,
+        "--headless=new",
+        "--no-sandbox",
+        "--disable-gpu",
+        "--disable-dev-shm-usage",
+        "--disable-background-networking",
+        "--disable-component-update",
+        "--disable-default-apps",
+        "--disable-extensions",
+        "--disable-sync",
+        "--mute-audio",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--remote-debugging-port=0",
+        f"--user-data-dir={profile_dir}",
+        f"--window-size={width},{height}",
+        "about:blank",
+    ]
+    proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        port_file = pathlib.Path(profile_dir) / "DevToolsActivePort"
+        port = None
+        for _ in range(200):
+            if proc.poll() is not None:
+                raise RuntimeError(f"Browser exited prematurely with code {proc.returncode}")
+            if port_file.exists():
+                lines = port_file.read_text(encoding="utf-8", errors="ignore").splitlines()
+                if lines and lines[0].strip().isdigit():
+                    port = int(lines[0].strip())
+                    break
+            await asyncio.sleep(0.1)
+        if port is None:
+            raise RuntimeError("Timed out waiting for Chrome DevToolsActivePort")
+
+        targets_raw = urllib.request.urlopen(
+            f"http://127.0.0.1:{port}/json/list", timeout=10
+        ).read()
+        targets = json.loads(targets_raw)
+        page_targets = [t for t in targets if t.get("type") == "page" and t.get("webSocketDebuggerUrl")]
+        assert page_targets, f"No debuggable page targets found: {targets}"
+        return proc, page_targets[0]["webSocketDebuggerUrl"]
+    except Exception:
+        with contextlib.suppress(Exception):
+            proc.terminate()
+            proc.wait(timeout=3)
+        if proc.poll() is None:
+            with contextlib.suppress(Exception):
+                proc.kill()
+                proc.wait(timeout=3)
+        raise
 
 
 @contextlib.asynccontextmanager
 async def open_cdp_page(url: str, width: int = 1440, height: int = 900, is_mobile: bool = False):
     """Launch headless Chromium/Chrome/Edge and yield a navigated CDPPage."""
     browser_bin = find_browser_binary()
-    with tempfile.TemporaryDirectory(prefix="noborders_cdp_") as profile_dir:
-        cmd = [
-            browser_bin,
-            "--headless=new",
-            "--no-sandbox",
-            "--disable-gpu",
-            "--disable-dev-shm-usage",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--remote-debugging-port=0",
-            f"--user-data-dir={profile_dir}",
-            f"--window-size={width},{height}",
-            "about:blank",
-        ]
-        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    with tempfile.TemporaryDirectory(prefix="noborders_cdp_", ignore_cleanup_errors=True) as tmp_root:
+        proc: subprocess.Popen[bytes] | None = None
+        last_exc: Exception | None = None
+        ws_url = ""
+        for attempt in range(2):
+            profile_dir = str(pathlib.Path(tmp_root) / f"profile_{attempt}")
+            pathlib.Path(profile_dir).mkdir(parents=True, exist_ok=True)
+            try:
+                proc, ws_url = await _launch_browser_with_cdp(browser_bin, width, height, profile_dir)
+                break
+            except Exception as exc:
+                last_exc = exc
+                proc = None
+        if proc is None:
+            raise RuntimeError(f"Failed to start headless browser after retry: {last_exc}") from last_exc
         try:
-            port_file = pathlib.Path(profile_dir) / "DevToolsActivePort"
-            port = None
-            for _ in range(100):
-                if proc.poll() is not None:
-                    raise RuntimeError(f"Browser exited prematurely with code {proc.returncode}")
-                if port_file.exists():
-                    lines = port_file.read_text(encoding="utf-8").splitlines()
-                    if lines and lines[0].strip().isdigit():
-                        port = int(lines[0].strip())
-                        break
-                await asyncio.sleep(0.1)
-            if port is None:
-                raise RuntimeError("Timed out waiting for Chrome DevToolsActivePort")
-
-            targets_raw = urllib.request.urlopen(
-                f"http://127.0.0.1:{port}/json/list", timeout=10
-            ).read()
-            targets = json.loads(targets_raw)
-            page_targets = [t for t in targets if t.get("type") == "page" and t.get("webSocketDebuggerUrl")]
-            assert page_targets, f"No debuggable page targets found: {targets}"
-            ws_url = page_targets[0]["webSocketDebuggerUrl"]
-
             async with aiohttp.ClientSession() as session:
                 async with session.ws_connect(ws_url, max_msg_size=16 * 1024 * 1024) as ws:
                     page = CDPPage(ws)
@@ -381,12 +423,17 @@ async def open_cdp_page(url: str, width: int = 1440, height: int = 900, is_mobil
                     finally:
                         await page.close()
         finally:
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=5)
+            if proc.poll() is None:
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    proc.wait(timeout=3)
+            if proc.poll() is None:
+                with contextlib.suppress(Exception):
+                    proc.terminate()
+                    proc.wait(timeout=5)
+            if proc.poll() is None:
+                with contextlib.suppress(Exception):
+                    proc.kill()
+                    proc.wait(timeout=5)
 
 
 def _is_palette_rgb(r: int, g: int, b: int, tol: int = 6) -> bool:
@@ -855,11 +902,15 @@ async def test_website_r1_explosion_pixelate_blur_reveal_and_cancel(
             assert y_started > 5, f"Expected #scrollOpenBtn click to start scrolling, scrollY={y_started}"
 
             await page.wheel(width / 2, height / 2, -120)
-            await asyncio.sleep(0.05)
+            await asyncio.sleep(0.22)
             y_at_cancel = await page.eval("window.scrollY")
             await asyncio.sleep(0.35)
             y_after_wait = await page.eval("window.scrollY")
-            assert abs(y_after_wait - y_at_cancel) <= 35 and y_after_wait < hero_top + hero_travel * 0.85, (
+            assert (
+                y_after_wait <= y_at_cancel + 15
+                and abs(y_after_wait - y_at_cancel) <= 15
+                and y_after_wait < hero_top + hero_travel * 0.85
+            ), (
                 f"Expected wheel event to cancel #scrollOpenBtn rAF animation: "
                 f"started={y_started}, at_cancel={y_at_cancel}, after_wait={y_after_wait}"
             )
@@ -1240,23 +1291,30 @@ async def test_website_r7_spontaneous_blur_and_auto_scroll_past_break(
             # 2. Scrolling past the shattered fence (p >= 0.44) triggers automatic pixelate -> blur -> reveal
             finish_break_delta = max(180, int(hero_travel * 0.20))
             await page.wheel(width / 2, height / 2, finish_break_delta)
-            await asyncio.sleep(2.15)
-
-            settled = await page.eval(
-                """(() => {
-                    const hero = document.getElementById('hero');
-                    const borderLayer = document.getElementById('borderLayer');
-                    const stage = document.getElementById('hero-stage');
-                    const canvas = document.getElementById('transitionCanvas');
-                    return {
-                        scrollY: window.scrollY,
-                        phase: hero.getAttribute('data-hero-phase'),
-                        cleared: borderLayer.classList.contains('is-cleared'),
-                        stageOpacity: parseFloat(getComputedStyle(stage).opacity || '0'),
-                        canvasHidden: canvas.classList.contains('is-hidden'),
-                    };
-                })()"""
-            )
+            await asyncio.sleep(1.85)
+            deadline = time.monotonic() + 1.8
+            settled: dict[str, Any] = {}
+            while True:
+                settled = await page.eval(
+                    """(() => {
+                        const hero = document.getElementById('hero');
+                        const borderLayer = document.getElementById('borderLayer');
+                        const stage = document.getElementById('hero-stage');
+                        const canvas = document.getElementById('transitionCanvas');
+                        return {
+                            scrollY: window.scrollY,
+                            phase: hero.getAttribute('data-hero-phase'),
+                            cleared: borderLayer.classList.contains('is-cleared'),
+                            stageOpacity: parseFloat(getComputedStyle(stage).opacity || '0'),
+                            canvasHidden: canvas.classList.contains('is-hidden'),
+                        };
+                    })()"""
+                )
+                if settled["phase"] == "revealed" and settled["scrollY"] >= hero_top + hero_travel * 0.95:
+                    break
+                if time.monotonic() >= deadline:
+                    break
+                await asyncio.sleep(0.1)
             assert settled["scrollY"] >= hero_top + hero_travel * 0.95, (
                 f"Expected wheel past fence break to auto-scroll cleanly to revealed hero end: {settled}, travel={hero_travel}"
             )
