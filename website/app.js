@@ -10,7 +10,28 @@
 
   const heroSection = document.getElementById('hero');
   const borderLayer = document.getElementById('borderLayer');
+  const transitionCanvas = document.getElementById('transitionCanvas');
+  const transitionCtx = transitionCanvas ? transitionCanvas.getContext('2d') : null;
   const scrollOpenBtn = document.getElementById('scrollOpenBtn');
+
+  const TRANSITION_PALETTE = [
+    '#F7F5F2', // grid-paper
+    '#F8F5F0', // ivory
+    '#FFE1D9', // cream
+    '#221409', // espresso
+    '#110F0D', // obsidian
+    '#7D4E2D', // brown
+    '#EC5D4F', // coral
+    '#FDADCA', // pink
+    '#A6FF80', // lime
+    '#7EB5D6', // steel
+    '#F2BD78', // apricot
+    '#89B886', // sage
+    '#D87A4A', // terracotta
+  ];
+
+  let lastRenderedKey = '';
+  let heroScrollRaf = null;
 
   const gateSection = document.getElementById('gate');
   const gateYesBtn = document.getElementById('gateYesBtn');
@@ -78,13 +99,166 @@
     }
   });
 
-  // Hero "SCROLL TO BREAK" smooth charge + smash + reveal scroll
+  function syncTransitionCanvasSize() {
+    if (!transitionCanvas) return;
+    const w = transitionCanvas.clientWidth;
+    const h = transitionCanvas.clientHeight;
+    if (w > 0 && h > 0 && (transitionCanvas.width !== w || transitionCanvas.height !== h)) {
+      transitionCanvas.width = w;
+      transitionCanvas.height = h;
+      lastRenderedKey = '';
+    }
+  }
+
+  function hash2(gx, gy) {
+    const n = Math.sin(gx * 127.1 + gy * 311.7) * 43758.5453123;
+    return n - Math.floor(n);
+  }
+
+  function pickTransitionColor(u, v, hVal, darkShift) {
+    const dx = Math.abs(u - 0.54);
+    const dy = Math.abs(v - 0.56);
+    const inFenceCorridor = dx < 0.08 && v > 0.34;
+    const inIconZone = dx >= 0.08 && dx < 0.30 && v > 0.36 && v < 0.86;
+    const radial = Math.min(1, Math.hypot(dx * 1.35, dy * 1.2));
+
+    // Shift toward espresso/obsidian (#221409, #110F0D) as p approaches 0.68
+    const darkThreshold = darkShift * 0.88 + (1 - radial) * 0.34;
+    if (hVal < darkThreshold - 0.24) {
+      return hVal < 0.36 ? TRANSITION_PALETTE[4] : TRANSITION_PALETTE[3]; // obsidian / espresso
+    }
+
+    if (inFenceCorridor) {
+      if (hVal < 0.42 + darkShift * 0.36) return TRANSITION_PALETTE[3]; // espresso
+      if (hVal < 0.62 + darkShift * 0.22) return TRANSITION_PALETTE[4]; // obsidian
+      if (hVal < 0.78) return TRANSITION_PALETTE[5]; // brown
+      if (hVal < 0.90) return TRANSITION_PALETTE[6]; // coral
+      return TRANSITION_PALETTE[10]; // apricot
+    }
+
+    if (inIconZone) {
+      if (darkShift > 0.68 && hVal < darkShift * 0.78) {
+        return hVal < 0.4 ? TRANSITION_PALETTE[3] : TRANSITION_PALETTE[4];
+      }
+      if (u < 0.54) {
+        if (hVal < 0.46) return TRANSITION_PALETTE[9]; // steel (Mac/Win)
+        if (hVal < 0.68) return TRANSITION_PALETTE[3]; // espresso
+        if (hVal < 0.84) return TRANSITION_PALETTE[1]; // ivory
+        return TRANSITION_PALETTE[7]; // pink
+      }
+      if (hVal < 0.36) return TRANSITION_PALETTE[11]; // sage (Android/Apple)
+      if (hVal < 0.58) return TRANSITION_PALETTE[8]; // lime
+      if (hVal < 0.78) return TRANSITION_PALETTE[4]; // obsidian
+      return TRANSITION_PALETTE[12]; // terracotta
+    }
+
+    // Periphery & upper drafting area: light paper hues + occasional brand accents
+    if (darkShift > 0.55 && hVal < (darkShift - 0.35) * 1.15) {
+      return hVal < 0.28 ? TRANSITION_PALETTE[5] : TRANSITION_PALETTE[3];
+    }
+    if (hVal < 0.42) return TRANSITION_PALETTE[0]; // grid-paper
+    if (hVal < 0.68) return TRANSITION_PALETTE[1]; // ivory
+    if (hVal < 0.84) return TRANSITION_PALETTE[2]; // cream
+    if (hVal < 0.91) return TRANSITION_PALETTE[7]; // pink
+    if (hVal < 0.96) return TRANSITION_PALETTE[6]; // coral
+    return TRANSITION_PALETTE[9]; // steel
+  }
+
+  function renderPixelTransition(pixelate) {
+    if (!transitionCanvas || !transitionCtx) return;
+    syncTransitionCanvasSize();
+    const w = transitionCanvas.width;
+    const h = transitionCanvas.height;
+    if (w <= 0 || h <= 0) return;
+
+    const cellSize = Math.round(8 + 30 * pixelate);
+    const quantStep = Math.round(pixelate * 24);
+    const renderKey = `${w}x${h}:${cellSize}:${quantStep}`;
+    if (renderKey === lastRenderedKey) return;
+    lastRenderedKey = renderKey;
+
+    transitionCtx.fillStyle = pixelate > 0.52 ? TRANSITION_PALETTE[3] : TRANSITION_PALETTE[0];
+    transitionCtx.fillRect(0, 0, w, h);
+
+    const cols = Math.ceil(w / cellSize);
+    const rows = Math.ceil(h / cellSize);
+    for (let gy = 0; gy < rows; gy += 1) {
+      const y = gy * cellSize;
+      const v = (y + cellSize * 0.5) / h;
+      for (let gx = 0; gx < cols; gx += 1) {
+        const x = gx * cellSize;
+        const u = (x + cellSize * 0.5) / w;
+        const hVal = hash2(gx + quantStep * 0.13, gy - quantStep * 0.07);
+        transitionCtx.fillStyle = pickTransitionColor(u, v, hVal, pixelate);
+        transitionCtx.fillRect(x, y, cellSize, cellSize);
+      }
+    }
+  }
+
+  function cancelHeroScroll() {
+    if (heroScrollRaf !== null) {
+      window.cancelAnimationFrame(heroScrollRaf);
+      heroScrollRaf = null;
+    }
+  }
+
+  window.addEventListener('wheel', cancelHeroScroll, { passive: true });
+  window.addEventListener('touchstart', cancelHeroScroll, { passive: true });
+  window.addEventListener(
+    'pointerdown',
+    (event) => {
+      if (event.target && event.target.closest && event.target.closest('#scrollOpenBtn')) return;
+      cancelHeroScroll();
+    },
+    { passive: true }
+  );
+  window.addEventListener('keydown', (event) => {
+    if (
+      event.key === 'ArrowDown' ||
+      event.key === 'ArrowUp' ||
+      event.key === 'PageDown' ||
+      event.key === 'PageUp' ||
+      event.key === ' ' ||
+      event.key === 'Spacebar' ||
+      event.key === 'Home' ||
+      event.key === 'End'
+    ) {
+      cancelHeroScroll();
+    }
+  });
+
+  // Hero "SCROLL TO BREAK" smooth charge + smash + pixelate/blur + reveal rAF scroll
   scrollOpenBtn?.addEventListener('click', () => {
     if (!heroSection) return;
     const vh = window.innerHeight || 900;
     const heroTravel = Math.max(1, heroSection.offsetHeight - vh);
-    const targetY = heroSection.offsetTop + heroTravel * 0.78;
-    window.scrollTo({ top: targetY, behavior: reducedMotion ? 'auto' : 'smooth' });
+    const targetY = heroSection.offsetTop + heroTravel * 0.95;
+
+    if (reducedMotion) {
+      window.scrollTo({ top: targetY, behavior: 'auto' });
+      return;
+    }
+
+    cancelHeroScroll();
+    const startY = window.scrollY || window.pageYOffset;
+    const delta = targetY - startY;
+    const duration = 1350;
+    let startTime = null;
+
+    function step(timestamp) {
+      if (startTime === null) startTime = timestamp;
+      const elapsed = timestamp - startTime;
+      const t = clamp01(elapsed / duration);
+      const eased = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+      window.scrollTo({ top: startY + delta * eased, behavior: 'instant' });
+      if (t < 1) {
+        heroScrollRaf = window.requestAnimationFrame(step);
+      } else {
+        heroScrollRaf = null;
+      }
+    }
+
+    heroScrollRaf = window.requestAnimationFrame(step);
   });
 
   // Interactive Pink Gate
@@ -208,43 +382,89 @@
     const scrollY = window.scrollY || window.pageYOffset;
     const vh = window.innerHeight || 900;
 
-    // 1. Border-Break Hero Physics
+    // 1. Border-Break Hero Physics (5-phase timeline: fence -> impact -> pixelate -> blur -> revealed)
     if (heroSection) {
       const heroTop = heroSection.offsetTop;
       const heroTravel = Math.max(1, heroSection.offsetHeight - vh);
       const p = reducedMotion ? 1 : clamp01((scrollY - heroTop) / heroTravel);
 
-      // Windup slightly backward [0..0.08], then rush inward to hit wall at p=0.38
+      let phase = 'fence';
+      if (p >= 0.88) {
+        phase = 'revealed';
+      } else if (p >= 0.68) {
+        phase = 'blur';
+      } else if (p >= 0.44) {
+        phase = 'pixelate';
+      } else if (p >= 0.28) {
+        phase = 'impact';
+      }
+      heroSection.dataset.heroPhase = phase;
+
+      // Windup slightly backward [0..0.06], then rush inward to hit fence at p=0.28
       let charge = 0;
-      if (p < 0.08) {
-        charge = -(p / 0.08) * 0.08;
+      if (p < 0.06) {
+        charge = -(p / 0.06) * 0.08;
       } else {
-        const rush = clamp01((p - 0.08) / 0.3);
-        // Quadratic ease-in impact rush
+        const rush = clamp01((p - 0.06) / 0.22);
         charge = -0.08 + 1.08 * (rush * rush);
       }
 
-      // Impact flash & crack wave peaks around collision [0.32..0.60]
+      // Impact shockwaves peak [0.24..0.38], tapering out through 0.46
       let impact = 0;
-      if (p >= 0.30 && p <= 0.44) {
-        impact = clamp01((p - 0.30) / 0.12);
-      } else if (p > 0.44 && p <= 0.68) {
-        impact = 1 - clamp01((p - 0.44) / 0.24);
+      if (p >= 0.24 && p <= 0.33) {
+        impact = clamp01((p - 0.24) / 0.09);
+      } else if (p > 0.33 && p <= 0.46) {
+        impact = 1 - clamp01((p - 0.33) / 0.13);
       }
 
-      // Border shatters outward [0.38..0.72]
-      const shatter = clamp01((p - 0.38) / 0.34);
+      // Fence spans/posts & splinters shatter outward [0.28..0.52]
+      const shatter = clamp01((p - 0.28) / 0.24);
 
-      // Revealed NoBorders open stage [0.44..0.78]
-      const stageOpen = clamp01((p - 0.44) / 0.34);
+      // Pixelation block growth [0.44..0.68] & blur ramp [0.68..0.80]
+      const pixelate = reducedMotion ? 0 : clamp01((p - 0.44) / 0.24);
+      const blur = reducedMotion ? 0 : clamp01((p - 0.68) / 0.12);
+
+      // Pixel canvas coverage: ramps 0->1 [0.44..0.52], holds 1 [0.52..0.72], dissolves 1->0 [0.72..0.88]
+      let pixelAlpha = 0;
+      if (!reducedMotion && p >= 0.44 && p < 0.88) {
+        if (p < 0.52) {
+          pixelAlpha = clamp01((p - 0.44) / 0.08);
+        } else if (p < 0.72) {
+          pixelAlpha = 1;
+        } else {
+          pixelAlpha = 1 - clamp01((p - 0.72) / 0.16);
+        }
+      }
+
+      // Border layer stays opacity 1 until canvas covers it at p=0.52, then fades [0.52..0.66]
+      let borderAlpha = 1;
+      if (reducedMotion || p >= 0.66) {
+        borderAlpha = 0;
+      } else if (p > 0.52) {
+        borderAlpha = 1 - clamp01((p - 0.52) / 0.14);
+      }
+
+      // Revealed NoBorders open stage dissolves in & de-blurs [0.70..0.88]
+      const stageOpen = reducedMotion ? 1 : clamp01((p - 0.70) / 0.18);
 
       root.style.setProperty('--charge', charge.toFixed(4));
       root.style.setProperty('--impact', impact.toFixed(4));
       root.style.setProperty('--shatter', shatter.toFixed(4));
+      root.style.setProperty('--pixelate', pixelate.toFixed(4));
+      root.style.setProperty('--blur', blur.toFixed(4));
+      root.style.setProperty('--pixel-alpha', pixelAlpha.toFixed(4));
+      root.style.setProperty('--border-alpha', borderAlpha.toFixed(4));
       root.style.setProperty('--stage-open', stageOpen.toFixed(4));
 
       if (borderLayer) {
-        borderLayer.classList.toggle('is-cleared', shatter >= 0.92);
+        borderLayer.classList.toggle('is-cleared', reducedMotion || p >= 0.88);
+      }
+      if (transitionCanvas) {
+        const hideCanvas = reducedMotion || p >= 0.88 || p < 0.44;
+        transitionCanvas.classList.toggle('is-hidden', hideCanvas);
+        if (!hideCanvas && pixelAlpha > 0) {
+          renderPixelTransition(pixelate);
+        }
       }
     }
 
@@ -305,7 +525,14 @@
   }
 
   window.addEventListener('scroll', requestScrollUpdate, { passive: true });
-  window.addEventListener('resize', requestScrollUpdate, { passive: true });
+  window.addEventListener(
+    'resize',
+    () => {
+      syncTransitionCanvasSize();
+      requestScrollUpdate();
+    },
+    { passive: true }
+  );
 
   // Subtle 3D cursor tilt on the Z-axis landing arena
   if (borderLayer && !reducedMotion) {
@@ -330,5 +557,6 @@
     );
   }
 
+  syncTransitionCanvasSize();
   updateOnScroll();
 })();

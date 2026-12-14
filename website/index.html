@@ -153,16 +153,6 @@
       <div class="hero-sticky" id="heroSticky">
         <!-- Revealed Stage Layer (visible once the border shatters) -->
         <div class="stage-revealed" id="hero-stage">
-          <div class="stage-sunburst" aria-hidden="true"></div>
-          <div class="stage-orbit" aria-hidden="true"></div>
-
-          <div class="stage-packets" aria-hidden="true">
-            <span class="packet-chip packet-1">Photos &amp; 4K Video</span>
-            <span class="packet-chip packet-2">~/NoBorders Drives</span>
-            <span class="packet-chip packet-3">Private &amp; Encrypted</span>
-            <span class="packet-chip packet-4">Shared Clipboard</span>
-          </div>
-
           <div class="stage-content">
             <!-- Animated Bridge: Mac Finder + Windows <-> Android + Apple -->
             <div class="stage-actors" aria-label="Mac Finder, Windows, Android, and Apple characters connected wirelessly">
@@ -337,9 +327,9 @@
                 <div class="floor-shockwave sw-front"></div>
                 <div class="floor-shockwave sw-back"></div>
 
-                <!-- 3D Fence built along the Z-axis (4 Z spans + 5 extruded 3D posts) -->
+                <!-- 3D Fence built continuously along the Z-axis from horizon (-140) past viewport bottom (1120) -->
                 <div class="fence-3d" id="fence3D">
-                  <div class="fence-span fs-0" style="--z0: 840; --fx: -150px; --fy: -120px; --fz: 380px; --rx: 42deg; --ry: -65deg; --rz: -28deg;">
+                  <div class="fence-span fs-front-1" style="--z0: 1120; --horizon-fade: 1; --fx: -135px; --fy: -105px; --fz: 420px; --rx: 38deg; --ry: -58deg; --rz: -24deg;">
                     <div class="rail rail-top"><i class="rail-cap"></i></div>
                     <div class="rail rail-mid"><i class="rail-cap"></i></div>
                     <div class="rail rail-bot"><i class="rail-cap"></i></div>
@@ -347,7 +337,7 @@
                     <div class="brace brace-a"></div>
                     <div class="brace brace-b"></div>
                   </div>
-                  <div class="fence-span fs-1" style="--z0: 700; --fx: 160px; --fy: -165px; --fz: 260px; --rx: -55deg; --ry: 78deg; --rz: 34deg;">
+                  <div class="fence-span fs-front-0" style="--z0: 980; --horizon-fade: 1; --fx: 145px; --fy: -135px; --fz: 390px; --rx: -46deg; --ry: 68deg; --rz: 30deg;">
                     <div class="rail rail-top"><i class="rail-cap"></i></div>
                     <div class="rail rail-mid"><i class="rail-cap"></i></div>
                     <div class="rail rail-bot"><i class="rail-cap"></i></div>
@@ -355,7 +345,7 @@
                     <div class="brace brace-a"></div>
                     <div class="brace brace-b"></div>
                   </div>
-                  <div class="fence-span fs-2" style="--z0: 560; --fx: -175px; --fy: -140px; --fz: -190px; --rx: 68deg; --ry: -95deg; --rz: -40deg;">
+                  <div class="fence-span fs-0" style="--z0: 840; --horizon-fade: 1; --fx: -150px; --fy: -120px; --fz: 380px; --rx: 42deg; --ry: -65deg; --rz: -28deg;">
                     <div class="rail rail-top"><i class="rail-cap"></i></div>
                     <div class="rail rail-mid"><i class="rail-cap"></i></div>
                     <div class="rail rail-bot"><i class="rail-cap"></i></div>
@@ -363,7 +353,47 @@
                     <div class="brace brace-a"></div>
                     <div class="brace brace-b"></div>
                   </div>
-                  <div class="fence-span fs-3" style="--z0: 420; --fx: 165px; --fy: -115px; --fz: -320px; --rx: -48deg; --ry: 110deg; --rz: 26deg;">
+                  <div class="fence-span fs-1" style="--z0: 700; --horizon-fade: 1; --fx: 160px; --fy: -165px; --fz: 260px; --rx: -55deg; --ry: 78deg; --rz: 34deg;">
+                    <div class="rail rail-top"><i class="rail-cap"></i></div>
+                    <div class="rail rail-mid"><i class="rail-cap"></i></div>
+                    <div class="rail rail-bot"><i class="rail-cap"></i></div>
+                    <div class="pickets"><span></span><span></span><span></span><span></span></div>
+                    <div class="brace brace-a"></div>
+                    <div class="brace brace-b"></div>
+                  </div>
+                  <div class="fence-span fs-2" style="--z0: 560; --horizon-fade: 1; --fx: -175px; --fy: -140px; --fz: -190px; --rx: 68deg; --ry: -95deg; --rz: -40deg;">
+                    <div class="rail rail-top"><i class="rail-cap"></i></div>
+                    <div class="rail rail-mid"><i class="rail-cap"></i></div>
+                    <div class="rail rail-bot"><i class="rail-cap"></i></div>
+                    <div class="pickets"><span></span><span></span><span></span><span></span></div>
+                    <div class="brace brace-a"></div>
+                    <div class="brace brace-b"></div>
+                  </div>
+                  <div class="fence-span fs-3" style="--z0: 420; --horizon-fade: 1; --fx: 165px; --fy: -115px; --fz: -320px; --rx: -48deg; --ry: 110deg; --rz: 26deg;">
+                    <div class="rail rail-top"><i class="rail-cap"></i></div>
+                    <div class="rail rail-mid"><i class="rail-cap"></i></div>
+                    <div class="rail rail-bot"><i class="rail-cap"></i></div>
+                    <div class="pickets"><span></span><span></span><span></span><span></span></div>
+                    <div class="brace brace-a"></div>
+                    <div class="brace brace-b"></div>
+                  </div>
+                  <div class="fence-span fs-far-2" style="--z0: 280; --horizon-fade: 0.94; --fx: -145px; --fy: -125px; --fz: -340px; --rx: 52deg; --ry: -90deg; --rz: -32deg;">
+                    <div class="rail rail-top"><i class="rail-cap"></i></div>
+                    <div class="rail rail-mid"><i class="rail-cap"></i></div>
+                    <div class="rail rail-bot"><i class="rail-cap"></i></div>
+                    <div class="pickets"><span></span><span></span><span></span><span></span></div>
+                    <div class="brace brace-a"></div>
+                    <div class="brace brace-b"></div>
+                  </div>
+                  <div class="fence-span fs-far-1" style="--z0: 140; --horizon-fade: 0.65; --fx: 135px; --fy: -110px; --fz: -360px; --rx: -44deg; --ry: 86deg; --rz: 24deg;">
+                    <div class="rail rail-top"><i class="rail-cap"></i></div>
+                    <div class="rail rail-mid"><i class="rail-cap"></i></div>
+                    <div class="rail rail-bot"><i class="rail-cap"></i></div>
+                    <div class="pickets"><span></span><span></span><span></span><span></span></div>
+                    <div class="brace brace-a"></div>
+                    <div class="brace brace-b"></div>
+                  </div>
+                  <div class="fence-span fs-far-0" style="--z0: 0; --horizon-fade: 0.28; --fx: -120px; --fy: -95px; --fz: -380px; --rx: 36deg; --ry: -74deg; --rz: -18deg;">
                     <div class="rail rail-top"><i class="rail-cap"></i></div>
                     <div class="rail rail-mid"><i class="rail-cap"></i></div>
                     <div class="rail rail-bot"><i class="rail-cap"></i></div>
@@ -372,19 +402,34 @@
                     <div class="brace brace-b"></div>
                   </div>
 
-                  <div class="fence-post fp-0" style="--pz: 840; --fx: -115px; --fy: 95px; --fz: 420px; --rx: 75deg; --ry: -45deg; --rz: -52deg;">
+                  <div class="fence-post fp-front-1" style="--pz: 1120; --horizon-fade: 1; --fx: 125px; --fy: 110px; --fz: 460px; --rx: 68deg; --ry: 48deg; --rz: 38deg;">
                     <i class="p-face p-front"></i><i class="p-face p-side-l"></i><i class="p-face p-side-r"></i><i class="p-face p-cap"></i>
                   </div>
-                  <div class="fence-post fp-1" style="--pz: 700; --fx: 145px; --fy: -85px; --fz: 280px; --rx: -60deg; --ry: 68deg; --rz: 44deg;">
+                  <div class="fence-post fp-front-0" style="--pz: 980; --horizon-fade: 1; --fx: -130px; --fy: 90px; --fz: 440px; --rx: -64deg; --ry: -52deg; --rz: -44deg;">
                     <i class="p-face p-front"></i><i class="p-face p-side-l"></i><i class="p-face p-side-r"></i><i class="p-face p-cap"></i>
                   </div>
-                  <div class="fence-post fp-2" style="--pz: 560; --fx: -165px; --fy: -195px; --fz: 90px; --rx: 85deg; --ry: -115deg; --rz: -36deg;">
+                  <div class="fence-post fp-0" style="--pz: 840; --horizon-fade: 1; --fx: -115px; --fy: 95px; --fz: 420px; --rx: 75deg; --ry: -45deg; --rz: -52deg;">
                     <i class="p-face p-front"></i><i class="p-face p-side-l"></i><i class="p-face p-side-r"></i><i class="p-face p-cap"></i>
                   </div>
-                  <div class="fence-post fp-3" style="--pz: 420; --fx: 175px; --fy: -135px; --fz: -220px; --rx: -75deg; --ry: 95deg; --rz: 58deg;">
+                  <div class="fence-post fp-1" style="--pz: 700; --horizon-fade: 1; --fx: 145px; --fy: -85px; --fz: 280px; --rx: -60deg; --ry: 68deg; --rz: 44deg;">
                     <i class="p-face p-front"></i><i class="p-face p-side-l"></i><i class="p-face p-side-r"></i><i class="p-face p-cap"></i>
                   </div>
-                  <div class="fence-post fp-4" style="--pz: 280; --fx: -95px; --fy: -175px; --fz: -390px; --rx: 55deg; --ry: -80deg; --rz: 24deg;">
+                  <div class="fence-post fp-2" style="--pz: 560; --horizon-fade: 1; --fx: -165px; --fy: -195px; --fz: 90px; --rx: 85deg; --ry: -115deg; --rz: -36deg;">
+                    <i class="p-face p-front"></i><i class="p-face p-side-l"></i><i class="p-face p-side-r"></i><i class="p-face p-cap"></i>
+                  </div>
+                  <div class="fence-post fp-3" style="--pz: 420; --horizon-fade: 1; --fx: 175px; --fy: -135px; --fz: -220px; --rx: -75deg; --ry: 95deg; --rz: 58deg;">
+                    <i class="p-face p-front"></i><i class="p-face p-side-l"></i><i class="p-face p-side-r"></i><i class="p-face p-cap"></i>
+                  </div>
+                  <div class="fence-post fp-4" style="--pz: 280; --horizon-fade: 1; --fx: -95px; --fy: -175px; --fz: -390px; --rx: 55deg; --ry: -80deg; --rz: 24deg;">
+                    <i class="p-face p-front"></i><i class="p-face p-side-l"></i><i class="p-face p-side-r"></i><i class="p-face p-cap"></i>
+                  </div>
+                  <div class="fence-post fp-far-2" style="--pz: 140; --horizon-fade: 0.85; --fx: 110px; --fy: -155px; --fz: -370px; --rx: -52deg; --ry: 74deg; --rz: 32deg;">
+                    <i class="p-face p-front"></i><i class="p-face p-side-l"></i><i class="p-face p-side-r"></i><i class="p-face p-cap"></i>
+                  </div>
+                  <div class="fence-post fp-far-1" style="--pz: 0; --horizon-fade: 0.55; --fx: -105px; --fy: -130px; --fz: -390px; --rx: 46deg; --ry: -64deg; --rz: -28deg;">
+                    <i class="p-face p-front"></i><i class="p-face p-side-l"></i><i class="p-face p-side-r"></i><i class="p-face p-cap"></i>
+                  </div>
+                  <div class="fence-post fp-far-0" style="--pz: -140; --horizon-fade: 0.22; --fx: 95px; --fy: -110px; --fz: -410px; --rx: -38deg; --ry: 58deg; --rz: 22deg;">
                     <i class="p-face p-front"></i><i class="p-face p-side-l"></i><i class="p-face p-side-r"></i><i class="p-face p-cap"></i>
                   </div>
                 </div>
@@ -526,6 +571,8 @@
             </div>
           </div>
         </div>
+
+        <canvas class="transition-pixel-canvas" id="transitionCanvas" aria-hidden="true"></canvas>
       </div>
     </section>
 
@@ -689,11 +736,11 @@
                 </div>
               </div>
               <div class="wheel-card-body">
-                <h3>Open NoBorders on Mac or Windows</h3>
+                <h3>Open on Mac or Windows</h3>
                 <ul>
-                  <li>Double-click <strong>NoBorders</strong> on your Mac or Windows PC.</li>
-                  <li>A QR code and 6-digit PIN appear right away — no commands needed.</li>
-                  <li>Pick which folders or external drives you want your phone to see.</li>
+                  <li>Double-click <strong>NoBorders</strong> on your Mac or PC.</li>
+                  <li>A QR code and 6-digit PIN appear instantly.</li>
+                  <li>Pick folders or drives to share with your phone.</li>
                 </ul>
               </div>
             </article>
@@ -718,11 +765,11 @@
                 </div>
               </div>
               <div class="wheel-card-body">
-                <h3>Scan the QR Code With Android or iPhone</h3>
+                <h3>Scan With Android or iPhone</h3>
                 <ul>
-                  <li>Open the app on Android or iPhone — or point your regular iPhone camera.</li>
-                  <li>Finds your computer automatically over the same Wi-Fi or hotspot.</li>
-                  <li>Still works smoothly on mobile data when you leave home.</li>
+                  <li>Open the app or point your iPhone camera.</li>
+                  <li>Finds your computer automatically on Wi-Fi.</li>
+                  <li>Connects via private relay on mobile data.</li>
                 </ul>
               </div>
             </article>
@@ -761,11 +808,11 @@
                 </div>
               </div>
               <div class="wheel-card-body">
-                <h3>Open Your Phone in Finder or Explorer</h3>
+                <h3>Open in Finder or Explorer</h3>
                 <ul>
-                  <li>Your phone appears right inside Mac Finder or Windows File Explorer.</li>
-                  <li>Drag, drop, rename, or watch full-size videos straight off your phone.</li>
-                  <li>Deleted items go safely to Trash or Recycle Bin so mistakes stay reversible.</li>
+                  <li>Phone mounts in Mac Finder or Explorer.</li>
+                  <li>Drag, drop, or stream full videos over Wi-Fi.</li>
+                  <li>Deletes go safely to Trash or Recycle Bin.</li>
                 </ul>
               </div>
             </article>
@@ -788,11 +835,11 @@
                 </div>
               </div>
               <div class="wheel-card-body">
-                <h3>Copy, Paste &amp; Share Across Every OS</h3>
+                <h3>Copy, Paste &amp; Share Live</h3>
                 <ul>
-                  <li>Copy text or screenshots on Mac or Windows and paste right on Android or iPhone.</li>
-                  <li>Large uploads keep running when locked and resume if Wi-Fi drops.</li>
-                  <li>Lock any guest phone to <strong>View Only</strong> mode with one tap.</li>
+                  <li>Copy text or photos between PC and phone.</li>
+                  <li>Uploads stay alive locked and auto-resume.</li>
+                  <li>Set any guest device to <strong>View Only</strong> mode.</li>
                 </ul>
               </div>
             </article>
@@ -897,139 +944,10 @@
             <div class="big-pink-label">BUILT FOR REAL LIFE</div>
             <h2 class="speed-headline">FAST TRANSFERS, EVEN WITH YOUR SCREEN LOCKED</h2>
             <p class="speed-lead">
-              Files travel directly between your phone and computer over Wi-Fi without stopping at cloud servers. Even if you lock your phone and slip it in your pocket, Android keeps the link awake and picks up interrupted uploads automatically.
+              Files move straight over Wi-Fi into <code>~/NoBorders Drives</code> on Mac or File Explorer on Windows — with zero cloud limits. Even when your phone locks, uploads resume automatically, and a private relay keeps rooms or cities linked.
             </p>
             <p class="speed-italic serif-accent">Direct at home. Private everywhere else.</p>
           </div>
-        </div>
-      </div>
-
-      <!-- Part B: Terracotta "Wireless Drive" Suitcase & All 4 OS Badges -->
-      <div class="portable-terracotta observe-reveal">
-        <div class="container portable-inner">
-          <div class="portable-head">
-            <h2>NO CABLES, NO DRIVES TO BUY — YOUR PHONE STORAGE BECOMES</h2>
-            <div class="sticker-word" aria-label="wireless">
-              <span style="--si:0">w</span><span style="--si:1">i</span><span style="--si:2">r</span><span style="--si:3">e</span><span style="--si:4">l</span><span style="--si:5">e</span><span style="--si:6">s</span><span style="--si:7">s</span>
-            </div>
-          </div>
-
-          <div class="suitcase-stage">
-            <svg class="rotating-seal" viewBox="0 0 220 220" aria-hidden="true">
-              <defs>
-                <path id="sealCircle" d="M 110, 110 m -84, 0 a 84,84 0 1,1 168,0 a 84,84 0 1,1 -168,0" />
-              </defs>
-              <text fill="#F8F5F0" font-family="Cormorant Garamond, serif" font-style="italic" font-size="22" letter-spacing="2">
-                <textPath href="#sealCircle">Open in Finder • Open in Explorer • Drop cables • </textPath>
-              </text>
-            </svg>
-
-            <div class="suitcase-box">
-              <div class="suitcase-handle"></div>
-              <div class="suitcase-strap strap-l"><span></span></div>
-              <div class="suitcase-strap strap-r"><span></span></div>
-              <div class="suitcase-content">
-                <svg width="56" height="56" viewBox="0 0 256 256" aria-hidden="true">
-                  <rect x="14" y="14" width="228" height="228" rx="52" fill="#1E8EFF" />
-                  <path d="M136 14 L190 14 A52 52 0 0 1 242 66 L242 190 A52 52 0 0 1 190 242 L136 242 L136 154 L112 154 C110 112 117 62 136 14 Z" fill="#EDF6FF" />
-                  <rect x="14" y="14" width="228" height="228" rx="52" fill="none" stroke="#221409" stroke-width="10" />
-                  <rect x="74" y="80" width="16" height="34" rx="8" fill="#132238" />
-                  <rect x="166" y="80" width="16" height="34" rx="8" fill="#132238" />
-                  <path d="M58 158 Q128 210 198 158" fill="none" stroke="#132238" stroke-width="14" stroke-linecap="round" />
-                </svg>
-                <svg class="char-sway-alt" width="56" height="56" viewBox="0 0 256 256" aria-hidden="true">
-                  <rect x="14" y="14" width="228" height="228" rx="52" fill="#EDF6FF" stroke="#221409" stroke-width="10" />
-                  <rect x="44" y="44" width="78" height="78" rx="14" fill="#32B4FF" stroke="#132238" stroke-width="6" />
-                  <rect x="134" y="44" width="78" height="78" rx="14" fill="#0B93F6" stroke="#132238" stroke-width="6" />
-                  <rect x="44" y="134" width="78" height="78" rx="14" fill="#1896F8" stroke="#132238" stroke-width="6" />
-                  <rect x="134" y="134" width="78" height="78" rx="14" fill="#006FD1" stroke="#132238" stroke-width="6" />
-                  <g class="char-eyes">
-                    <rect x="75" y="67" width="16" height="34" rx="8" fill="#101B2E" />
-                    <rect x="165" y="67" width="16" height="34" rx="8" fill="#101B2E" />
-                  </g>
-                </svg>
-                <div class="suitcase-path-pill">~/NoBorders Drives</div>
-                <svg class="char-sway" width="48" height="58" viewBox="-14 -14 284 343" aria-hidden="true">
-                  <path class="apple-leaf" d="M174.239142,50.1987033 C185.218331,36.9088319 192.607958,18.4081019 190.591988,0 C174.766312,0.636050225 155.629514,10.5457909 144.278109,23.8283506 C134.10507,35.5906758 125.195775,54.4170275 127.599657,72.4607932 C145.239231,73.8255433 163.259413,63.4970262 174.239142,50.1987249 Z" fill="#000000" />
-                  <path class="apple-body" d="M213.803394,167.030943 C214.2452,214.609646 255.542482,230.442639 256,230.644727 C255.650812,231.761357 249.401383,253.208293 234.24263,275.361446 C221.138555,294.513969 207.538253,313.596333 186.113759,313.991545 C165.062051,314.379442 158.292752,301.507828 134.22469,301.507828 C110.163898,301.507828 102.642899,313.596301 82.7151126,314.379442 C62.0350407,315.16201 46.2873831,293.668525 33.0744079,274.586162 C6.07529317,235.552544 -14.5576169,164.286328 13.147166,116.18047 C26.9103111,92.2909053 51.5060917,77.1630356 78.2026125,76.7751096 C98.5099145,76.3877456 117.677594,90.4371851 130.091705,90.4371851 C142.497945,90.4371851 165.790755,73.5415029 190.277627,76.0228474 C200.528668,76.4495055 229.303509,80.1636878 247.780625,107.209389 C246.291825,108.132333 213.44635,127.253405 213.803394,167.030988 Z" fill="#000000" />
-                  <g class="char-eyes">
-                    <rect x="68" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
-                    <rect x="148" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
-                  </g>
-                </svg>
-                <svg width="62" height="40" viewBox="0 0 256 150" aria-hidden="true">
-                  <path d="M40 140 C40 72 80 34 128 34 C176 34 216 72 216 140 Z" fill="#34A853" stroke="#221409" stroke-width="10" />
-                  <line x1="80" y1="42" x2="56" y2="10" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
-                  <line x1="176" y1="42" x2="200" y2="10" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
-                  <ellipse cx="86" cy="96" rx="11" ry="15" transform="rotate(14 86 96)" fill="#132218" />
-                  <ellipse cx="170" cy="96" rx="11" ry="15" transform="rotate(-14 170 96)" fill="#132218" />
-                </svg>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Part C: Sky Blue -> Pink Resting Finale -->
-      <div class="sky-relay-band">
-        <div class="container sky-inner">
-          <div class="plane-flight" aria-hidden="true">
-            <svg class="plane-svg" viewBox="0 0 640 120">
-              <path d="M20 96 Q210 12 370 64 T620 26" fill="none" stroke="#FDADCA" stroke-width="3.5" stroke-dasharray="9 9" class="beam-dash" />
-              <g class="paper-plane">
-                <polygon points="-24,-10 28,0 -24,14 -14,2" fill="#F8F5F0" stroke="#221409" stroke-width="3" stroke-linejoin="round" />
-                <polygon points="-14,2 28,0 -12,12" fill="#FDADCA" />
-              </g>
-            </svg>
-          </div>
-          <h2>WORKS ACROSS ROOMS OR ACROSS CITIES</h2>
-          <p>Use direct Wi-Fi or your phone’s hotspot at home, or stay connected across different networks — everything stays locked privately between your own devices.</p>
-        </div>
-      </div>
-
-      <div class="resting-pink-band observe-reveal">
-        <div class="container resting-inner">
-          <div class="resting-characters" aria-hidden="true">
-            <div class="thought-cluster">
-              <span class="t-dot d1"></span>
-              <span class="t-dot d2"></span>
-              <span class="t-cloud">All 4 Platforms Linked</span>
-            </div>
-            <div class="resting-pair">
-              <svg class="char-breathe" width="112" height="112" viewBox="0 0 256 256">
-                <rect x="14" y="14" width="228" height="228" rx="52" fill="#239CFF" />
-                <path d="M136 14 L190 14 A52 52 0 0 1 242 66 L242 190 A52 52 0 0 1 190 242 L136 242 L136 154 L112 154 C110 112 117 62 136 14 Z" fill="#EDF6FF" />
-                <rect x="14" y="14" width="228" height="228" rx="52" fill="none" stroke="#221409" stroke-width="9" />
-                <path d="M68 100 Q84 86 100 100" fill="none" stroke="#132238" stroke-width="11" stroke-linecap="round" />
-                <path d="M156 100 Q172 86 188 100" fill="none" stroke="#132238" stroke-width="11" stroke-linecap="round" />
-                <path d="M58 158 Q128 212 198 158" fill="none" stroke="#132238" stroke-width="13" stroke-linecap="round" />
-              </svg>
-              <svg class="char-breathe-delay" width="112" height="112" viewBox="0 0 256 256">
-                <rect x="14" y="14" width="228" height="228" rx="52" fill="#EDF6FF" stroke="#221409" stroke-width="9" />
-                <rect x="44" y="44" width="78" height="78" rx="14" fill="#32B4FF" stroke="#132238" stroke-width="6" />
-                <rect x="134" y="44" width="78" height="78" rx="14" fill="#0B93F6" stroke="#132238" stroke-width="6" />
-                <rect x="44" y="134" width="78" height="78" rx="14" fill="#1896F8" stroke="#132238" stroke-width="6" />
-                <rect x="134" y="134" width="78" height="78" rx="14" fill="#006FD1" stroke="#132238" stroke-width="6" />
-                <path d="M69 90 Q83 76 97 90" fill="none" stroke="#101B2E" stroke-width="10" stroke-linecap="round" />
-                <path d="M159 90 Q173 76 187 90" fill="none" stroke="#101B2E" stroke-width="10" stroke-linecap="round" />
-              </svg>
-              <svg class="char-breathe" width="96" height="116" viewBox="-14 -14 284 343">
-                <path class="apple-leaf" d="M174.239142,50.1987033 C185.218331,36.9088319 192.607958,18.4081019 190.591988,0 C174.766312,0.636050225 155.629514,10.5457909 144.278109,23.8283506 C134.10507,35.5906758 125.195775,54.4170275 127.599657,72.4607932 C145.239231,73.8255433 163.259413,63.4970262 174.239142,50.1987249 Z" fill="#000000" />
-                <path class="apple-body" d="M213.803394,167.030943 C214.2452,214.609646 255.542482,230.442639 256,230.644727 C255.650812,231.761357 249.401383,253.208293 234.24263,275.361446 C221.138555,294.513969 207.538253,313.596333 186.113759,313.991545 C165.062051,314.379442 158.292752,301.507828 134.22469,301.507828 C110.163898,301.507828 102.642899,313.596301 82.7151126,314.379442 C62.0350407,315.16201 46.2873831,293.668525 33.0744079,274.586162 C6.07529317,235.552544 -14.5576169,164.286328 13.147166,116.18047 C26.9103111,92.2909053 51.5060917,77.1630356 78.2026125,76.7751096 C98.5099145,76.3877456 117.677594,90.4371851 130.091705,90.4371851 C142.497945,90.4371851 165.790755,73.5415029 190.277627,76.0228474 C200.528668,76.4495055 229.303509,80.1636878 247.780625,107.209389 C246.291825,108.132333 213.44635,127.253405 213.803394,167.030988 Z" fill="#000000" />
-                <path d="M60 174 Q76 156 92 174" fill="none" stroke="#FFFFFF" stroke-width="12" stroke-linecap="round" />
-                <path d="M140 174 Q156 156 172 174" fill="none" stroke="#FFFFFF" stroke-width="12" stroke-linecap="round" />
-              </svg>
-              <svg class="char-breathe-delay" width="122" height="92" viewBox="0 0 256 170">
-                <line x1="78" y1="44" x2="52" y2="10" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
-                <line x1="178" y1="44" x2="204" y2="10" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
-                <path d="M22 156 C22 78 68 38 128 38 C188 38 234 78 234 156 Z" fill="#34A853" stroke="#132218" stroke-width="9" />
-                <path d="M70 108 Q84 94 98 108" fill="none" stroke="#132218" stroke-width="10" stroke-linecap="round" />
-                <path d="M158 108 Q172 94 186 108" fill="none" stroke="#132218" stroke-width="10" stroke-linecap="round" />
-                <path d="M98 134 Q128 150 158 134" fill="none" stroke="#132218" stroke-width="9" stroke-linecap="round" />
-              </svg>
-            </div>
-          </div>
-          <a href="#features" class="resting-link serif-accent">see everything it can do ↓</a>
         </div>
       </div>
     </section>
@@ -1084,13 +1002,6 @@
 
     <!-- SECTION 7: DOWNLOADS + SAFETY AWARENESS + STEP-BY-STEP INSTALL GUIDES -->
     <section class="downloads-section" id="downloads">
-      <div class="tilted-ribbon" aria-hidden="true">
-        <div class="ribbon-track">
-          <span>FREE &amp; OPEN SOURCE ✦ ZERO CLOUD LIMITS ✦ ZERO SUBSCRIPTIONS ✦ MAC • WINDOWS • ANDROID • IOS ✦ </span>
-          <span>FREE &amp; OPEN SOURCE ✦ ZERO CLOUD LIMITS ✦ ZERO SUBSCRIPTIONS ✦ MAC • WINDOWS • ANDROID • IOS ✦ </span>
-        </div>
-      </div>
-
       <div class="container downloads-wrap">
         <div class="downloads-header">
           <h2 class="downloads-mega">DOWNLOADS</h2>
@@ -1355,72 +1266,6 @@
               <textPath href="#faqSealCircle">6 HONEST ANSWERS • 6 HONEST ANSWERS • </textPath>
             </text>
           </svg>
-        </div>
-      </div>
-
-      <div class="faq-banner">
-        <div class="container faq-banner-inner">
-          <div class="banner-diagram" aria-hidden="true">
-            <div class="diag-node">
-              <div class="diag-os-icons">
-                <svg class="char-sway" width="46" height="46" viewBox="0 0 256 256">
-                  <rect x="14" y="14" width="228" height="228" rx="52" fill="#239CFF" />
-                  <path d="M136 14 L190 14 A52 52 0 0 1 242 66 L242 190 A52 52 0 0 1 190 242 L136 242 L136 154 L112 154 C110 112 117 62 136 14 Z" fill="#EDF6FF" />
-                  <rect x="14" y="14" width="228" height="228" rx="52" fill="none" stroke="#F8F5F0" stroke-width="10" />
-                  <g class="char-eyes">
-                    <rect x="74" y="80" width="16" height="34" rx="8" fill="#132238" />
-                    <rect x="166" y="80" width="16" height="34" rx="8" fill="#132238" />
-                  </g>
-                  <path d="M58 158 Q128 210 198 158" fill="none" stroke="#132238" stroke-width="14" stroke-linecap="round" />
-                </svg>
-                <svg class="char-sway-alt" width="46" height="46" viewBox="0 0 256 256">
-                  <rect x="14" y="14" width="228" height="228" rx="52" fill="#EDF6FF" stroke="#132238" stroke-width="10" />
-                  <rect x="44" y="44" width="78" height="78" rx="14" fill="#32B4FF" stroke="#132238" stroke-width="6" />
-                  <rect x="134" y="44" width="78" height="78" rx="14" fill="#0B93F6" stroke="#132238" stroke-width="6" />
-                  <rect x="44" y="134" width="78" height="78" rx="14" fill="#1896F8" stroke="#132238" stroke-width="6" />
-                  <rect x="134" y="134" width="78" height="78" rx="14" fill="#006FD1" stroke="#132238" stroke-width="6" />
-                  <g class="char-eyes">
-                    <rect x="75" y="67" width="16" height="34" rx="8" fill="#101B2E" />
-                    <rect x="165" y="67" width="16" height="34" rx="8" fill="#101B2E" />
-                  </g>
-                </svg>
-              </div>
-              <span>MAC / WIN</span>
-            </div>
-            <div class="diag-pulse-track">
-              <span class="pulse-packet"></span>
-              <code>PRIVATE LINK</code>
-            </div>
-            <div class="diag-node">
-              <div class="diag-os-icons">
-                <svg class="char-sway" width="40" height="48" viewBox="-14 -14 284 343">
-                  <path class="apple-leaf" d="M174.239142,50.1987033 C185.218331,36.9088319 192.607958,18.4081019 190.591988,0 C174.766312,0.636050225 155.629514,10.5457909 144.278109,23.8283506 C134.10507,35.5906758 125.195775,54.4170275 127.599657,72.4607932 C145.239231,73.8255433 163.259413,63.4970262 174.239142,50.1987249 Z" fill="#000000" />
-                  <path class="apple-body" d="M213.803394,167.030943 C214.2452,214.609646 255.542482,230.442639 256,230.644727 C255.650812,231.761357 249.401383,253.208293 234.24263,275.361446 C221.138555,294.513969 207.538253,313.596333 186.113759,313.991545 C165.062051,314.379442 158.292752,301.507828 134.22469,301.507828 C110.163898,301.507828 102.642899,313.596301 82.7151126,314.379442 C62.0350407,315.16201 46.2873831,293.668525 33.0744079,274.586162 C6.07529317,235.552544 -14.5576169,164.286328 13.147166,116.18047 C26.9103111,92.2909053 51.5060917,77.1630356 78.2026125,76.7751096 C98.5099145,76.3877456 117.677594,90.4371851 130.091705,90.4371851 C142.497945,90.4371851 165.790755,73.5415029 190.277627,76.0228474 C200.528668,76.4495055 229.303509,80.1636878 247.780625,107.209389 C246.291825,108.132333 213.44635,127.253405 213.803394,167.030988 Z" fill="#000000" />
-                  <g class="char-eyes">
-                    <rect x="68" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
-                    <rect x="148" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF" />
-                  </g>
-                </svg>
-                <svg class="char-sway-alt" width="52" height="44" viewBox="0 0 256 220">
-                  <g class="android-antennas">
-                    <line x1="76" y1="44" x2="50" y2="12" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
-                    <line x1="180" y1="44" x2="206" y2="12" stroke="#34A853" stroke-width="14" stroke-linecap="round" />
-                  </g>
-                  <path d="M22 150 C22 72 68 34 128 34 C188 34 234 72 234 150 Z" fill="#34A853" stroke="#F8F5F0" stroke-width="10" stroke-linejoin="round" />
-                  <rect x="34" y="150" width="188" height="46" rx="18" fill="#2A8C44" stroke="#F8F5F0" stroke-width="8" />
-                  <g class="char-eyes">
-                    <ellipse cx="82" cy="100" rx="13" ry="17" transform="rotate(14 82 100)" fill="#132218" />
-                    <ellipse cx="174" cy="100" rx="13" ry="17" transform="rotate(-14 174 100)" fill="#132218" />
-                  </g>
-                </svg>
-              </div>
-              <span>APPLE · ANDROID</span>
-            </div>
-          </div>
-          <div class="banner-headline">
-            <span class="banner-caps">AND IF YOU DON’T KNOW,</span>
-            <span class="banner-serif serif-accent">now you know</span>
-          </div>
         </div>
       </div>
 
