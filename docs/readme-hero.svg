@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 340" width="1120" height="340" role="img" aria-label="NoBorders — Your phone in Finder and Explorer, your computer in your pocket">
+  <defs>
+    <pattern id="gridPaper" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#221409" stroke-opacity="0.06" stroke-width="1"/>
+    </pattern>
+    <clipPath id="cardClip">
+      <rect x="4" y="4" width="1104" height="324" rx="28"/>
+    </clipPath>
+    <linearGradient id="finderBlue" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#35B2FF"/>
+      <stop offset="100%" stop-color="#0968F0"/>
+    </linearGradient>
+    <linearGradient id="finderWhite" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#CFE6FD"/>
+    </linearGradient>
+    <clipPath id="finderBoxClip">
+      <rect x="14" y="14" width="228" height="228" rx="52"/>
+    </clipPath>
+  </defs>
+
+  <!-- Hard espresso offset shadow -->
+  <rect x="12" y="12" width="1104" height="324" rx="28" fill="#221409"/>
+
+  <!-- Main drafting-paper surface -->
+  <g clip-path="url(#cardClip)">
+    <rect x="4" y="4" width="1104" height="324" rx="28" fill="#F7F5F2"/>
+    <rect x="4" y="4" width="1104" height="324" fill="url(#gridPaper)"/>
+
+    <!-- Subtle top hairline & drafting corner marks -->
+    <path d="M26 42 V26 H42 M1090 42 V26 H1074 M26 290 V306 H42 M1090 290 V306 H1074" fill="none" stroke="#221409" stroke-opacity="0.28" stroke-width="2" stroke-linecap="round"/>
+
+    <!-- Dashed connection arc arched cleanly above NOBORDERS through top badge -->
+    <path d="M 228 96 Q 556 24 884 96" fill="none" stroke="#34A853" stroke-width="2.5" stroke-dasharray="6 7" stroke-linecap="round" stroke-opacity="0.62"/>
+
+    <!-- Top-center eyebrow coral pill sits cleanly on the arc -->
+    <rect x="448" y="32" width="216" height="30" rx="15" fill="#EC5D4F" stroke="#221409" stroke-width="2"/>
+    <text x="556" y="52" text-anchor="middle" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="800" letter-spacing="1.2">V0.3.0 · OPEN SOURCE</text>
+
+    <!-- LEFT: Mac Finder + Windows Boxed Mascots -->
+    <g transform="translate(56, 108) scale(0.36)">
+      <g clip-path="url(#finderBoxClip)">
+        <rect x="14" y="14" width="228" height="228" fill="url(#finderBlue)"/>
+        <path d="M136 14 L242 14 L242 242 L136 242 L136 154 L112 154 C110 112 117 62 136 14 Z" fill="url(#finderWhite)"/>
+      </g>
+      <rect x="14" y="14" width="228" height="228" rx="52" fill="none" stroke="#221409" stroke-width="11"/>
+      <rect x="74" y="80" width="16" height="34" rx="8" fill="#132238"/>
+      <rect x="166" y="80" width="16" height="34" rx="8" fill="#132238"/>
+      <path d="M58 158 Q128 210 198 158" fill="none" stroke="#132238" stroke-width="14" stroke-linecap="round"/>
+    </g>
+
+    <g transform="translate(168, 108) scale(0.36)">
+      <rect x="14" y="14" width="228" height="228" rx="52" fill="#EDF6FF" stroke="#221409" stroke-width="11"/>
+      <rect x="44" y="44" width="78" height="78" rx="14" fill="#32B4FF" stroke="#132238" stroke-width="7"/>
+      <rect x="134" y="44" width="78" height="78" rx="14" fill="#0B93F6" stroke="#132238" stroke-width="7"/>
+      <rect x="44" y="134" width="78" height="78" rx="14" fill="#1896F8" stroke="#132238" stroke-width="7"/>
+      <rect x="134" y="134" width="78" height="78" rx="14" fill="#006FD1" stroke="#132238" stroke-width="7"/>
+      <rect x="75" y="67" width="16" height="34" rx="8" fill="#101B2E"/>
+      <rect x="165" y="67" width="16" height="34" rx="8" fill="#101B2E"/>
+    </g>
+
+    <rect x="66" y="218" width="186" height="28" rx="14" fill="#221409"/>
+    <text x="159" y="236" text-anchor="middle" fill="#FDADCA" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="800" letter-spacing="0.8">MAC &amp; WINDOWS</text>
+
+    <!-- CENTER: Bold Headline & Feature Pills -->
+    <text x="556" y="144" text-anchor="middle" fill="#221409" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="68" font-weight="900" letter-spacing="-1">NOBORDERS</text>
+    <text x="556" y="182" text-anchor="middle" fill="#5A3E28" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18.5" font-weight="600">Your phone inside Finder &amp; Explorer. Your PC in your pocket.</text>
+
+    <!-- Feature Pill Row -->
+    <g transform="translate(0, 212)">
+      <rect x="330" y="0" width="136" height="34" rx="17" fill="#FDADCA" stroke="#221409" stroke-width="2"/>
+      <text x="398" y="21" text-anchor="middle" fill="#221409" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, sans-serif" font-size="12.5" font-weight="800">Direct Wi-Fi</text>
+
+      <rect x="478" y="0" width="156" height="34" rx="17" fill="#A6FF80" stroke="#221409" stroke-width="2"/>
+      <text x="556" y="21" text-anchor="middle" fill="#03492F" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, sans-serif" font-size="12.5" font-weight="800">Shared Clipboard</text>
+
+      <rect x="646" y="0" width="136" height="34" rx="17" fill="#FFE1D9" stroke="#221409" stroke-width="2"/>
+      <text x="714" y="21" text-anchor="middle" fill="#221409" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, sans-serif" font-size="12.5" font-weight="800">Zero Cloud</text>
+    </g>
+
+    <text x="556" y="288" text-anchor="middle" fill="#7D4E2D" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700" letter-spacing="1.2">ZERO CABLES · ENCRYPTED WI-FI · FREE &amp; OPEN SOURCE</text>
+
+    <!-- RIGHT: Solid Black Apple (White Eyes Only) + Android Mascots -->
+    <g transform="translate(866, 106) scale(0.30)">
+      <path d="M174.239 50.199 C185.218 36.909 192.608 18.408 190.592 0 C174.766 0.636 155.630 10.546 144.278 23.828 C134.105 35.591 125.196 54.417 127.600 72.461 C145.239 73.826 163.259 63.497 174.239 50.199 Z" fill="#000000"/>
+      <path d="M213.803 167.031 C214.245 214.610 255.542 230.443 256 230.645 C255.651 231.761 249.401 253.208 234.243 275.361 C221.139 294.514 207.538 313.596 186.114 313.992 C165.062 314.379 158.293 301.508 134.225 301.508 C110.164 301.508 102.643 313.596 82.715 314.379 C62.035 315.162 46.287 293.669 33.074 274.586 C6.075 235.553 -14.558 164.286 13.147 116.180 C26.910 92.291 51.506 77.163 78.203 76.775 C98.510 76.388 117.678 90.437 130.092 90.437 C142.498 90.437 165.791 73.542 190.278 76.023 C200.529 76.450 229.304 80.164 247.781 107.209 C246.292 108.132 213.446 127.253 213.803 167.031 Z" fill="#000000"/>
+      <rect x="68" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF"/>
+      <rect x="148" y="148" width="17" height="36" rx="8.5" fill="#FFFFFF"/>
+    </g>
+
+    <g transform="translate(966, 114) scale(0.37)">
+      <line x1="76" y1="42" x2="50" y2="12" stroke="#34A853" stroke-width="14" stroke-linecap="round"/>
+      <line x1="180" y1="42" x2="206" y2="12" stroke="#34A853" stroke-width="14" stroke-linecap="round"/>
+      <path d="M22 150 C22 72 68 34 128 34 C188 34 234 72 234 150 Z" fill="#34A853" stroke="#132218" stroke-width="10" stroke-linejoin="round"/>
+      <rect x="34" y="150" width="188" height="46" rx="18" fill="#2A8C44" stroke="#132218" stroke-width="9"/>
+      <ellipse cx="82" cy="100" rx="13" ry="17" transform="rotate(14 82 100)" fill="#132218"/>
+      <ellipse cx="174" cy="100" rx="13" ry="17" transform="rotate(-14 174 100)" fill="#132218"/>
+    </g>
+
+    <rect x="868" y="218" width="184" height="28" rx="14" fill="#221409"/>
+    <text x="960" y="236" text-anchor="middle" fill="#A6FF80" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="800" letter-spacing="0.8">APPLE &amp; ANDROID</text>
+  </g>
+
+  <!-- Crisp Outer Border -->
+  <rect x="4" y="4" width="1104" height="324" rx="28" fill="none" stroke="#221409" stroke-width="3"/>
+</svg>
