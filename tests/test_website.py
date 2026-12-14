@@ -1220,10 +1220,29 @@ async def test_website_r7_spontaneous_blur_and_auto_scroll_past_break(
             hero_top = hero_info["heroTop"]
             hero_travel = hero_info["heroTravel"]
 
-            # Nudge wheel downward just past the fence impact point (~28% of hero travel)
-            wheel_delta = max(280, int(hero_travel * 0.30))
-            await page.wheel(width / 2, height / 2, wheel_delta)
-            await asyncio.sleep(2.45)
+            # 1. First downward scroll brings icons into the fence impact zone (p ~ 0.30 < 0.44):
+            #    must remain strictly manual so the user breaks the fence themselves.
+            impact_delta = max(280, int(hero_travel * 0.30))
+            await page.wheel(width / 2, height / 2, impact_delta)
+            await asyncio.sleep(0.55)
+
+            mid_impact = await page.eval(
+                """(() => ({
+                    scrollY: window.scrollY,
+                    phase: document.getElementById('hero').getAttribute('data-hero-phase'),
+                }))()"""
+            )
+            assert mid_impact["phase"] == "impact", (
+                f"Expected user scroll to control fence-break impact phase manually: {mid_impact}"
+            )
+            assert mid_impact["scrollY"] < hero_top + hero_travel * 0.44, (
+                f"Auto-scroll triggered prematurely before fence shattered: {mid_impact}"
+            )
+
+            # 2. Scrolling past the shattered fence (p >= 0.44) triggers automatic pixelate -> blur -> reveal
+            finish_break_delta = max(180, int(hero_travel * 0.20))
+            await page.wheel(width / 2, height / 2, finish_break_delta)
+            await asyncio.sleep(2.15)
 
             settled = await page.eval(
                 """(() => {
@@ -1248,9 +1267,9 @@ async def test_website_r7_spontaneous_blur_and_auto_scroll_past_break(
             assert settled["stageOpacity"] >= 0.99
             assert settled["canvasHidden"] is True
 
-            # Verify reversing to top restores unbroken fence and upward wheel cancels auto-break
+            # Verify reversing to top restores unbroken fence and upward wheel cancels auto-reveal
             await page.scroll_to(0)
-            await page.wheel(width / 2, height / 2, wheel_delta)
+            await page.wheel(width / 2, height / 2, int(hero_travel * 0.48))
             await asyncio.sleep(0.06)
             await page.wheel(width / 2, height / 2, -160)
             await asyncio.sleep(0.5)

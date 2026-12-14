@@ -465,14 +465,16 @@
       const movingDown = scrollY > lastHeroScrollY;
       lastHeroScrollY = scrollY;
 
-      if (p < 0.16) {
+      if (p < 0.20) {
         heroAutoTriggered = false;
         heroAutoSuppressedUntilUp = false;
       }
 
+      // Let user manually drive icons into the fence and break it (0..0.44);
+      // once shattered (p >= 0.44), auto-run pixelate -> soft blur -> revealed stage.
       if (
         !reducedMotion &&
-        p >= 0.24 &&
+        p >= 0.44 &&
         p < 0.92 &&
         movingDown &&
         !heroAutoTriggered &&
@@ -482,8 +484,8 @@
         now > ignoreAutoBreakUntil
       ) {
         heroAutoTriggered = true;
-        const remainFrac = Math.max(0.35, 1 - p);
-        startHeroAutoScroll(heroTop + heroTravel, Math.max(1450, Math.round(remainFrac * 2450)), true);
+        const remainFrac = Math.max(0.45, 1 - p);
+        startHeroAutoScroll(heroTop + heroTravel, Math.max(1650, Math.round(remainFrac * 2850)), true);
       }
 
       let phase = 'fence';
