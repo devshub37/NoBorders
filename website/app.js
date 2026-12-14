@@ -224,9 +224,10 @@
       if (startTime === null) startTime = timestamp;
       const elapsed = timestamp - startTime;
       const t = clamp01(elapsed / durationMs);
+      const sineEase = 0.5 - 0.5 * Math.cos(t * Math.PI);
       const eased = useFastBreakEase
-        ? 1 - Math.pow(1 - t, 2.25)
-        : (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+        ? 0.42 * t + 0.58 * sineEase
+        : 0.35 * t + 0.65 * sineEase;
       window.scrollTo({ top: startY + delta * clamp01(eased), behavior: 'instant' });
       updateOnScroll();
       if (t < 1) {
@@ -331,7 +332,7 @@
     const heroTravel = Math.max(1, heroSection.offsetHeight - vh);
     heroAutoTriggered = true;
     heroAutoSuppressedUntilUp = false;
-    startHeroAutoScroll(heroSection.offsetTop + heroTravel, 1050, false);
+    startHeroAutoScroll(heroSection.offsetTop + heroTravel, 2500, false);
   });
 
   // Interactive Pink Gate
@@ -481,16 +482,16 @@
         now > ignoreAutoBreakUntil
       ) {
         heroAutoTriggered = true;
-        const remainFrac = Math.max(0.30, 1 - p);
-        startHeroAutoScroll(heroTop + heroTravel, Math.round(remainFrac * 1040), true);
+        const remainFrac = Math.max(0.35, 1 - p);
+        startHeroAutoScroll(heroTop + heroTravel, Math.max(1450, Math.round(remainFrac * 2450)), true);
       }
 
       let phase = 'fence';
-      if (p >= 0.80) {
+      if (p >= 0.84) {
         phase = 'revealed';
-      } else if (p >= 0.62) {
+      } else if (p >= 0.64) {
         phase = 'blur';
-      } else if (p >= 0.42) {
+      } else if (p >= 0.44) {
         phase = 'pixelate';
       } else if (p >= 0.24) {
         phase = 'impact';
@@ -506,51 +507,51 @@
         charge = -0.08 + 1.08 * (rush * rush);
       }
 
-      // Impact shockwaves peak [0.21..0.34], tapering out through 0.44
+      // Impact shockwaves peak [0.21..0.35], tapering out through 0.46
       let impact = 0;
-      if (p >= 0.21 && p <= 0.30) {
-        impact = clamp01((p - 0.21) / 0.09);
-      } else if (p > 0.30 && p <= 0.44) {
-        impact = 1 - clamp01((p - 0.30) / 0.14);
+      if (p >= 0.21 && p <= 0.31) {
+        impact = clamp01((p - 0.21) / 0.10);
+      } else if (p > 0.31 && p <= 0.46) {
+        impact = 1 - clamp01((p - 0.31) / 0.15);
       }
 
-      // Fence spans/posts & splinters shatter outward [0.24..0.46]
-      const shatter = clamp01((p - 0.24) / 0.22);
+      // Fence spans/posts & splinters shatter outward [0.24..0.48]
+      const shatter = clamp01((p - 0.24) / 0.24);
 
-      // Palette pixelation dissolves [0.42..0.62] -> soft sinusoidal bokeh blur [0.50..0.78]
+      // Palette pixelation dissolves [0.44..0.64] -> soft sinusoidal bokeh blur [0.52..0.82]
       const smooth = (u) => u * u * (3 - 2 * u);
-      const pixelate = reducedMotion ? 0 : clamp01((p - 0.42) / 0.20);
+      const pixelate = reducedMotion ? 0 : clamp01((p - 0.44) / 0.20);
       let blur = 0;
-      if (!reducedMotion && p >= 0.50) {
-        if (p < 0.62) {
-          blur = smooth(clamp01((p - 0.50) / 0.12)) * 0.18;
+      if (!reducedMotion && p >= 0.52) {
+        if (p < 0.64) {
+          blur = smooth(clamp01((p - 0.52) / 0.12)) * 0.20;
         } else {
-          blur = 0.18 + 0.82 * (0.5 - 0.5 * Math.cos(clamp01((p - 0.62) / 0.16) * Math.PI));
+          blur = 0.20 + 0.80 * (0.5 - 0.5 * Math.cos(clamp01((p - 0.64) / 0.16) * Math.PI));
         }
       }
 
-      // Pixel canvas coverage: smoothstep in [0.42..0.48], holds [0.48..0.58], silky crossfade [0.58..0.80]
+      // Pixel canvas coverage: smoothstep in [0.44..0.50], holds [0.50..0.62], silky crossfade [0.62..0.84]
       let pixelAlpha = 0;
-      if (!reducedMotion && p >= 0.42 && p < 0.80) {
-        if (p < 0.48) {
-          pixelAlpha = smooth(clamp01((p - 0.42) / 0.06));
-        } else if (p < 0.58) {
+      if (!reducedMotion && p >= 0.44 && p < 0.84) {
+        if (p < 0.50) {
+          pixelAlpha = smooth(clamp01((p - 0.44) / 0.06));
+        } else if (p < 0.62) {
           pixelAlpha = 1;
         } else {
-          pixelAlpha = 0.5 + 0.5 * Math.cos(clamp01((p - 0.58) / 0.22) * Math.PI);
+          pixelAlpha = 0.5 + 0.5 * Math.cos(clamp01((p - 0.62) / 0.22) * Math.PI);
         }
       }
 
-      // Border layer stays opacity 1 until canvas covers it at p=0.48, then gently softens out [0.48..0.62]
+      // Border layer stays opacity 1 until canvas covers it at p=0.50, then gently softens out [0.50..0.64]
       let borderAlpha = 1;
-      if (reducedMotion || p >= 0.62) {
+      if (reducedMotion || p >= 0.64) {
         borderAlpha = 0;
-      } else if (p > 0.48) {
-        borderAlpha = 1 - smooth(clamp01((p - 0.48) / 0.14));
+      } else if (p > 0.50) {
+        borderAlpha = 1 - smooth(clamp01((p - 0.50) / 0.14));
       }
 
-      // Revealed NoBorders open stage gently blooms into crisp sharp focus [0.58..0.80]
-      const stageOpen = reducedMotion ? 1 : smooth(clamp01((p - 0.58) / 0.22));
+      // Revealed NoBorders open stage gently blooms into crisp sharp focus [0.62..0.84]
+      const stageOpen = reducedMotion ? 1 : smooth(clamp01((p - 0.62) / 0.22));
 
       root.style.setProperty('--charge', charge.toFixed(4));
       root.style.setProperty('--impact', impact.toFixed(4));
@@ -562,10 +563,10 @@
       root.style.setProperty('--stage-open', stageOpen.toFixed(4));
 
       if (borderLayer) {
-        borderLayer.classList.toggle('is-cleared', reducedMotion || p >= 0.80);
+        borderLayer.classList.toggle('is-cleared', reducedMotion || p >= 0.84);
       }
       if (transitionCanvas) {
-        const hideCanvas = reducedMotion || p >= 0.80 || p < 0.42;
+        const hideCanvas = reducedMotion || p >= 0.84 || p < 0.44;
         transitionCanvas.classList.toggle('is-hidden', hideCanvas);
         if (!hideCanvas && pixelAlpha > 0) {
           renderPixelTransition(pixelate);

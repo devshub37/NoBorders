@@ -604,7 +604,7 @@ button:focus-visible {
    ========================================================= */
 .hero-stage-track {
   position: relative;
-  height: 215vh;
+  height: 255vh;
   background: var(--espresso);
 }
 
