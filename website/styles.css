@@ -617,7 +617,7 @@ button:focus-visible {
   background: var(--espresso);
 }
 
-/* Revealed Open Stage (fades, de-blurs & scales in as pixel canvas dissolves) */
+/* Revealed Open Stage (silky optical crossfade & soft de-blur) */
 .stage-revealed {
   position: relative;
   width: 100%;
@@ -627,21 +627,21 @@ button:focus-visible {
   justify-content: center;
   padding: 96px 28px 44px;
   color: var(--ivory);
-  transform: scale(calc(0.94 + 0.06 * var(--stage-open)));
+  transform: scale(calc(0.97 + 0.03 * var(--stage-open)));
   opacity: var(--stage-open);
-  filter: blur(calc((1 - var(--stage-open)) * 14px));
+  filter: blur(calc((1 - var(--stage-open)) * 8px));
   will-change: transform, opacity, filter;
 }
 
 .transition-pixel-canvas {
   position: absolute;
-  inset: -36px;
-  width: calc(100% + 72px);
-  height: calc(100% + 72px);
+  inset: -32px;
+  width: calc(100% + 64px);
+  height: calc(100% + 64px);
   z-index: 12;
   pointer-events: none;
   opacity: var(--pixel-alpha);
-  filter: blur(calc(var(--blur) * 30px));
+  filter: blur(calc(var(--blur) * 22px)) saturate(0.94);
   will-change: opacity, filter;
 }
 
@@ -860,6 +860,8 @@ button:focus-visible {
   --char-3d: clamp(104px, 10.6vw, 146px);
   --lane-x: clamp(210px, 21vw, 310px);
   opacity: var(--border-alpha);
+  filter: blur(calc((1 - var(--border-alpha)) * 6px));
+  will-change: opacity, filter;
 }
 
 .border-layer.is-cleared {

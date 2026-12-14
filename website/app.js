@@ -225,7 +225,7 @@
       const elapsed = timestamp - startTime;
       const t = clamp01(elapsed / durationMs);
       const eased = useFastBreakEase
-        ? 1 - Math.pow(1 - t, 2.8)
+        ? 1 - Math.pow(1 - t, 2.25)
         : (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
       window.scrollTo({ top: startY + delta * clamp01(eased), behavior: 'instant' });
       updateOnScroll();
@@ -481,8 +481,8 @@
         now > ignoreAutoBreakUntil
       ) {
         heroAutoTriggered = true;
-        const remainFrac = Math.max(0.25, 1 - p);
-        startHeroAutoScroll(heroTop + heroTravel, Math.round(remainFrac * 860), true);
+        const remainFrac = Math.max(0.30, 1 - p);
+        startHeroAutoScroll(heroTop + heroTravel, Math.round(remainFrac * 1040), true);
       }
 
       let phase = 'fence';
@@ -517,34 +517,40 @@
       // Fence spans/posts & splinters shatter outward [0.24..0.46]
       const shatter = clamp01((p - 0.24) / 0.22);
 
-      // Palette pixelation dissolves [0.42..0.62] -> spontaneous optical blur flash [0.62..0.76]
+      // Palette pixelation dissolves [0.42..0.62] -> soft sinusoidal bokeh blur [0.50..0.78]
+      const smooth = (u) => u * u * (3 - 2 * u);
       const pixelate = reducedMotion ? 0 : clamp01((p - 0.42) / 0.20);
-      const blurRaw = reducedMotion ? 0 : clamp01((p - 0.62) / 0.14);
-      const blur = Math.pow(blurRaw, 0.62);
-
-      // Pixel canvas coverage: ramps 0->1 [0.42..0.49], holds 1 [0.49..0.66], dissolves spontaneously [0.66..0.80]
-      let pixelAlpha = 0;
-      if (!reducedMotion && p >= 0.42 && p < 0.80) {
-        if (p < 0.49) {
-          pixelAlpha = clamp01((p - 0.42) / 0.07);
-        } else if (p < 0.66) {
-          pixelAlpha = 1;
+      let blur = 0;
+      if (!reducedMotion && p >= 0.50) {
+        if (p < 0.62) {
+          blur = smooth(clamp01((p - 0.50) / 0.12)) * 0.18;
         } else {
-          pixelAlpha = 1 - Math.pow(clamp01((p - 0.66) / 0.14), 1.4);
+          blur = 0.18 + 0.82 * (0.5 - 0.5 * Math.cos(clamp01((p - 0.62) / 0.16) * Math.PI));
         }
       }
 
-      // Border layer stays opacity 1 until canvas covers it at p=0.49, then fades [0.49..0.61]
-      let borderAlpha = 1;
-      if (reducedMotion || p >= 0.61) {
-        borderAlpha = 0;
-      } else if (p > 0.49) {
-        borderAlpha = 1 - clamp01((p - 0.49) / 0.12);
+      // Pixel canvas coverage: smoothstep in [0.42..0.48], holds [0.48..0.58], silky crossfade [0.58..0.80]
+      let pixelAlpha = 0;
+      if (!reducedMotion && p >= 0.42 && p < 0.80) {
+        if (p < 0.48) {
+          pixelAlpha = smooth(clamp01((p - 0.42) / 0.06));
+        } else if (p < 0.58) {
+          pixelAlpha = 1;
+        } else {
+          pixelAlpha = 0.5 + 0.5 * Math.cos(clamp01((p - 0.58) / 0.22) * Math.PI);
+        }
       }
 
-      // Revealed NoBorders open stage snaps rapidly into crisp sharp focus [0.64..0.80]
-      const stageRaw = reducedMotion ? 1 : clamp01((p - 0.64) / 0.16);
-      const stageOpen = 1 - Math.pow(1 - stageRaw, 2.4);
+      // Border layer stays opacity 1 until canvas covers it at p=0.48, then gently softens out [0.48..0.62]
+      let borderAlpha = 1;
+      if (reducedMotion || p >= 0.62) {
+        borderAlpha = 0;
+      } else if (p > 0.48) {
+        borderAlpha = 1 - smooth(clamp01((p - 0.48) / 0.14));
+      }
+
+      // Revealed NoBorders open stage gently blooms into crisp sharp focus [0.58..0.80]
+      const stageOpen = reducedMotion ? 1 : smooth(clamp01((p - 0.58) / 0.22));
 
       root.style.setProperty('--charge', charge.toFixed(4));
       root.style.setProperty('--impact', impact.toFixed(4));

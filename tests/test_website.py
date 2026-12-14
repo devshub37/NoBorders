@@ -1223,7 +1223,7 @@ async def test_website_r7_spontaneous_blur_and_auto_scroll_past_break(
             # Nudge wheel downward just past the fence impact point (~28% of hero travel)
             wheel_delta = max(280, int(hero_travel * 0.30))
             await page.wheel(width / 2, height / 2, wheel_delta)
-            await asyncio.sleep(1.15)
+            await asyncio.sleep(1.30)
 
             settled = await page.eval(
                 """(() => {
