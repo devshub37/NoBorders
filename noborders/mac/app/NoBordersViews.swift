@@ -9,11 +9,14 @@ final class NoBordersUIState: ObservableObject {
     @Published var showingRelaySheet: Bool = false
     @Published var showingFoldersSheet: Bool = false
     @Published var relayDraft: String = ""
+    @Published var modeSwitchCount: Int = 0
+    let confirmStore = NBConfirmStore()
 }
 
 struct NoBordersMainView: View {
     @ObservedObject var client: NoBordersHubClient
     @ObservedObject var ui: NoBordersUIState
+    @Namespace private var motionNS
 
     var onlinePeers: [PeerInfo] {
         client.peers.filter { $0.connected }
@@ -57,6 +60,7 @@ struct NoBordersMainView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(NBTheme.ivory)
         }
+        .nbStageFocus(ui.showingRelaySheet || ui.showingFoldersSheet)
         .overlay(alignment: .bottom) {
             if let toast = client.toastMessage {
                 Text(toast)
@@ -68,10 +72,18 @@ struct NoBordersMainView: View {
                     .clipShape(Capsule())
                     .shadow(color: Color.black.opacity(0.22), radius: 8, y: 3)
                     .padding(.bottom, 14)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .transition(.asymmetric(
+                        insertion: .opacity.combined(with: .scale(scale: 0.92, anchor: .bottom)).combined(with: .move(edge: .bottom)),
+                        removal: .opacity
+                    ))
             }
         }
-        .animation(.easeInOut(duration: 0.18), value: client.toastMessage)
+        .animation(
+            NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+                ? .linear(duration: 0.01)
+                : .spring(response: 0.26, dampingFraction: 0.84),
+            value: client.toastMessage
+        )
         .sheet(isPresented: $ui.showingRelaySheet) {
             relaySettingsSheet
         }
@@ -198,15 +210,12 @@ struct NoBordersMainView: View {
                             .foregroundStyle(NBTheme.ink)
                             .tracking(2)
                         Spacer()
-                        Button {
+                        NBPulseConfirmButton("copy_pin", title: "Copy", confirmedTitle: "Copied", systemImage: "doc.on.doc", variant: .black, store: ui.confirmStore) {
                             if let pin = client.pairing?.pin {
                                 client.copyToPasteboard(pin)
                                 client.showToast("PIN copied: \(pin)")
                             }
-                        } label: {
-                            Label("Copy", systemImage: "doc.on.doc")
                         }
-                        .buttonStyle(NBActionButtonStyle(variant: .black, compact: true))
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 10)
@@ -229,11 +238,10 @@ struct NoBordersMainView: View {
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Spacer()
-                        Button("Copy") {
+                        NBPulseConfirmButton("copy_lan", title: "Copy", confirmedTitle: "Copied", variant: .outline, store: ui.confirmStore) {
                             client.copyToPasteboard(client.selectedLanBase)
                             client.showToast("LAN URL copied")
                         }
-                        .buttonStyle(NBActionButtonStyle(variant: .outline, compact: true))
                     }
                 }
             }
@@ -243,15 +251,24 @@ struct NoBordersMainView: View {
     private func modeTabButton(title: String, idx: Int) -> some View {
         let selected = ui.qrMode == idx
         return Button {
-            ui.qrMode = idx
+            ui.modeSwitchCount += 1
+            let fast = ui.modeSwitchCount > 3 || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            withAnimation(fast ? .linear(duration: 0.01) : .spring(response: 0.28, dampingFraction: 0.82)) {
+                ui.qrMode = idx
+            }
         } label: {
             Text(title)
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(selected ? NBTheme.white : NBTheme.muted)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 6)
-                .background(selected ? NBTheme.obsidian : Color.clear)
-                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .background {
+                    if selected {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(NBTheme.obsidian)
+                            .matchedGeometryEffect(id: "qrModePill", in: motionNS)
+                    }
+                }
         }
         .buttonStyle(.plain)
     }
@@ -339,11 +356,10 @@ struct NoBordersMainView: View {
                         Button("Reveal APK") { client.revealApkInFinder() }
                             .buttonStyle(NBActionButtonStyle(variant: .outline, compact: true))
                         if let apkUrl = client.activeQrString(mode: 2) {
-                            Button("Copy APK Link") {
+                            NBPulseConfirmButton("copy_apk", title: "Copy APK Link", confirmedTitle: "Copied", variant: .brown, store: ui.confirmStore) {
                                 client.copyToPasteboard(apkUrl)
                                 client.showToast("APK link copied")
                             }
-                            .buttonStyle(NBActionButtonStyle(variant: .brown, compact: true))
                         }
                     }
                 } else {
@@ -696,14 +712,12 @@ struct NoBordersMainView: View {
                             .frame(maxWidth: 160, maxHeight: 72)
                             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         Spacer()
-                        Button("Copy Image") {
+                        NBPulseConfirmButton("copy_clip_img", title: "Copy Image", confirmedTitle: "Copied", variant: .outline, store: ui.confirmStore) {
                             client.copyLatestImageToPasteboard()
                         }
-                        .buttonStyle(NBActionButtonStyle(variant: .outline, compact: true))
-                        Button("Save…") {
+                        NBPulseConfirmButton("save_clip_img", title: "Save…", confirmedTitle: "Saved", variant: .outline, store: ui.confirmStore) {
                             client.saveLatestImage()
                         }
-                        .buttonStyle(NBActionButtonStyle(variant: .outline, compact: true))
                     }
                     .padding(10)
                     .background(NBTheme.ivory)
@@ -719,11 +733,10 @@ struct NoBordersMainView: View {
                             .foregroundStyle(NBTheme.ink)
                             .lineLimit(2)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                        Button("Copy") {
+                        NBPulseConfirmButton("copy_clip_txt", title: "Copy", confirmedTitle: "Copied", variant: .outline, store: ui.confirmStore) {
                             client.copyToPasteboard(client.latestClipboard)
                             client.showToast("Copied to Mac clipboard")
                         }
-                        .buttonStyle(NBActionButtonStyle(variant: .outline, compact: true))
                     }
                     .padding(10)
                     .background(NBTheme.ivory)
@@ -742,12 +755,11 @@ struct NoBordersMainView: View {
                             ui.clipDraft = ""
                             Task { await client.sendClipboard(val) }
                         }
-                    Button("Send") {
+                    NBPulseConfirmButton("send_clip", title: "Send", confirmedTitle: "Sent", variant: .brown, store: ui.confirmStore) {
                         let val = ui.clipDraft
                         ui.clipDraft = ""
                         Task { await client.sendClipboard(val) }
                     }
-                    .buttonStyle(NBActionButtonStyle(variant: .brown, compact: true))
                 }
             }
         }

@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 enum NBTheme {
@@ -145,5 +146,129 @@ struct NBActionButtonStyle: ButtonStyle {
         case .subtleDark: return Color(red: 56 / 255, green: 47 / 255, blue: 39 / 255)
         case .danger: return Color(red: 155 / 255, green: 44 / 255, blue: 44 / 255, opacity: 0.28)
         }
+    }
+}
+
+@MainActor
+final class NBConfirmStore: ObservableObject {
+    @Published private(set) var confirmedIds: Set<String> = []
+    @Published private(set) var pulsingIds: Set<String> = []
+    private var timers: [String: Task<Void, Never>] = [:]
+
+    func trigger(_ id: String) {
+        timers[id]?.cancel()
+        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if reduce {
+            confirmedIds.insert(id)
+        } else {
+            _ = withAnimation(.spring(response: 0.24, dampingFraction: 0.72)) {
+                confirmedIds.insert(id)
+                pulsingIds.insert(id)
+            }
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 220_000_000)
+                withAnimation(.easeOut(duration: 0.28)) {
+                    _ = pulsingIds.remove(id)
+                }
+            }
+        }
+        timers[id] = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_450_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.2)) {
+                _ = confirmedIds.remove(id)
+                _ = pulsingIds.remove(id)
+            }
+        }
+    }
+}
+
+/// Tip 01 + 03: Button with checkmark morph, blur-scale icon crossfade, and confirm pulse.
+struct NBPulseConfirmButton: View {
+    let id: String
+    let title: String
+    let confirmedTitle: String
+    let systemImage: String?
+    let variant: NBActionButtonStyle.Variant
+    var compact: Bool = true
+    @ObservedObject var store: NBConfirmStore
+    let action: () -> Void
+
+    init(
+        _ id: String,
+        title: String,
+        confirmedTitle: String = "Copied",
+        systemImage: String? = nil,
+        variant: NBActionButtonStyle.Variant = .outline,
+        compact: Bool = true,
+        store: NBConfirmStore,
+        action: @escaping () -> Void
+    ) {
+        self.id = id
+        self.title = title
+        self.confirmedTitle = confirmedTitle
+        self.systemImage = systemImage
+        self.variant = variant
+        self.compact = compact
+        self.store = store
+        self.action = action
+    }
+
+    private var isConfirmed: Bool { store.confirmedIds.contains(id) }
+    private var isPulsing: Bool { store.pulsingIds.contains(id) }
+
+    var body: some View {
+        Button {
+            action()
+            store.trigger(id)
+        } label: {
+            ZStack {
+                HStack(spacing: 5) {
+                    if let icon = systemImage {
+                        Image(systemName: icon)
+                            .font(.system(size: compact ? 11 : 12, weight: .semibold))
+                    }
+                    Text(title)
+                }
+                .opacity(isConfirmed ? 0 : 1)
+                .scaleEffect(isConfirmed ? 0.82 : 1.0)
+                .blur(radius: isConfirmed ? 3 : 0)
+
+                HStack(spacing: 5) {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: compact ? 11 : 12, weight: .bold))
+                    Text(confirmedTitle)
+                }
+                .opacity(isConfirmed ? 1 : 0)
+                .scaleEffect(isConfirmed ? 1.0 : 0.82)
+                .blur(radius: isConfirmed ? 0 : 3)
+            }
+            .animation(.spring(response: 0.24, dampingFraction: 0.78), value: isConfirmed)
+        }
+        .buttonStyle(NBActionButtonStyle(variant: variant, compact: compact))
+        .overlay(
+            RoundedRectangle(cornerRadius: compact ? 8 : 9, style: .continuous)
+                .fill(isConfirmed ? NBTheme.ok.opacity(0.16) : Color.clear)
+                .allowsHitTesting(false)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: compact ? 8 : 9, style: .continuous)
+                .stroke(NBTheme.ok.opacity(isPulsing ? 0.75 : 0.0), lineWidth: 2)
+                .scaleEffect(isPulsing ? 1.08 : 0.94)
+                .allowsHitTesting(false)
+        )
+        .scaleEffect(isPulsing ? 1.03 : 1.0)
+    }
+}
+
+extension View {
+    /// Tip 06: Stage the foreground modal/sheet focus by dimming & stepping back the background.
+    func nbStageFocus(_ active: Bool) -> some View {
+        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        return self
+            .scaleEffect(active && !reduce ? 0.985 : 1.0)
+            .blur(radius: active && !reduce ? 2.0 : 0.0)
+            .opacity(active ? 0.92 : 1.0)
+            .animation(reduce ? .linear(duration: 0.01) : .spring(response: 0.28, dampingFraction: 0.86), value: active)
     }
 }

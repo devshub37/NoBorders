@@ -803,10 +803,17 @@ def launch_gui() -> None:
         "qr_size": int(layout["qr_size"]),
         "snapshot": {},
         "toast_after": None,
+        "toast_anim_after": None,
         "startup_update_triggered": False,
+        "ui_freq": {},
     }
     update_dialog_ref: dict[str, Any] = {"dlg": None, "refresh": None}
     settings_update_refresh_ref: dict[str, Optional[Callable[[], None]]] = {"fn": None}
+
+    def _bump_ui_freq(key: str, threshold: int = 3) -> bool:
+        counts = state["ui_freq"]
+        counts[key] = int(counts.get(key, 0)) + 1
+        return counts[key] > threshold
 
     def styled_button(
         parent: tk.Misc,
@@ -837,16 +844,72 @@ def launch_gui() -> None:
             cursor="hand2",
             highlightthickness=0,
         )
+        btn._nb_base_bg = bg  # type: ignore[attr-defined]
+        btn._nb_base_fg = fg  # type: ignore[attr-defined]
+        btn._nb_base_hover = hover_bg or bg  # type: ignore[attr-defined]
+        btn._nb_base_text = text  # type: ignore[attr-defined]
+        btn._nb_confirm_active = False  # type: ignore[attr-defined]
         if hover_bg:
-            btn.bind("<Enter>", lambda _e: btn.configure(bg=hover_bg))
-            btn.bind("<Leave>", lambda _e: btn.configure(bg=bg))
+            btn.bind("<Enter>", lambda _e: None if getattr(btn, "_nb_confirm_active", False) else btn.configure(bg=hover_bg))
+            btn.bind("<Leave>", lambda _e: None if getattr(btn, "_nb_confirm_active", False) else btn.configure(bg=bg))
         return btn
 
-    def copy_to_clipboard(text: str, label: str = "Copied") -> None:
+    def pulse_confirm_button(btn: Optional[tk.Button], ok_text: str = "✓ Copied") -> None:
+        """Tip 01 + 03: Transition button into emerald confirmation pulse with checkmark."""
+        if btn is None:
+            return
+        try:
+            if not btn.winfo_exists():
+                return
+        except Exception:
+            return
+        prior_after = getattr(btn, "_nb_confirm_after", None)
+        if prior_after is not None:
+            try:
+                root.after_cancel(prior_after)
+            except Exception:
+                pass
+        btn._nb_confirm_active = True  # type: ignore[attr-defined]
+        ok_bg = THEME["ok"]
+        btn.configure(
+            text=ok_text,
+            bg=ok_bg,
+            fg=THEME["white"],
+            activebackground=ok_bg,
+            activeforeground=THEME["white"],
+            highlightbackground=ok_bg,
+            highlightthickness=2,
+        )
+        root.after(140, lambda: btn.winfo_exists() and getattr(btn, "_nb_confirm_active", False) and btn.configure(highlightthickness=0))
+
+        def _restore() -> None:
+            btn._nb_confirm_active = False  # type: ignore[attr-defined]
+            btn._nb_confirm_after = None  # type: ignore[attr-defined]
+            try:
+                if btn.winfo_exists():
+                    base_bg = getattr(btn, "_nb_base_bg", THEME["obsidian"])
+                    base_fg = getattr(btn, "_nb_base_fg", THEME["white"])
+                    base_hover = getattr(btn, "_nb_base_hover", base_bg)
+                    base_text = getattr(btn, "_nb_base_text", "")
+                    btn.configure(
+                        text=base_text,
+                        bg=base_bg,
+                        fg=base_fg,
+                        activebackground=base_hover,
+                        activeforeground=base_fg,
+                        highlightthickness=0,
+                    )
+            except Exception:
+                pass
+
+        btn._nb_confirm_after = root.after(1350, _restore)  # type: ignore[attr-defined]
+
+    def copy_to_clipboard(text: str, label: str = "Copied", btn: Optional[tk.Button] = None) -> None:
         if not text:
             return
         root.clipboard_clear()
         root.clipboard_append(text)
+        pulse_confirm_button(btn, "✓ Copied")
         show_toast(label)
 
     # --- Toast Notification Pill ---
@@ -863,9 +926,29 @@ def launch_gui() -> None:
     def show_toast(msg: str) -> None:
         if state["toast_after"] is not None:
             root.after_cancel(state["toast_after"])
+        if state["toast_anim_after"] is not None:
+            try:
+                root.after_cancel(state["toast_anim_after"])
+            except Exception:
+                pass
+            state["toast_anim_after"] = None
         toast_lbl.configure(text=msg)
-        toast_lbl.place(relx=0.5, rely=0.96, anchor="s")
-        toast_lbl.lift()
+        # Tip 05 + 07: Slide-up reveal on infrequent toasts; instantaneous on rapid repeats.
+        if _bump_ui_freq("toast", threshold=4):
+            toast_lbl.place(relx=0.5, rely=0.96, anchor="s")
+            toast_lbl.lift()
+        else:
+            steps = [0.992, 0.982, 0.972, 0.964, 0.960]
+
+            def _step(idx: int = 0) -> None:
+                toast_lbl.place(relx=0.5, rely=steps[idx], anchor="s")
+                toast_lbl.lift()
+                if idx + 1 < len(steps):
+                    state["toast_anim_after"] = root.after(18, lambda: _step(idx + 1))
+                else:
+                    state["toast_anim_after"] = None
+
+            _step(0)
         state["toast_after"] = root.after(2400, toast_lbl.place_forget)
 
     # --- Top Bar (no fixed height clipping) ---
@@ -963,12 +1046,37 @@ def launch_gui() -> None:
         cursor="hand2",
     ).pack(side="left", padx=(0, s(10)))
 
+    def stage_dialog_focus(dlg: tk.Toplevel) -> None:
+        """Tip 02 + 06: Step back the main window while staging focus on modal dialog."""
+        try:
+            root.attributes("-alpha", 0.93)
+        except Exception:
+            pass
+        if not _bump_ui_freq("modal_reveal", threshold=4):
+            try:
+                dlg.attributes("-alpha", 0.86)
+                for step_i, a in enumerate((0.91, 0.96, 1.0), start=1):
+                    dlg.after(step_i * 20, lambda val=a: dlg.winfo_exists() and dlg.attributes("-alpha", val))
+            except Exception:
+                pass
+
+        def _restore_root(event: Any = None) -> None:
+            if event is not None and event.widget is not dlg:
+                return
+            try:
+                root.attributes("-alpha", 1.0)
+            except Exception:
+                pass
+
+        dlg.bind("<Destroy>", _restore_root, add="+")
+
     def center_dialog(dlg: tk.Toplevel, w: int, h: int) -> None:
         dlg.update_idletasks()
         dw, dh = s(w), s(h)
         dx = root.winfo_x() + max(0, (root.winfo_width() - dw) // 2)
         dy = root.winfo_y() + max(0, (root.winfo_height() - dh) // 2)
         dlg.geometry(f"{dw}x{dh}+{dx}+{dy}")
+        stage_dialog_focus(dlg)
 
     def _default_releases_url() -> str:
         return f"https://github.com/{GITHUB_REPO}/releases/latest"
@@ -2074,9 +2182,30 @@ def launch_gui() -> None:
         elif not need_scroll and left_scroll.winfo_ismapped():
             left_scroll.pack_forget()
 
+    left_rubber_state: dict[str, Any] = {"after": None, "base_pad": s(16)}
+
     def _on_left_mousewheel(event) -> None:
         if left_scroll.winfo_ismapped():
+            lo, hi = left_canvas.yview()
             delta = -1 if event.delta > 0 else 1
+            if (lo <= 0.0 and delta < 0) or (hi >= 1.0 and delta > 0):
+                # Tip 04: Gentle rubber-band past scroll bounds then spring back
+                pad_base = left_rubber_state["base_pad"]
+                nudge = min(pad_base + s(5), pad_base + (5 if delta < 0 else -5))
+                if delta > 0:
+                    left_card.configure(pady=(max(s(8), pad_base - s(5)), pad_base + s(5)))
+                else:
+                    left_card.configure(pady=(max(s(8), nudge), pad_base))
+                if left_rubber_state["after"] is not None:
+                    try:
+                        root.after_cancel(left_rubber_state["after"])
+                    except Exception:
+                        pass
+                left_rubber_state["after"] = root.after(
+                    95,
+                    lambda: left_card.winfo_exists() and left_card.configure(pady=pad_base),
+                )
+                return
             left_canvas.yview_scroll(delta, "units")
 
     left_card.bind("<Configure>", _sync_left_scroll)
@@ -2222,9 +2351,12 @@ def launch_gui() -> None:
     pin_btn_row = tk.Frame(pin_box, bg=THEME["linen"])
     pin_btn_row.pack(fill="x")
 
+    copy_pin_btn: Optional[tk.Button] = None
+    new_pin_btn: Optional[tk.Button] = None
+
     def copy_pin() -> None:
         pin = str(state["snapshot"].get("pairing", {}).get("pin") or "")
-        copy_to_clipboard(pin, f"Copied PIN {pin}")
+        copy_to_clipboard(pin, f"Copied PIN {pin}", btn=copy_pin_btn)
 
     def refresh_pin() -> None:
         async def _regen(h: MacHubServer) -> None:
@@ -2233,11 +2365,12 @@ def launch_gui() -> None:
         try:
             controller.submit(_regen)
             refresh_ui_now()
+            pulse_confirm_button(new_pin_btn, "✓ Ready")
             show_toast("Generated new 6-digit PIN")
         except Exception as exc:
             messagebox.showerror("Pairing PIN", str(exc))
 
-    styled_button(
+    copy_pin_btn = styled_button(
         pin_btn_row,
         text="Copy PIN",
         command=copy_pin,
@@ -2247,8 +2380,9 @@ def launch_gui() -> None:
         font_size=9,
         padx=12,
         pady=5,
-    ).pack(side="left")
-    styled_button(
+    )
+    copy_pin_btn.pack(side="left")
+    new_pin_btn = styled_button(
         pin_btn_row,
         text="New PIN",
         command=refresh_pin,
@@ -2258,7 +2392,8 @@ def launch_gui() -> None:
         font_size=9,
         padx=12,
         pady=5,
-    ).pack(side="left", padx=(s(8), 0))
+    )
+    new_pin_btn.pack(side="left", padx=(s(8), 0))
 
     # --- Right Workspace Column ---
     right_col = tk.Frame(main, bg=THEME["ivory"])
@@ -2367,7 +2502,11 @@ def launch_gui() -> None:
     clip_btn_row = tk.Frame(clip_card, bg=THEME["white"])
     clip_btn_row.pack(fill="x", pady=(0, s(8)))
 
-    def send_text_value(text: str) -> None:
+    send_clip_btn: Optional[tk.Button] = None
+    paste_send_btn: Optional[tk.Button] = None
+    copy_latest_btn: Optional[tk.Button] = None
+
+    def send_text_value(text: str, btn: Optional[tk.Button] = None) -> None:
         if not text:
             return
 
@@ -2383,6 +2522,7 @@ def launch_gui() -> None:
         try:
             controller.submit(_push)
             refresh_ui_now()
+            pulse_confirm_button(btn, "✓ Sent")
             show_toast("Sent to linked devices")
         except Exception as exc:
             messagebox.showerror("Clipboard", str(exc))
@@ -2392,7 +2532,7 @@ def launch_gui() -> None:
         if not text:
             return
         clip_entry.delete("1.0", "end")
-        send_text_value(text)
+        send_text_value(text, btn=send_clip_btn)
 
     def paste_and_send() -> None:
         try:
@@ -2402,7 +2542,7 @@ def launch_gui() -> None:
         if not text:
             show_toast("Clipboard is empty")
             return
-        send_text_value(text)
+        send_text_value(text, btn=paste_send_btn)
 
     def copy_latest_clipboard() -> None:
         hist = state["snapshot"].get("clipboard_history") or []
@@ -2417,11 +2557,12 @@ def launch_gui() -> None:
                     await asyncio.to_thread(h.clipboard._write_system_clipboard_image, raw)
 
                 controller.submit(_copy_img)
+                pulse_confirm_button(copy_latest_btn, "✓ Copied")
                 show_toast("Copied image to Windows clipboard")
             except Exception as exc:
                 messagebox.showerror("Clipboard", str(exc))
             return
-        copy_to_clipboard(str(top.get("text", "")), "Copied latest clip")
+        copy_to_clipboard(str(top.get("text", "")), "Copied latest clip", btn=copy_latest_btn)
 
     def save_latest_clip_image() -> None:
         hist = state["snapshot"].get("clipboard_history") or []
@@ -2441,7 +2582,7 @@ def launch_gui() -> None:
         except Exception as exc:
             messagebox.showerror("Save Image", str(exc))
 
-    styled_button(
+    send_clip_btn = styled_button(
         clip_btn_row,
         text="Send to Devices",
         command=send_clipboard_text,
@@ -2451,8 +2592,9 @@ def launch_gui() -> None:
         font_size=9,
         padx=12,
         pady=5,
-    ).pack(side="left")
-    styled_button(
+    )
+    send_clip_btn.pack(side="left")
+    paste_send_btn = styled_button(
         clip_btn_row,
         text="Paste & Send",
         command=paste_and_send,
@@ -2462,8 +2604,9 @@ def launch_gui() -> None:
         font_size=9,
         padx=12,
         pady=5,
-    ).pack(side="left", padx=(s(8), 0))
-    styled_button(
+    )
+    paste_send_btn.pack(side="left", padx=(s(8), 0))
+    copy_latest_btn = styled_button(
         clip_btn_row,
         text="Copy Latest",
         command=copy_latest_clipboard,
@@ -2473,7 +2616,8 @@ def launch_gui() -> None:
         font_size=9,
         padx=12,
         pady=5,
-    ).pack(side="left", padx=(s(8), 0))
+    )
+    copy_latest_btn.pack(side="left", padx=(s(8), 0))
 
     clip_img_bar = tk.Frame(clip_card, bg=THEME["ivory"], highlightbackground=THEME["border"], highlightthickness=1, padx=s(8), pady=s(6))
     clip_img_preview = tk.Label(clip_img_bar, bg=THEME["ivory"])

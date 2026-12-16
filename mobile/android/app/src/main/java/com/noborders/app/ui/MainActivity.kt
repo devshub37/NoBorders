@@ -21,7 +21,23 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -37,8 +53,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
@@ -79,7 +99,119 @@ private val NbBrown = Color(0xFF7D4E2D)
 private val NbBrownLight = Color(0xFFC69A72)
 private val NbBrownSoft = Color(0x1A7D4E2D)
 private val NbDanger = Color(0xFF9B2C2C)
+private val NbOk = Color(0xFF2D6A4F)
 private val NbOnlineGreen = Color(0xFF22C55E)
+
+/** Tip 01: Self-drawing checkmark vector used during confirm pulse state. */
+@Composable
+private fun AnimatedCheckDraw(
+    color: Color,
+    progress: Float,
+    modifier: Modifier = Modifier.size(14.dp)
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val p1 = Offset(w * 0.18f, h * 0.54f)
+        val p2 = Offset(w * 0.43f, h * 0.78f)
+        val p3 = Offset(w * 0.84f, h * 0.24f)
+        val strokeW = (w * 0.16f).coerceAtLeast(2f)
+        val firstLeg = (progress / 0.42f).coerceIn(0f, 1f)
+        if (firstLeg > 0f) {
+            drawLine(
+                color = color,
+                start = p1,
+                end = Offset(p1.x + (p2.x - p1.x) * firstLeg, p1.y + (p2.y - p1.y) * firstLeg),
+                strokeWidth = strokeW,
+                cap = StrokeCap.Round
+            )
+        }
+        val secondLeg = ((progress - 0.42f) / 0.58f).coerceIn(0f, 1f)
+        if (secondLeg > 0f) {
+            drawLine(
+                color = color,
+                start = p2,
+                end = Offset(p2.x + (p3.x - p2.x) * secondLeg, p2.y + (p3.y - p2.y) * secondLeg),
+                strokeWidth = strokeW,
+                cap = StrokeCap.Round
+            )
+        }
+    }
+}
+
+/** Tip 01 + 03: Confirm pulse & blurred icon/text crossfade button. */
+@Composable
+private fun NbPulseButton(
+    text: String,
+    confirmedText: String = "Copied",
+    containerColor: Color = NbBrown,
+    contentColor: Color = NbWhite,
+    modifier: Modifier = Modifier,
+    shape: RoundedCornerShape = RoundedCornerShape(9.dp),
+    contentPadding: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+    onClick: () -> Unit
+) {
+    var confirmed by remember { mutableStateOf(false) }
+    var pulseSeq by remember { mutableIntStateOf(0) }
+    LaunchedEffect(pulseSeq) {
+        if (pulseSeq > 0) {
+            confirmed = true
+            delay(1400)
+            confirmed = false
+        }
+    }
+    val bg by animateColorAsState(
+        targetValue = if (confirmed) NbOk else containerColor,
+        animationSpec = tween(180),
+        label = "confirmBg"
+    )
+    val scale by animateFloatAsState(
+        targetValue = if (confirmed) 1.04f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "confirmScale"
+    )
+    val checkProgress by animateFloatAsState(
+        targetValue = if (confirmed) 1f else 0f,
+        animationSpec = tween(durationMillis = if (confirmed) 260 else 120),
+        label = "checkDraw"
+    )
+    val swapBlur by animateDpAsState(
+        targetValue = if (confirmed) 0.dp else 0.dp,
+        label = "swapBlur"
+    )
+    Button(
+        onClick = {
+            onClick()
+            pulseSeq++
+        },
+        shape = shape,
+        colors = ButtonDefaults.buttonColors(containerColor = bg, contentColor = contentColor),
+        contentPadding = contentPadding,
+        modifier = modifier.scale(scale)
+    ) {
+        AnimatedContent(
+            targetState = confirmed,
+            transitionSpec = {
+                (fadeIn(tween(180)) + scaleIn(initialScale = 0.8f, animationSpec = tween(180)))
+                    .togetherWith(fadeOut(tween(140)) + scaleOut(targetScale = 0.8f, animationSpec = tween(140)))
+            },
+            label = "confirmContent"
+        ) { isOk ->
+            if (isOk) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.blur(swapBlur)
+                ) {
+                    AnimatedCheckDraw(color = contentColor, progress = checkProgress)
+                    Text(confirmedText, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                }
+            } else {
+                Text(text, fontSize = 12.5.sp)
+            }
+        }
+    }
+}
 
 private val NoBordersColorScheme = lightColorScheme(
     primary = NbBrown,
@@ -623,7 +755,27 @@ fun NoBordersApp(
         )
     }
 
+    val hasOverlayModal = editTarget != null || previewMedia != null || externalOpenTarget != null
+    val focusScale by animateFloatAsState(
+        targetValue = if (hasOverlayModal) 0.975f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "focusStageScale"
+    )
+    val focusBlur by animateDpAsState(
+        targetValue = if (hasOverlayModal) 3.dp else 0.dp,
+        animationSpec = tween(200),
+        label = "focusStageBlur"
+    )
+    var tabSwitchCount by remember { mutableIntStateOf(0) }
+    val selectTab: (Int) -> Unit = { next ->
+        if (next != tab) {
+            tabSwitchCount++
+            tab = next
+        }
+    }
+
     Scaffold(
+        modifier = Modifier.scale(focusScale).blur(focusBlur),
         containerColor = NbIvory,
         topBar = {
             TopAppBar(
@@ -697,7 +849,7 @@ fun NoBordersApp(
             NavigationBar(containerColor = NbObsidian, tonalElevation = 0.dp) {
                 NavigationBarItem(
                     selected = tab == 0,
-                    onClick = { tab = 0 },
+                    onClick = { selectTab(0) },
                     label = { Text("Device") },
                     icon = { Icon(painterResource(R.drawable.ic_mac), contentDescription = "Device", modifier = Modifier.size(20.dp)) },
                     colors = NavigationBarItemDefaults.colors(
@@ -710,7 +862,7 @@ fun NoBordersApp(
                 )
                 NavigationBarItem(
                     selected = tab == 1,
-                    onClick = { tab = 1 },
+                    onClick = { selectTab(1) },
                     label = { Text("Clipboard") },
                     icon = { Icon(painterResource(R.drawable.ic_clipboard), contentDescription = "Clipboard", modifier = Modifier.size(20.dp)) },
                     colors = NavigationBarItemDefaults.colors(
@@ -723,7 +875,7 @@ fun NoBordersApp(
                 )
                 NavigationBarItem(
                     selected = tab == 2,
-                    onClick = { tab = 2 },
+                    onClick = { selectTab(2) },
                     label = { Text("Connect") },
                     icon = { Icon(painterResource(R.drawable.ic_qr), contentDescription = "Connect", modifier = Modifier.size(20.dp)) },
                     colors = NavigationBarItemDefaults.colors(
@@ -949,7 +1101,18 @@ fun NoBordersApp(
                 }
             }
 
-            when (tab) {
+            AnimatedContent(
+                targetState = tab,
+                transitionSpec = {
+                    val dur = if (tabSwitchCount > 3) 0 else 200
+                    (fadeIn(tween(dur)) + slideInVertically(tween(dur)) { it / 20 })
+                        .togetherWith(fadeOut(tween(dur / 2)))
+                },
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                label = "mainTabSwitch"
+            ) { activeTab ->
+            Column(modifier = Modifier.fillMaxSize()) {
+            when (activeTab) {
                 0 -> {
                     if (!connState.connected) {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1001,11 +1164,11 @@ fun NoBordersApp(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = NbMuted
                                     )
-                                    Button(
-                                        onClick = { tab = 2 },
-                                        shape = RoundedCornerShape(10.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = NbObsidian, contentColor = NbWhite)
-                                    ) { Text("Open Connect") }
+                                Button(
+                                    onClick = { selectTab(2) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = NbObsidian, contentColor = NbWhite)
+                                ) { Text("Open Connect") }
                                 }
                             }
                         }
@@ -1341,17 +1504,19 @@ fun NoBordersApp(
                                     border = BorderStroke(1.dp, NbBorder),
                                     colors = ButtonDefaults.outlinedButtonColors(contentColor = NbInk)
                                 ) { Text("Paste") }
-                                Button(
-                                    onClick = {
-                                        if (draft.isNotBlank()) {
-                                            manager.pushClipboard(draft)
-                                            draft = ""
-                                            Toast.makeText(ctx, "Sent to device", Toast.LENGTH_SHORT).show()
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(9.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = NbBrown, contentColor = NbWhite)
-                                ) { Text("Send") }
+                                NbPulseButton(
+                                    text = "Send",
+                                    confirmedText = "Sent",
+                                    containerColor = NbBrown,
+                                    contentColor = NbWhite,
+                                    shape = RoundedCornerShape(9.dp)
+                                ) {
+                                    if (draft.isNotBlank()) {
+                                        manager.pushClipboard(draft)
+                                        draft = ""
+                                        Toast.makeText(ctx, "Sent to device", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
                             }
                         }
                     }
@@ -1433,22 +1598,62 @@ fun NoBordersApp(
                                         }
                                     }
                                 } else {
+                                    var rowCopied by remember(item.text) { mutableStateOf(false) }
+                                    LaunchedEffect(rowCopied) {
+                                        if (rowCopied) {
+                                            delay(1400)
+                                            rowCopied = false
+                                        }
+                                    }
+                                    val cardBorder by animateColorAsState(
+                                        targetValue = if (rowCopied) NbOk else NbBorder,
+                                        animationSpec = tween(180),
+                                        label = "clipCardBorder"
+                                    )
+                                    val cardScale by animateFloatAsState(
+                                        targetValue = if (rowCopied) 1.015f else 1f,
+                                        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+                                        label = "clipCardScale"
+                                    )
+                                    val rowCheckProg by animateFloatAsState(
+                                        targetValue = if (rowCopied) 1f else 0f,
+                                        animationSpec = tween(260),
+                                        label = "clipCheckProg"
+                                    )
                                     Surface(
                                         shape = RoundedCornerShape(11.dp),
                                         color = NbWhite,
-                                        border = BorderStroke(1.dp, NbBorder),
+                                        border = BorderStroke(1.dp, cardBorder),
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .scale(cardScale)
                                             .clickable {
                                                 val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                                 cm.setPrimaryClip(ClipData.newPlainText("NoBorders", item.text))
+                                                rowCopied = true
                                                 Toast.makeText(ctx, "Copied", Toast.LENGTH_SHORT).show()
                                             }
                                     ) {
                                         Column(Modifier.padding(12.dp)) {
                                             Text(item.text, color = NbInk, fontSize = 13.5.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
                                             Spacer(Modifier.height(4.dp))
-                                            Text("Tap to copy", color = NbBrown, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                            AnimatedContent(
+                                                targetState = rowCopied,
+                                                transitionSpec = { fadeIn(tween(160)).togetherWith(fadeOut(tween(120))) },
+                                                label = "tapCopyLabel"
+                                            ) { ok ->
+                                                if (ok) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                    ) {
+                                                        AnimatedCheckDraw(color = NbOk, progress = rowCheckProg, modifier = Modifier.size(12.dp))
+                                                        Text("Copied", color = NbOk, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                    }
+                                                } else {
+                                                    Text("Tap to copy", color = NbBrown, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -1642,7 +1847,7 @@ fun NoBordersApp(
                             shape = RoundedCornerShape(14.dp),
                             color = NbWhite,
                             border = BorderStroke(1.dp, NbBorder),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().animateContentSize(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow))
                         ) {
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text("Or link with 6-digit PIN", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = NbInk)
@@ -1729,7 +1934,7 @@ fun NoBordersApp(
                             shape = RoundedCornerShape(14.dp),
                             color = NbWhite,
                             border = BorderStroke(1.dp, NbBorder),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().animateContentSize(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow))
                         ) {
                             Column(
                                 modifier = Modifier.padding(14.dp),
@@ -1894,6 +2099,8 @@ fun NoBordersApp(
                         }
                     }
                 }
+            }
+            }
             }
         }
     }
