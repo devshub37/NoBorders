@@ -71,7 +71,7 @@ fi
 
 RAW_VERSION="${NOBORDERS_VERSION_NAME:-}"
 if [[ -z "$RAW_VERSION" ]]; then
-  RAW_VERSION="$(.venv/bin/python -c "import re, pathlib; m=re.search(r'^version\\s*=\\s*\"([^\"]+)\"', pathlib.Path('pyproject.toml').read_text(), re.M); print(m.group(1) if m else '0.3.0')")"
+  RAW_VERSION="$(.venv/bin/python -c "import re, pathlib; m=re.search(r'^version\\s*=\\s*\"([^\"]+)\"', pathlib.Path('pyproject.toml').read_text(), re.M); print(m.group(1) if m else '0.3.1')")"
 fi
 APP_VERSION="${RAW_VERSION#v}"
 APP_VERSION="${APP_VERSION#V}"
