@@ -160,6 +160,44 @@ button:focus-visible {
   outline-offset: 3px;
 }
 
+/* 01 Pulse to confirm + 03 Crossfade icons w blur */
+.pill-btn.is-confirmed {
+  background: var(--lime) !important;
+  color: var(--forest) !important;
+  border-color: var(--espresso) !important;
+  animation: siteConfirmPulse 0.52s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes siteConfirmPulse {
+  0% { transform: scale(0.96); box-shadow: 0 0 0 0 rgba(166, 255, 128, 0.72); }
+  55% { transform: scale(1.03); box-shadow: 0 0 0 9px rgba(166, 255, 128, 0); }
+  100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(166, 255, 128, 0); }
+}
+.site-icon-swap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  animation: siteIconCrossfadeBlur 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes siteIconCrossfadeBlur {
+  0% { opacity: 0; transform: scale(0.76); filter: blur(4px); }
+  100% { opacity: 1; transform: scale(1); filter: blur(0); }
+}
+.site-check-svg path {
+  stroke-dasharray: 22;
+  stroke-dashoffset: 22;
+  animation: siteCheckDraw 0.26s 0.04s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+@keyframes siteCheckDraw {
+  to { stroke-dashoffset: 0; }
+}
+body.site-fast-nav .install-panel.is-active,
+body.site-fast-nav .faq-item,
+body.site-fast-nav .faq-toggle,
+body.site-fast-nav .faq-a {
+  animation-duration: 0.01ms !important;
+  transition-duration: 0.01ms !important;
+}
+
 .pill-lg {
   padding: 14px 28px;
   font-size: 15px;
@@ -374,7 +412,7 @@ button:focus-visible {
 }
 
 /* =========================================================
-   FULL-SCREEN PINK MENU DRAWER
+   FULL-SCREEN PINK MENU DRAWER (02 Expand from trigger origin + 04 overscroll + 06 stage focus)
    ========================================================= */
 .menu-drawer {
   position: fixed;
@@ -386,16 +424,25 @@ button:focus-visible {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   opacity: 0;
   pointer-events: none;
-  transform: translateY(-14px);
-  transition: opacity 0.24s ease, transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+  clip-path: circle(0% at var(--drawer-ox, 92%) var(--drawer-oy, 36px));
+  transition:
+    clip-path 0.38s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.24s ease;
 }
 
 .menu-drawer.is-open {
   opacity: 1;
   pointer-events: auto;
-  transform: translateY(0);
+  clip-path: circle(150% at var(--drawer-ox, 92%) var(--drawer-oy, 36px));
+}
+body.has-drawer .nav-pill {
+  opacity: 0.35;
+  transform: scale(0.96);
+  filter: blur(2px);
 }
 
 .menu-drawer-top {
@@ -1651,7 +1698,12 @@ button:focus-visible {
   flex-direction: column;
   gap: 4px;
   color: var(--espresso);
-  transition: transform 0.16s ease, background-color 0.16s ease;
+  transition: transform 0.16s ease, background-color 0.16s ease, opacity 0.18s ease, filter 0.18s ease;
+}
+/* 06 Stage the focus on hovered card group */
+.chapter-grid:has(.chapter-card:hover) .chapter-card:not(:hover):not(.is-active),
+.tutorial-chapters:has(.chapter-card:hover) .chapter-card:not(:hover):not(.is-active) {
+  opacity: 0.72;
 }
 
 .chapter-card:hover {
@@ -1753,6 +1805,14 @@ button:focus-visible {
   flex-direction: column;
   align-items: center;
   gap: 16px;
+}
+/* 05 Reveal with masks */
+.gate-response:not([hidden]) {
+  animation: siteMaskRevealDown 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes siteMaskRevealDown {
+  0% { opacity: 0.4; clip-path: inset(0 0 100% 0 round 24px); transform: translateY(-6px); }
+  100% { opacity: 1; clip-path: inset(0 0 0 0 round 24px); transform: translateY(0); }
 }
 
 .gate-response[hidden] {
@@ -2356,7 +2416,11 @@ button:focus-visible {
   border-radius: 24px;
   padding: clamp(22px, 2.4vw, 30px);
   border: 2px solid var(--espresso);
-  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease, filter 0.22s ease;
+}
+.feature-cards:has(.feature-card:hover) .feature-card:not(:hover) {
+  opacity: 0.78;
+  transform: scale(0.99);
 }
 
 .feature-card:hover {
@@ -2492,6 +2556,11 @@ button:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease;
+}
+.download-grid:has(.dl-card:hover) .dl-card:not(:hover) {
+  opacity: 0.78;
+  transform: scale(0.99);
 }
 
 .dl-card-head {
@@ -2636,12 +2705,21 @@ button:focus-visible {
   border-color: var(--espresso);
 }
 
+.install-tab .tab-ic {
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), filter 0.2s ease;
+}
+
 .install-tab.is-active .tab-ic {
   filter: invert(1);
+  transform: scale(1.08);
 }
 
 .install-panels {
   padding-top: 26px;
+}
+
+.install-panel.is-active {
+  animation: siteMaskRevealDown 0.24s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .install-panel[hidden] {
@@ -2791,11 +2869,16 @@ button:focus-visible {
   align-items: start;
 }
 
+.faq-list:has(.faq-item:hover) .faq-item:not(:hover):not(.is-open) {
+  opacity: 0.78;
+}
+
 .faq-item {
   background: rgba(255, 255, 255, 0.72);
   border: 2px solid var(--espresso);
   border-radius: 20px;
   overflow: hidden;
+  transition: height 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
 }
 
 .faq-q {
@@ -2830,12 +2913,19 @@ button:focus-visible {
   font-weight: 700;
   text-align: right;
   line-height: 1;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), filter 0.2s ease;
+}
+.faq-toggle.is-swapping {
+  animation: siteIconCrossfadeBlur 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .faq-a {
   padding: 0 16px 18px;
   font-size: 14.5px;
   line-height: 1.6;
+}
+.faq-item.is-open .faq-a:not([hidden]) {
+  animation: siteMaskRevealDown 0.22s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .faq-a[hidden] {
@@ -2997,13 +3087,15 @@ button:focus-visible {
   font-size: 13px;
   font-weight: 700;
   opacity: 0;
+  clip-path: inset(100% 0 0 0 round 999px);
   pointer-events: none;
   z-index: 200;
-  transition: opacity 0.18s ease, transform 0.22s ease;
+  transition: opacity 0.18s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), clip-path 0.24s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .toast.is-visible {
   opacity: 1;
+  clip-path: inset(0 0 0 0 round 999px);
   transform: translate(-50%, 0);
 }
 

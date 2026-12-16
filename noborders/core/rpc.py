@@ -7,7 +7,7 @@ import base64
 import json
 import uuid
 from collections import deque
-from typing import Any, Awaitable, Callable, Optional
+from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
 from .crypto import decrypt_envelope, encrypt_envelope
 from .storage import LocalStorageProvider, PermissionDeniedError, StorageError
@@ -511,4 +511,119 @@ async def write_remote_file_bytes(
         for task in in_flight:
             if not task.done():
                 task.cancel()
+    return last_stat
+
+
+async def _iter_fixed_blocks(
+    chunk_iter: AsyncIterator[bytes],
+    block_size: int,
+) -> AsyncIterator[bytes]:
+    buf = bytearray()
+    async for piece in chunk_iter:
+        if not piece:
+            continue
+        buf.extend(piece)
+        while len(buf) >= block_size:
+            out = bytes(buf[:block_size])
+            del buf[:block_size]
+            yield out
+    if buf:
+        yield bytes(buf)
+
+
+async def write_remote_file_stream(
+    rpc: RpcPeer,
+    vpath: str,
+    chunk_iter: AsyncIterator[bytes],
+    chunk_size: int = DEFAULT_CHUNK_SIZE,
+    concurrency: int = PIPELINE_CONCURRENCY,
+    *,
+    known_total: Optional[int] = None,
+    on_progress: Optional[Callable[[int, int, bool], Awaitable[None]]] = None,
+) -> dict[str, Any]:
+    """Stream arbitrary-size uploads to a remote RpcPeer with bounded RAM and sliding-window pipelining."""
+    blocks = _iter_fixed_blocks(chunk_iter, max(65536, chunk_size)).__aiter__()
+    try:
+        cur = await blocks.__anext__()
+    except StopAsyncIteration:
+        res = await rpc.call(
+            "fs.write_chunk",
+            {
+                "path": vpath,
+                "offset": 0,
+                "truncate": True,
+                "eof": True,
+                "total_size": 0,
+                "data_b64": "",
+            },
+        )
+        if on_progress is not None:
+            await on_progress(0, 0, True)
+        return res
+
+    offset = 0
+    try:
+        nxt: Optional[bytes] = await blocks.__anext__()
+    except StopAsyncIteration:
+        nxt = None
+
+    first_eof = nxt is None
+    first_params: dict[str, Any] = {
+        "path": vpath,
+        "offset": 0,
+        "truncate": True,
+        "eof": first_eof,
+        "data_b64": base64.b64encode(cur).decode("ascii"),
+    }
+    if first_eof:
+        first_params["total_size"] = len(cur)
+    last_stat = await rpc.call("fs.write_chunk", first_params)
+    offset += len(cur)
+    if on_progress is not None:
+        await on_progress(offset, len(cur) if first_eof else (known_total or offset), first_eof)
+    if first_eof:
+        return last_stat
+
+    window = max(1, concurrency)
+    in_flight: deque[tuple[int, bool, asyncio.Task[dict[str, Any]]]] = deque()
+
+    async def _flush_one() -> None:
+        nonlocal last_stat
+        end_off, done_flag, task = in_flight.popleft()
+        last_stat = await task
+        if on_progress is not None:
+            tot = end_off if done_flag else (known_total or end_off)
+            await on_progress(end_off, tot, done_flag)
+
+    try:
+        cur = nxt
+        while cur is not None:
+            try:
+                nxt = await blocks.__anext__()
+            except StopAsyncIteration:
+                nxt = None
+            is_eof = nxt is None
+            chunk_off = offset
+            offset += len(cur)
+            params: dict[str, Any] = {
+                "path": vpath,
+                "offset": chunk_off,
+                "truncate": False,
+                "eof": is_eof,
+                "data_b64": base64.b64encode(cur).decode("ascii"),
+            }
+            if is_eof:
+                params["total_size"] = offset
+            task = asyncio.create_task(rpc.call("fs.write_chunk", params))
+            in_flight.append((offset, is_eof, task))
+            if len(in_flight) >= window:
+                await _flush_one()
+            cur = nxt
+
+        while in_flight:
+            await _flush_one()
+    finally:
+        for _, _, t in in_flight:
+            if not t.done():
+                t.cancel()
     return last_stat

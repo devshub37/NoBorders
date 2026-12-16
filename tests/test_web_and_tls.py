@@ -76,7 +76,9 @@ async def test_web_ui_upload_zip_qr_and_local_tls(tmp_path: Path, monkeypatch):
 
             async with session.get(f"{tls_base}/api/health", ssl=False) as r:
                 assert r.status == 200
-                assert (await r.json())["device_name"] == "TlsMac"
+                health_json = await r.json()
+                assert health_json["device_name"] == "TlsMac"
+                assert health_json["platform"] == hub.identity.platform
 
             form = aiohttp.FormData()
             form.add_field("file", b"nested content", filename="folderA/nested.txt")
@@ -448,4 +450,123 @@ async def test_pinned_tls_readonly_resumable_upload_streaming_and_image_clipboar
                 assert clip_json["latest"]["image_b64"] == img_b64
     finally:
         await agent.stop()
+        await hub.stop()
+
+
+@pytest.mark.asyncio
+async def test_peer_role_isolation_and_streaming_peer_upload(tmp_path: Path):
+    mac_root = tmp_path / "mac_home"
+    mac_root.mkdir()
+    (mac_root / "host_note.txt").write_text("host data", encoding="utf-8")
+    peer_a_root = tmp_path / "peer_a_root"
+    peer_a_root.mkdir()
+    peer_b_root = tmp_path / "peer_b_root"
+    peer_b_root.mkdir()
+    (peer_b_root / "secret_b.txt").write_text("private B", encoding="utf-8")
+
+    hub = MacHubServer(
+        MacConfig(
+            host="127.0.0.1",
+            port=0,
+            tls_port=-1,
+            enable_tls=False,
+            discovery_port=0,
+            webdav_port=-1,
+            enable_webdav=False,
+            enable_bonjour=False,
+            enable_clipboard_sync=False,
+            device_name="AuthHub",
+            state_dir=tmp_path / "mac_state",
+            roots=[RootSpec(id="home", name="Home", path=mac_root)],
+        )
+    )
+    await hub.start()
+
+    agent_a = PhonePeerAgent(
+        PhoneAgentConfig(
+            device_name="PhoneA",
+            state_dir=tmp_path / "state_a",
+            roots=[RootSpec(id="internal_a", name="PhoneA", path=peer_a_root)],
+            enable_clipboard_sync=False,
+        ),
+        prefer_lan=True,
+    )
+    agent_b = PhonePeerAgent(
+        PhoneAgentConfig(
+            device_name="PhoneB",
+            state_dir=tmp_path / "state_b",
+            roots=[RootSpec(id="internal_b", name="PhoneB", path=peer_b_root)],
+            enable_clipboard_sync=False,
+        ),
+        prefer_lan=True,
+    )
+
+    try:
+        base = f"http://127.0.0.1:{hub.bound_port}"
+        pair_a = await agent_a.pair(pin=hub.get_pairing_payload()["pin"], mac_url=base)
+        pair_b = await agent_b.pair(pin=hub.get_pairing_payload()["pin"], mac_url=base)
+        await agent_a.start()
+        await agent_b.start()
+        await asyncio.wait_for(agent_a.connected_event.wait(), timeout=5.0)
+        await asyncio.wait_for(agent_b.connected_event.wait(), timeout=5.0)
+
+        pid_a = agent_a.identity.device_id
+        pid_b = agent_b.identity.device_id
+        hdr_a = {"Authorization": f"Bearer {pair_a['auth_token']}"}
+
+        async with aiohttp.ClientSession() as session:
+            async with session.get(f"{base}/api/local/bootstrap") as r:
+                admin_token = (await r.json())["token"]
+            hdr_admin = {"Authorization": f"Bearer {admin_token}"}
+
+            # Peers only see themselves in /api/peers and cannot mint PINs, unlink, or access other peers
+            async with session.get(f"{base}/api/peers", headers=hdr_a) as r:
+                assert r.status == 200
+                listed = [p["peer_id"] for p in (await r.json())["peers"]]
+                assert listed == [pid_a]
+
+            async with session.post(f"{base}/api/pair/create", headers=hdr_a) as r:
+                assert r.status == 403
+            async with session.delete(f"{base}/api/peers/{pid_b}", headers=hdr_a) as r:
+                assert r.status == 403
+            async with session.get(f"{base}/api/peers/{pid_b}/fs/list?path=internal_b", headers=hdr_a) as r:
+                assert r.status == 403
+            async with session.post(
+                f"{base}/api/transfer",
+                headers=hdr_a,
+                json={"src_device": pid_b, "src_paths": ["internal_b/secret_b.txt"], "dst_device": pid_a, "dst_dir": "internal_a"},
+            ) as r:
+                assert r.status == 403
+
+            # Read-only peer cannot push/move files onto host via /api/transfer
+            async with session.post(f"{base}/api/peers/{pid_a}/access", headers=hdr_admin, json={"readonly": True}) as r:
+                assert r.status == 200
+            (peer_a_root / "to_host.txt").write_text("from A", encoding="utf-8")
+            async with session.post(
+                f"{base}/api/transfer",
+                headers=hdr_a,
+                json={"src_device": pid_a, "src_paths": ["internal_a/to_host.txt"], "dst_device": "mac", "dst_dir": "home"},
+            ) as r:
+                assert r.status == 403
+            async with session.post(
+                f"{base}/api/transfer",
+                headers=hdr_a,
+                json={"src_device": "mac", "src_paths": ["home/host_note.txt"], "dst_device": pid_a, "dst_dir": "internal_a", "move": True},
+            ) as r:
+                assert r.status == 403
+
+            # Multi-megabyte streaming upload via handle_peer_fs_upload
+            stream_blob = (b"PeerStreamingUpload!" * 150_000)[:2_600_000]
+            sform = aiohttp.FormData()
+            sform.add_field("file", stream_blob, filename="streamed_to_peer.bin")
+            async with session.post(
+                f"{base}/api/peers/{pid_a}/fs/upload?dir=internal_a",
+                headers=hdr_admin,
+                data=sform,
+            ) as r:
+                assert r.status == 200
+            assert (peer_a_root / "streamed_to_peer.bin").read_bytes() == stream_blob
+    finally:
+        await agent_a.stop()
+        await agent_b.stop()
         await hub.stop()

@@ -96,6 +96,22 @@ struct NoBordersMainView: View {
             Spacer()
 
             HStack(spacing: 8) {
+                if client.updateDownloading {
+                    NBBadgePill(
+                        client.updateProgress > 0 ? "Updating \(Int(client.updateProgress * 100))%" : "Updating…",
+                        fg: NBTheme.white,
+                        bg: NBTheme.brown,
+                        border: NBTheme.brownLight
+                    )
+                } else if client.updateAvailable, let latest = client.latestVersion {
+                    Button {
+                        Task { await client.installAvailableUpdate() }
+                    } label: {
+                        Label("Update v\(latest)", systemImage: "arrow.down.circle.fill")
+                    }
+                    .buttonStyle(NBActionButtonStyle(variant: .brown, compact: true))
+                }
+
                 NBBadgePill(
                     onlinePeers.isEmpty ? "Ready to Link" : "\(onlinePeers.count) Phone\(onlinePeers.count == 1 ? "" : "s") Connected",
                     fg: onlinePeers.isEmpty ? Color(red: 235 / 255, green: 210 / 255, blue: 186 / 255) : NBTheme.white,
@@ -579,8 +595,84 @@ struct NoBordersMainView: View {
                     }
                     .buttonStyle(NBActionButtonStyle(variant: .black, compact: true))
                 }
+
+                Divider()
+
+                updateRow
             }
         }
+    }
+
+    private var updateRow: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text("NoBorders v\(client.currentAppVersion)")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(NBTheme.ink)
+                        if client.updateAvailable, let latest = client.latestVersion, !client.updateDownloading {
+                            NBBadgePill("v\(latest) available", fg: NBTheme.brown, bg: NBTheme.brownSoft)
+                        }
+                    }
+                    Text(updateSubtitleText)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(client.updateAvailable && !client.updateDownloading ? NBTheme.brown : NBTheme.muted)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                Spacer()
+                if client.updateDownloading {
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .controlSize(.small)
+                        if client.updateProgress > 0 {
+                            Text("\(Int(client.updateProgress * 100))%")
+                                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(NBTheme.brown)
+                        }
+                    }
+                } else if client.updateAvailable, let latest = client.latestVersion {
+                    if let notesStr = client.latestReleaseNotesUrl, let notesURL = URL(string: notesStr) {
+                        Button("Notes") {
+                            NSWorkspace.shared.open(notesURL)
+                        }
+                        .buttonStyle(NBActionButtonStyle(variant: .outline, compact: true))
+                    }
+                    Button("Update to v\(latest)") {
+                        Task { await client.installAvailableUpdate() }
+                    }
+                    .buttonStyle(NBActionButtonStyle(variant: .brown, compact: true))
+                } else {
+                    Button(client.updateChecking ? "Checking…" : "Check Updates") {
+                        Task { await client.checkForUpdates(userInitiated: true) }
+                    }
+                    .buttonStyle(NBActionButtonStyle(variant: .outline, compact: true))
+                    .disabled(client.updateChecking)
+                }
+            }
+
+            if client.updateDownloading {
+                if client.updateProgress > 0 {
+                    ProgressView(value: client.updateProgress)
+                        .tint(NBTheme.brown)
+                } else {
+                    ProgressView()
+                        .progressViewStyle(.linear)
+                        .tint(NBTheme.brown)
+                }
+            }
+        }
+    }
+
+    private var updateSubtitleText: String {
+        if let status = client.updateStatusText, !status.isEmpty {
+            return status
+        }
+        if client.updateAvailable, let latest = client.latestVersion {
+            return "New release v\(latest) ready to install"
+        }
+        return client.isStandaloneBundle ? "Standalone Mac app · GitHub releases" : "Checks GitHub releases for updates"
     }
 
     private var clipboardCard: some View {

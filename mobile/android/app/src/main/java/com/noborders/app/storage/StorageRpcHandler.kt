@@ -212,7 +212,12 @@ class StorageRpcHandler(private val context: Context) {
 
             "fs.mkdir" -> {
                 val (norm, f) = resolve(params.getString("path"))
-                if (!f.exists() && !f.mkdirs()) {
+                val existOk = params.optBoolean("exist_ok", false)
+                if (f.exists()) {
+                    if (!existOk || !f.isDirectory) {
+                        throw StorageRpcException("exists", 409, "Path already exists")
+                    }
+                } else if (!f.mkdirs()) {
                     throw StorageRpcException("storage_error", 400, "Failed to create directory")
                 }
                 entryJson(f, norm)
@@ -220,11 +225,17 @@ class StorageRpcHandler(private val context: Context) {
 
             "fs.rename" -> {
                 val (srcNorm, src) = resolve(params.getString("path"))
-                val newName = params.getString("new_name")
-                if (newName.isEmpty() || '/' in newName || newName == ".." || newName == ".") {
+                if (!src.exists()) throw StorageRpcException("not_found", 404, "Not found")
+                val newName = params.getString("new_name").trim()
+                if (newName.isEmpty() || '/' in newName || '\\' in newName || newName == ".." || newName == ".") {
                     throw StorageRpcException("bad_request", 400, "Invalid filename")
                 }
+                val overwrite = params.optBoolean("overwrite", false)
                 val dst = File(src.parentFile, newName)
+                if (dst.exists()) {
+                    if (!overwrite) throw StorageRpcException("exists", 409, "Destination already exists")
+                    dst.deleteRecursively()
+                }
                 if (!src.renameTo(dst)) throw StorageRpcException("storage_error", 400, "Rename failed")
                 val parentVp = srcNorm.substringBeforeLast('/', "")
                 val dstNorm = if (parentVp.isEmpty()) newName else "$parentVp/$newName"
@@ -234,8 +245,18 @@ class StorageRpcHandler(private val context: Context) {
             "fs.move" -> {
                 val (_, src) = resolve(params.getString("src"))
                 val (dstNorm, dst) = resolve(params.getString("dst"))
+                if (!src.exists()) throw StorageRpcException("not_found", 404, "Not found")
+                val srcCanon = src.canonicalFile
+                val dstCanon = dst.canonicalFile
+                if (dstCanon == srcCanon || dstCanon.path.startsWith(srcCanon.path + File.separator)) {
+                    throw StorageRpcException("bad_request", 400, "Cannot move folder into itself")
+                }
+                val overwrite = params.optBoolean("overwrite", false)
                 dst.parentFile?.mkdirs()
-                if (dst.exists()) dst.deleteRecursively()
+                if (dst.exists()) {
+                    if (!overwrite) throw StorageRpcException("exists", 409, "Destination already exists")
+                    dst.deleteRecursively()
+                }
                 if (!src.renameTo(dst)) {
                     src.copyRecursively(dst, overwrite = true)
                     src.deleteRecursively()
@@ -246,16 +267,43 @@ class StorageRpcHandler(private val context: Context) {
             "fs.copy" -> {
                 val (_, src) = resolve(params.getString("src"))
                 val (dstNorm, dst) = resolve(params.getString("dst"))
+                if (!src.exists()) throw StorageRpcException("not_found", 404, "Not found")
+                val overwrite = params.optBoolean("overwrite", false)
                 dst.parentFile?.mkdirs()
-                src.copyRecursively(dst, overwrite = params.optBoolean("overwrite", false))
+                if (dst.exists() && !overwrite) {
+                    throw StorageRpcException("exists", 409, "Destination already exists")
+                }
+                src.copyRecursively(dst, overwrite = overwrite)
                 entryJson(dst, dstNorm)
             }
 
             "fs.delete" -> {
                 val (norm, f) = resolve(params.getString("path"))
+                if ('/' !in norm) throw StorageRpcException("permission_denied", 403, "Cannot delete a top-level storage root")
                 if (!f.exists()) throw StorageRpcException("not_found", 404, "Not found")
-                if (!f.deleteRecursively()) throw StorageRpcException("storage_error", 400, "Delete failed")
-                JSONObject().put("deleted", norm)
+                val toTrash = params.optBoolean("to_trash", true)
+                val rootId = norm.substringBefore('/')
+                val rootDir = roots().firstOrNull { it.first == rootId }?.second?.canonicalFile
+                if (toTrash && rootDir != null && !norm.startsWith("$rootId/.noborders_trash/")) {
+                    val trashDir = File(rootDir, ".noborders_trash")
+                    trashDir.mkdirs()
+                    val ext = if (f.extension.isEmpty() || f.isDirectory) "" else ".${f.extension}"
+                    val stem = if (f.isDirectory || f.extension.isEmpty()) f.name else f.nameWithoutExtension
+                    var candidate = File(trashDir, f.name)
+                    var counter = 2
+                    while (candidate.exists()) {
+                        candidate = File(trashDir, "$stem ($counter)$ext")
+                        counter++
+                    }
+                    if (!f.renameTo(candidate)) {
+                        f.copyRecursively(candidate, overwrite = true)
+                        f.deleteRecursively()
+                    }
+                    JSONObject().put("deleted", norm).put("trashed_to", candidate.name)
+                } else {
+                    if (!f.deleteRecursively()) throw StorageRpcException("storage_error", 400, "Delete failed")
+                    JSONObject().put("deleted", norm)
+                }
             }
 
             "fs.search" -> {

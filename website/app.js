@@ -32,6 +32,7 @@
 
   let lastRenderedKey = '';
   let heroScrollRaf = null;
+  let heroAutoExpectedY = null;
   let lastDownwardInputAt = 0;
   let touchStartY = null;
   let touchStartScrollY = 0;
@@ -63,6 +64,37 @@
 
   const clamp01 = (v) => Math.min(1, Math.max(0, v));
 
+  // Frequency tracker (07: the more it's used, the less it should animate)
+  const interactionFreq = {};
+  function recordFreq(key, threshold = 3) {
+    interactionFreq[key] = (interactionFreq[key] || 0) + 1;
+    const isFast = interactionFreq[key] > threshold;
+    document.body.classList.toggle('site-fast-nav', isFast);
+    return isFast;
+  }
+
+  // Pulse to confirm (01) + Crossfade icons with blur (03)
+  function confirmPillButton(btn, label = 'Copied') {
+    if (!btn) return;
+    if (!btn.dataset.origHtml) btn.dataset.origHtml = btn.innerHTML;
+    if (btn._confirmTimer) clearTimeout(btn._confirmTimer);
+    btn.classList.remove('is-confirmed');
+    void btn.offsetWidth;
+    btn.classList.add('is-confirmed');
+    btn.innerHTML =
+      `<span class="site-icon-swap">` +
+      `<svg class="site-check-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>` +
+      `<span>${label}</span>` +
+      `</span>`;
+    btn._confirmTimer = setTimeout(() => {
+      btn.classList.remove('is-confirmed');
+      if (btn.dataset.origHtml !== undefined) {
+        btn.innerHTML = `<span class="site-icon-swap">${btn.dataset.origHtml}</span>`;
+      }
+      btn._confirmTimer = null;
+    }, 1500);
+  }
+
   // Toast helper
   let toastTimer = null;
   function showToast(message) {
@@ -75,18 +107,30 @@
     }, 2200);
   }
 
-  // Menu Drawer open / close
+  // Menu Drawer open / close (02 Expand from trigger origin + 06 Stage background)
   let lastFocusedEl = null;
+  function syncDrawerOrigin() {
+    if (!menuDrawer || !menuOpenBtn) return;
+    const r = menuOpenBtn.getBoundingClientRect();
+    if (r.width > 0) {
+      menuDrawer.style.setProperty('--drawer-ox', `${Math.round(r.left + r.width / 2)}px`);
+      menuDrawer.style.setProperty('--drawer-oy', `${Math.round(r.top + r.height / 2)}px`);
+    }
+  }
   function setMenuOpen(open) {
     if (!menuDrawer || !menuOpenBtn) return;
     if (open) {
+      syncDrawerOrigin();
       lastFocusedEl = document.activeElement;
+      document.body.classList.add('has-drawer');
       menuDrawer.classList.add('is-open');
       menuDrawer.setAttribute('aria-hidden', 'false');
       menuOpenBtn.setAttribute('aria-expanded', 'true');
       document.body.style.overflow = 'hidden';
       menuCloseBtn?.focus();
     } else {
+      syncDrawerOrigin();
+      document.body.classList.remove('has-drawer');
       menuDrawer.classList.remove('is-open');
       menuDrawer.setAttribute('aria-hidden', 'true');
       menuOpenBtn.setAttribute('aria-expanded', 'false');
@@ -207,6 +251,7 @@
       window.cancelAnimationFrame(heroScrollRaf);
       heroScrollRaf = null;
     }
+    heroAutoExpectedY = null;
   }
 
   function startHeroAutoScroll(targetY, durationMs, useFastBreakEase = true) {
@@ -215,12 +260,21 @@
       return;
     }
     cancelHeroScroll();
+    const maxScrollY = Math.max(0, document.documentElement.scrollHeight - (window.innerHeight || 900));
+    const boundedTargetY = Math.min(targetY, maxScrollY);
     const startY = window.scrollY || window.pageYOffset;
-    const delta = targetY - startY;
+    const delta = boundedTargetY - startY;
     if (Math.abs(delta) < 2) return;
+    heroAutoExpectedY = startY;
     let startTime = null;
 
     function step(timestamp) {
+      const currentY = window.scrollY || window.pageYOffset;
+      if (heroAutoExpectedY !== null && Math.abs(currentY - heroAutoExpectedY) > 24) {
+        heroScrollRaf = null;
+        heroAutoExpectedY = null;
+        return;
+      }
       if (startTime === null) startTime = timestamp;
       const elapsed = timestamp - startTime;
       const t = clamp01(elapsed / durationMs);
@@ -228,12 +282,15 @@
       const eased = useFastBreakEase
         ? 0.42 * t + 0.58 * sineEase
         : 0.35 * t + 0.65 * sineEase;
-      window.scrollTo({ top: startY + delta * clamp01(eased), behavior: 'instant' });
+      const nextY = startY + delta * clamp01(eased);
+      heroAutoExpectedY = nextY;
+      window.scrollTo({ top: nextY, behavior: 'instant' });
       updateOnScroll();
       if (t < 1) {
         heroScrollRaf = window.requestAnimationFrame(step);
       } else {
         heroScrollRaf = null;
+        heroAutoExpectedY = null;
       }
     }
 
@@ -369,8 +426,9 @@
     });
   });
 
-  // Step-by-step Install Guide switcher
+  // Step-by-step Install Guide switcher (07 frequency-aware + 05 mask reveal)
   function selectGuide(platform) {
+    recordFreq('install_tab', 3);
     installTabs.forEach((tab) => {
       const active = tab.dataset.guide === platform;
       tab.classList.toggle('is-active', active);
@@ -397,7 +455,7 @@
     });
   });
 
-  // FAQ Accordion
+  // FAQ Accordion (02 Expand same card height + 03 crossfade toggle + 07 frequency aware)
   if (faqList) {
     faqList.addEventListener('click', (event) => {
       const btn = event.target.closest('.faq-q');
@@ -407,18 +465,36 @@
       const toggle = btn.querySelector('.faq-toggle');
       if (!item || !answer) return;
 
+      const isFast = recordFreq('faq_toggle', 3);
+      const startH = (!reducedMotion && !isFast) ? item.getBoundingClientRect().height : 0;
       const isOpen = item.classList.toggle('is-open');
       btn.setAttribute('aria-expanded', String(isOpen));
       answer.hidden = !isOpen;
-      if (toggle) toggle.textContent = isOpen ? '−' : '+';
+      if (toggle) {
+        toggle.textContent = isOpen ? '−' : '+';
+        toggle.classList.remove('is-swapping');
+        void toggle.offsetWidth;
+        toggle.classList.add('is-swapping');
+      }
+      if (startH > 0) {
+        const endH = item.getBoundingClientRect().height;
+        if (Math.abs(endH - startH) > 2) {
+          item.style.height = `${startH}px`;
+          void item.offsetHeight;
+          item.style.height = `${endH}px`;
+          clearTimeout(item._hTimer);
+          item._hTimer = setTimeout(() => { item.style.height = ''; }, 260);
+        }
+      }
     });
   }
 
-  // Copy CLI / build commands
+  // Copy CLI / build commands (01 Pulse to confirm + check draws)
   copyBtns.forEach((btn) => {
     btn.addEventListener('click', async () => {
       const cmd = btn.dataset.copy;
       if (!cmd) return;
+      confirmPillButton(btn, 'Copied');
       try {
         await navigator.clipboard.writeText(cmd);
         showToast(`Copied: ${cmd}`);
@@ -427,6 +503,29 @@
       }
     });
   });
+
+  // 04 Rubber-band past bounds inside drawer / horizontal rails on touch or wheel overflow
+  if (menuDrawer && !reducedMotion) {
+    let drawerPullY = 0;
+    let drawerTimer = null;
+    const grid = menuDrawer.querySelector('.menu-drawer-grid');
+    if (grid) {
+      grid.style.transition = 'transform 0.3s cubic-bezier(0.22, 1.28, 0.36, 1)';
+      menuDrawer.addEventListener('wheel', (e) => {
+        if (!menuDrawer.classList.contains('is-open')) return;
+        const atTop = menuDrawer.scrollTop <= 0 && e.deltaY < 0;
+        const atBottom = menuDrawer.scrollTop + menuDrawer.clientHeight >= menuDrawer.scrollHeight - 1 && e.deltaY > 0;
+        if (!atTop && !atBottom) return;
+        drawerPullY = Math.max(-16, Math.min(16, drawerPullY * 0.7 + Math.sign(-e.deltaY) * 6));
+        grid.style.transform = `translate3d(0, ${drawerPullY.toFixed(1)}px, 0)`;
+        clearTimeout(drawerTimer);
+        drawerTimer = setTimeout(() => {
+          drawerPullY = 0;
+          grid.style.transform = '';
+        }, 95);
+      }, { passive: true });
+    }
+  }
 
   // Reveal animations via IntersectionObserver
   const revealTargets = document.querySelectorAll('.observe-reveal');

@@ -201,6 +201,14 @@ async def test_e2e_lan_hotspot_bidirectional_and_webdav(tmp_path: Path):
             ) as r:
                 assert r.status == 206
                 assert await r.read() == big_blob[1048000 : 2200000 + 1]
+
+            # WebDAV DELETE safely moves deleted items to Trash rather than destroying permanently
+            phone_trash = tmp_path / "phone_trash"
+            agent.storage.trash_dir = phone_trash
+            async with session.delete(f"{dav_base}/internal/finder_renamed.txt") as r:
+                assert r.status == 204
+            assert not (phone_root / "finder_renamed.txt").exists()
+            assert (phone_trash / "finder_renamed.txt").exists()
     finally:
         await agent.stop()
         await hub.stop()
@@ -303,6 +311,40 @@ async def test_e2e_cross_network_relay_and_security_isolation(tmp_path: Path):
                 clip_msg = json.loads(await ws.receive_str())
                 assert clip_msg["event"] == "clipboard.changed"
                 assert clip_msg["data"]["entry"]["text"] == "cross-wifi clipboard!"
+
+            # Forged/unauthenticated mac_register targeting active mac_id is rejected without kicking HomeMac
+            from noborders.core.crypto import generate_ecdh_keypair, sign_p256
+            import time as _time
+
+            evil_priv, evil_pub = generate_ecdh_keypair()
+            async with session.ws_connect(f"{relay_url}/ws/relay") as attacker_ws:
+                chal = json.loads(await attacker_ws.receive_str())
+                assert chal["type"] == "relay_challenge"
+                ts = int(_time.time())
+                bad_sig = sign_p256(evil_priv, f"noborders-relay-register-v1:{mac_id}:{chal['nonce']}:{ts}".encode())
+                await attacker_ws.send_str(
+                    json.dumps(
+                        {
+                            "type": "mac_register",
+                            "device_id": mac_id,
+                            "device_name": "EvilFake",
+                            "ecdh_public_b64": evil_pub,
+                            "ts": ts,
+                            "sig_b64": bad_sig,
+                        }
+                    )
+                )
+                closed_msg = await attacker_ws.receive(timeout=5.0)
+                assert closed_msg.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED)
+            assert hub.relay_client is not None and hub.relay_client.connected
+
+            # Streaming >2 MB HTTP upload proxied over Relay without hitting memory buffering limit
+            relay_blob = (b"RelayStreamChunk!" * 160_000)[:2_500_000]
+            rform = aiohttp.FormData()
+            rform.add_field("file", relay_blob, filename="relay_streamed.bin")
+            async with session.post(f"{relay_url}/r/{mac_id}/api/mac/fs/upload?dir=home", headers=hdrs, data=rform) as r:
+                assert r.status == 200
+            assert (mac_root / "relay_streamed.bin").read_bytes() == relay_blob
     finally:
         await agent.stop()
         await hub.stop()

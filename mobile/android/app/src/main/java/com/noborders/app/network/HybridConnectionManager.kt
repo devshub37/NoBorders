@@ -3,6 +3,8 @@ package com.noborders.app.network
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaScannerConnection
@@ -16,8 +18,10 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.util.Base64
 import android.util.LruCache
+import androidx.core.content.FileProvider
 import com.noborders.app.crypto.CryptoManager
 import com.noborders.app.storage.StorageRpcException
 import com.noborders.app.storage.StorageRpcHandler
@@ -25,7 +29,10 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okhttp3.*
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import okio.BufferedSink
@@ -37,6 +44,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.lang.ref.WeakReference
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -85,6 +93,31 @@ data class ConnectionState(
     val readonly: Boolean = false
 )
 
+data class AppUpdateState(
+    val currentVersion: String,
+    val currentVersionCode: Long,
+    val checking: Boolean = false,
+    val updateAvailable: Boolean = false,
+    val latestVersion: String? = null,
+    val latestVersionCode: Long? = null,
+    val downloadUrl: String? = null,
+    val sha256: String? = null,
+    val releaseNotesUrl: String? = null,
+    val downloading: Boolean = false,
+    val progress: Float = 0f,
+    val readyApkPath: String? = null,
+    val statusMessage: String? = null,
+    val errorMessage: String? = null
+)
+
+private data class ParsedAppUpdate(
+    val latestVersion: String,
+    val latestVersionCode: Long?,
+    val downloadUrl: String?,
+    val sha256: String?,
+    val releaseNotesUrl: String?
+)
+
 private data class TreeUploadFile(
     val uri: Uri,
     val relativePath: String,
@@ -99,6 +132,12 @@ class HybridConnectionManager private constructor(private val context: Context) 
         private const val KEY_DEVICE_ID = "device_id"
         private const val CHUNK_SIZE = 1_048_576
         private const val SLIDING_CONCURRENCY = 6
+        private const val UPDATE_MANIFEST_URL =
+            "https://github.com/devshub37/NoBorders/releases/latest/download/noborders-release.json"
+        private const val UPDATE_RELEASES_API_URL =
+            "https://api.github.com/repos/devshub37/NoBorders/releases/latest"
+        private const val UPDATE_CACHE_DIR = "updates"
+        private const val UPDATE_APK_FILENAME = "NoBorders-update.apk"
 
         @Volatile private var instance: HybridConnectionManager? = null
         fun get(context: Context): HybridConnectionManager =
@@ -126,6 +165,13 @@ class HybridConnectionManager private constructor(private val context: Context) 
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .build()
+
+    private val updateCheckClient = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .build()
+
+    private val updateCheckMutex = Mutex()
 
     @Volatile private var cachedPinnedTransfer: Pair<String, OkHttpClient>? = null
     @Volatile private var cachedPinnedWs: Pair<String, OkHttpClient>? = null
@@ -157,9 +203,16 @@ class HybridConnectionManager private constructor(private val context: Context) 
     private val _clipboardHistory = MutableStateFlow<List<ClipboardItem>>(emptyList())
     val clipboardHistory: StateFlow<List<ClipboardItem>> = _clipboardHistory
 
+    private val _updateState = MutableStateFlow(createInitialUpdateState())
+    val updateState: StateFlow<AppUpdateState> = _updateState
+
     init {
         loadAndMigrateHosts()
         _state.value = loadInitialState()
+        scope.launch {
+            delay(2000L)
+            runCatching { checkForAppUpdate(force = false) }
+        }
     }
 
     private fun JSONObject.optCleanString(key: String, fallback: String = ""): String {
@@ -1778,6 +1831,35 @@ class HybridConnectionManager private constructor(private val context: Context) 
         }
     }
 
+    private suspend fun resolveUploadTargetDir(targetMacDir: String): String {
+        val trimmed = targetMacDir.trim().trim('/')
+        if (trimmed.isNotEmpty()) return trimmed
+        return try {
+            val res = callMac("fs.list", JSONObject().put("path", ""))
+            val arr = res.optJSONArray("entries")
+            var downloadsRoot: String? = null
+            var firstWritableRoot: String? = null
+            var firstRoot: String? = null
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val p = obj.optString("path", "").trim().trim('/')
+                    if (p.isEmpty()) continue
+                    if (firstRoot == null) firstRoot = p
+                    val ro = obj.optBoolean("readonly", false)
+                    if (!ro && firstWritableRoot == null) firstWritableRoot = p
+                    if (!ro && p.equals("downloads", ignoreCase = true)) {
+                        downloadsRoot = p
+                        break
+                    }
+                }
+            }
+            downloadsRoot ?: firstWritableRoot ?: firstRoot ?: "downloads"
+        } catch (_: Exception) {
+            "downloads"
+        }
+    }
+
     private suspend fun uploadSingleFile(
         uri: Uri,
         displayName: String,
@@ -1800,7 +1882,7 @@ class HybridConnectionManager private constructor(private val context: Context) 
             "upload_${System.currentTimeMillis()}"
         }
         val rel = if (cleanParts.isEmpty()) safeBaseName else cleanParts.joinToString("/")
-        val destFolder = targetMacDir.ifEmpty { "downloads" }
+        val destFolder = resolveUploadTargetDir(targetMacDir)
 
         val lanBase = activeLanHttpBase
         val token = activeHost()?.authToken
@@ -2306,6 +2388,593 @@ class HybridConnectionManager private constructor(private val context: Context) 
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 cm.setPrimaryClip(ClipData.newPlainText("NoBorders", text))
             } catch (_: Exception) {}
+        }
+    }
+
+    private fun readCurrentAppVersion(): Pair<String, Long> {
+        return try {
+            val pm = context.packageManager
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(context.packageName, 0)
+            }
+            val verName = info.versionName
+                ?.trim()
+                ?.removePrefix("v")
+                ?.removePrefix("V")
+                ?.takeIf { it.isNotBlank() }
+                ?: "0.3.0"
+            val verCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                info.versionCode.toLong()
+            }
+            verName to verCode
+        } catch (_: Exception) {
+            "0.3.0" to 300L
+        }
+    }
+
+    private fun createInitialUpdateState(): AppUpdateState {
+        val (ver, code) = readCurrentAppVersion()
+        return AppUpdateState(currentVersion = ver, currentVersionCode = code)
+    }
+
+    private fun isLocalOrPrivateHost(host: String): Boolean {
+        val clean = host.trim().lowercase(Locale.ROOT).trim('[', ']')
+        if (clean == "localhost" || clean == "127.0.0.1" || clean == "::1" || clean.endsWith(".local")) {
+            return true
+        }
+        val parts = clean.split('.')
+        if (parts.size == 4) {
+            val octets = parts.map { it.toIntOrNull() ?: return false }
+            if (octets.any { it !in 0..255 }) return false
+            val a = octets[0]
+            val b = octets[1]
+            return a == 10 ||
+                (a == 172 && b in 16..31) ||
+                (a == 192 && b == 168) ||
+                (a == 169 && b == 254) ||
+                a == 127
+        }
+        return false
+    }
+
+    private fun isSameHttpOrigin(urlA: String, urlB: String): Boolean {
+        val a = urlA.trim().toHttpUrlOrNull() ?: return false
+        val b = urlB.trim().toHttpUrlOrNull() ?: return false
+        return a.scheme.equals(b.scheme, ignoreCase = true) &&
+            a.host.equals(b.host, ignoreCase = true) &&
+            a.port == b.port
+    }
+
+    private fun isValidUpdateDownloadUrl(rawUrl: String): Boolean {
+        val httpUrl = rawUrl.trim().toHttpUrlOrNull() ?: return false
+        if (httpUrl.scheme.equals("https", ignoreCase = true) && httpUrl.host.isNotBlank()) {
+            return true
+        }
+        if (httpUrl.scheme.equals("http", ignoreCase = true) &&
+            httpUrl.encodedPath == "/download/NoBorders.apk"
+        ) {
+            val activeLan = activeLanHttpBase?.trimEnd('/')
+            val matchesActive = !activeLan.isNullOrBlank() && isSameHttpOrigin(rawUrl, activeLan)
+            val matchesSavedLan = _savedHosts.value.any { host ->
+                host.lanUrls.any { isSameHttpOrigin(rawUrl, it) }
+            }
+            return matchesActive || matchesSavedLan || isLocalOrPrivateHost(httpUrl.host)
+        }
+        return false
+    }
+
+    private fun parseSemverParts(raw: String): Pair<List<Int>, String> {
+        val cleaned = raw.trim().removePrefix("v").removePrefix("V").trim()
+        if (cleaned.isEmpty()) return listOf(0, 0, 0) to ""
+        val dashIdx = cleaned.indexOf('-')
+        val core = if (dashIdx >= 0) cleaned.substring(0, dashIdx) else cleaned
+        val pre = if (dashIdx >= 0) cleaned.substring(dashIdx + 1).trim().lowercase(Locale.ROOT) else ""
+        val numRegex = Regex("^(\\d+)")
+        val nums = core.split('.').map { seg ->
+            numRegex.find(seg.trim())?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        }.toMutableList()
+        while (nums.size < 3) nums.add(0)
+        return nums to pre
+    }
+
+    private fun isNewerVersion(current: String, candidate: String): Boolean {
+        val cleanCand = candidate.trim().removePrefix("v").removePrefix("V").trim()
+        if (cleanCand.isEmpty()) return false
+        val (curNums, curPre) = parseSemverParts(current)
+        val (candNums, candPre) = parseSemverParts(cleanCand)
+        val count = maxOf(curNums.size, candNums.size)
+        for (i in 0 until count) {
+            val curPart = curNums.getOrElse(i) { 0 }
+            val candPart = candNums.getOrElse(i) { 0 }
+            if (candPart != curPart) {
+                return candPart > curPart
+            }
+        }
+        if (curPre.isNotEmpty() && candPre.isEmpty()) return true
+        if (curPre.isEmpty() && candPre.isNotEmpty()) return false
+        return candPre > curPre
+    }
+
+    private fun extractAssetFields(
+        assetObj: JSONObject?,
+        lanBase: String? = null
+    ): Triple<String?, String?, Long?> {
+        if (assetObj == null) return Triple(null, null, null)
+        val rawUrl = assetObj.optCleanString("url").trim().ifBlank { null }
+        val resolvedUrl = when {
+            rawUrl == null -> null
+            rawUrl.startsWith("/") && !lanBase.isNullOrBlank() -> "${lanBase.trimEnd('/')}$rawUrl"
+            else -> rawUrl
+        }
+        val validUrl = resolvedUrl?.takeIf { isValidUpdateDownloadUrl(it) }
+        val sha = assetObj.optCleanString("sha256").trim().lowercase(Locale.ROOT).ifBlank { null }
+        val vc = if (assetObj.has("version_code") && !assetObj.isNull("version_code")) {
+            assetObj.optLong("version_code", -1L).takeIf { it > 0L }
+        } else {
+            null
+        }
+        return Triple(validUrl, sha, vc)
+    }
+
+    private fun parseManifestUpdate(body: String): ParsedAppUpdate? {
+        val root = JSONObject(body)
+        val version = root.optCleanString("version")
+            .ifBlank { root.optCleanString("tag") }
+            .trim()
+            .removePrefix("v")
+            .removePrefix("V")
+        if (version.isBlank()) return null
+        val notesUrl = root.optCleanString("release_notes_url").ifBlank { null }
+        val androidAsset = root.optJSONObject("assets")?.optJSONObject("android")
+        val (url, sha, vc) = extractAssetFields(androidAsset)
+        return ParsedAppUpdate(version, vc, url, sha, notesUrl)
+    }
+
+    private fun parseGitHubReleaseUpdate(body: String): ParsedAppUpdate? {
+        val root = JSONObject(body)
+        val version = root.optCleanString("tag_name")
+            .trim()
+            .removePrefix("v")
+            .removePrefix("V")
+        if (version.isBlank()) return null
+        val notesUrl = root.optCleanString("html_url").ifBlank { null }
+        val assets = root.optJSONArray("assets")
+        var matched: JSONObject? = null
+        if (assets != null) {
+            for (i in 0 until assets.length()) {
+                val item = assets.optJSONObject(i) ?: continue
+                val name = item.optCleanString("name")
+                if (name == "NoBorders.apk") {
+                    matched = item
+                    break
+                }
+                if (matched == null && name.equals("NoBorders.apk", ignoreCase = true)) {
+                    matched = item
+                }
+            }
+        }
+        val rawUrl = matched?.optCleanString("browser_download_url")?.trim()?.ifBlank { null }
+        val validUrl = rawUrl?.takeIf { isValidUpdateDownloadUrl(it) }
+        val digest = matched?.optCleanString("digest")?.trim().orEmpty()
+        val sha = if (digest.startsWith("sha256:", ignoreCase = true)) {
+            digest.substringAfter(':').trim().lowercase(Locale.ROOT).ifBlank { null }
+        } else {
+            null
+        }
+        return ParsedAppUpdate(version, null, validUrl, sha, notesUrl)
+    }
+
+    private fun parseLanHostUpdate(body: String, lanBase: String): ParsedAppUpdate? {
+        val root = JSONObject(body)
+        val version = root.optCleanString("latest_version")
+            .ifBlank { root.optCleanString("version") }
+            .trim()
+            .removePrefix("v")
+            .removePrefix("V")
+        if (version.isBlank()) return null
+        val notesUrl = root.optCleanString("release_notes_url").ifBlank { null }
+        val androidAsset = root.optJSONObject("asset")
+            ?: root.optJSONObject("assets")?.optJSONObject("android")
+        val (url, sha, vc) = extractAssetFields(androidAsset, lanBase)
+        return ParsedAppUpdate(version, vc, url, sha, notesUrl)
+    }
+
+    private fun fetchUpdatePayload(
+        httpClient: OkHttpClient,
+        url: String,
+        headers: Map<String, String> = emptyMap()
+    ): String {
+        val builder = Request.Builder().url(url)
+        for ((k, v) in headers) {
+            builder.header(k, v)
+        }
+        httpClient.newCall(builder.build()).execute().use { resp ->
+            val bodyStr = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("HTTP ${resp.code}")
+            }
+            if (bodyStr.isBlank()) {
+                throw IllegalStateException("Empty response")
+            }
+            return bodyStr
+        }
+    }
+
+    private fun fileSha256Hex(file: File): String? {
+        return try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { ins ->
+                val buf = ByteArray(65536)
+                while (true) {
+                    val n = ins.read(buf)
+                    if (n <= 0) break
+                    digest.update(buf, 0, n)
+                }
+            }
+            digest.digest().joinToString("") { "%02x".format(it) }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun refreshInstallPermissionState() {
+        val st = _updateState.value
+        val readyPath = st.readyApkPath ?: return
+        val readyFile = File(readyPath)
+        if (!readyFile.isFile || readyFile.length() <= 0L) {
+            _updateState.value = st.copy(readyApkPath = null, progress = 0f)
+            return
+        }
+        val canInstall = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+            context.packageManager.canRequestPackageInstalls()
+        if (canInstall && st.statusMessage == "Allow app installs in Settings, then tap Install") {
+            val verLabel = st.latestVersion?.let { "v$it " } ?: ""
+            _updateState.value = st.copy(
+                statusMessage = "Update ${verLabel}ready to install",
+                errorMessage = null
+            )
+        }
+    }
+
+    suspend fun checkForAppUpdate(force: Boolean = false) = withContext(Dispatchers.IO) {
+        if (_updateState.value.downloading) return@withContext
+        updateCheckMutex.withLock {
+            if (_updateState.value.downloading) return@withContext
+            val (curVer, curCode) = readCurrentAppVersion()
+            _updateState.value = _updateState.value.copy(
+                currentVersion = curVer,
+                currentVersionCode = curCode,
+                checking = true,
+                errorMessage = null,
+                statusMessage = if (force) "Checking for updates…" else _updateState.value.statusMessage
+            )
+
+            var parsed: ParsedAppUpdate? = null
+            var lastError: String? = null
+            val baseHeaders = mapOf("User-Agent" to "NoBorders/$curVer (Android)")
+
+            try {
+                val manifestBody = fetchUpdatePayload(updateCheckClient, UPDATE_MANIFEST_URL, baseHeaders)
+                parsed = parseManifestUpdate(manifestBody)
+                    ?: throw IllegalStateException("Invalid release manifest")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e.message ?: "Manifest check failed"
+            }
+
+            if (parsed == null) {
+                try {
+                    val apiHeaders = baseHeaders + ("Accept" to "application/vnd.github+json")
+                    val apiBody = fetchUpdatePayload(updateCheckClient, UPDATE_RELEASES_API_URL, apiHeaders)
+                    parsed = parseGitHubReleaseUpdate(apiBody)
+                        ?: throw IllegalStateException("Invalid GitHub release payload")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastError = e.message ?: lastError ?: "Release check failed"
+                }
+            }
+
+            if (parsed == null) {
+                val lanBase = activeLanHttpBase?.trimEnd('/')
+                val token = activeHost()?.authToken
+                if (!lanBase.isNullOrBlank() && !token.isNullOrBlank()) {
+                    try {
+                        val forceFlag = if (force) "&force=1" else ""
+                        val lanCheckUrl =
+                            "$lanBase/api/app/update/check?platform=android&current_version=${Uri.encode(curVer)}$forceFlag"
+                        val lanHeaders = baseHeaders + ("Authorization" to "Bearer $token")
+                        val lanBody = fetchUpdatePayload(pinnedClientForCurrentHost(), lanCheckUrl, lanHeaders)
+                        parsed = parseLanHostUpdate(lanBody, lanBase)
+                            ?: throw IllegalStateException("Invalid host update payload")
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        lastError = e.message ?: lastError ?: "Host update check failed"
+                    }
+                }
+            }
+
+            if (parsed == null) {
+                val prev = _updateState.value
+                _updateState.value = prev.copy(
+                    currentVersion = curVer,
+                    currentVersionCode = curCode,
+                    checking = false,
+                    statusMessage = if (force) null else prev.statusMessage,
+                    errorMessage = if (force) "Unable to check for updates (${lastError ?: "offline"})" else null
+                )
+                return@withContext
+            }
+
+            val versionCodeNewer = parsed.latestVersionCode != null && parsed.latestVersionCode > curCode
+            val semverNewer = isNewerVersion(curVer, parsed.latestVersion)
+            val versionIsNewer = versionCodeNewer || semverNewer
+            val hasDownload = !parsed.downloadUrl.isNullOrBlank()
+            val updateAvailable = versionIsNewer && hasDownload
+
+            val updatesDir = File(context.cacheDir, UPDATE_CACHE_DIR)
+            val cachedApk = File(updatesDir, UPDATE_APK_FILENAME)
+            var readyPath: String? = null
+
+            if (!updateAvailable) {
+                runCatching {
+                    cachedApk.delete()
+                    File(updatesDir, "$UPDATE_APK_FILENAME.part").delete()
+                }
+            } else {
+                val prev = _updateState.value
+                val sameTarget = prev.readyApkPath == cachedApk.absolutePath &&
+                    prev.downloadUrl == parsed.downloadUrl &&
+                    prev.latestVersion == parsed.latestVersion
+                if (sameTarget && cachedApk.isFile && cachedApk.length() > 0L) {
+                    val expectedSha = parsed.sha256
+                    val shaMatches = expectedSha.isNullOrBlank() ||
+                        fileSha256Hex(cachedApk)?.equals(expectedSha, ignoreCase = true) == true
+                    if (shaMatches) {
+                        readyPath = cachedApk.absolutePath
+                    }
+                }
+            }
+
+            val status = when {
+                readyPath != null -> "Update v${parsed.latestVersion} ready to install"
+                updateAvailable -> "Update v${parsed.latestVersion} available"
+                versionIsNewer && !hasDownload -> "v${parsed.latestVersion} released — APK not attached yet"
+                force -> "You're on the latest version (v$curVer)"
+                else -> null
+            }
+
+            _updateState.value = AppUpdateState(
+                currentVersion = curVer,
+                currentVersionCode = curCode,
+                checking = false,
+                updateAvailable = updateAvailable,
+                latestVersion = parsed.latestVersion,
+                latestVersionCode = parsed.latestVersionCode,
+                downloadUrl = parsed.downloadUrl,
+                sha256 = parsed.sha256,
+                releaseNotesUrl = parsed.releaseNotesUrl,
+                downloading = false,
+                progress = if (readyPath != null) 1f else 0f,
+                readyApkPath = readyPath,
+                statusMessage = status,
+                errorMessage = null
+            )
+        }
+    }
+
+    suspend fun downloadAndInstallUpdate(activityContext: Context) = withContext(Dispatchers.IO) {
+        val current = _updateState.value
+        if (current.downloading) return@withContext
+
+        val existingReady = current.readyApkPath?.let(::File)?.takeIf { it.isFile && it.length() > 0L }
+        if (existingReady != null) {
+            val expectedSha = current.sha256?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            val shaValid = expectedSha.isEmpty() ||
+                fileSha256Hex(existingReady)?.equals(expectedSha, ignoreCase = true) == true
+            if (shaValid) {
+                val weakAct = WeakReference(activityContext)
+                withContext(Dispatchers.Main) {
+                    installDownloadedApk(weakAct.get() ?: context)
+                }
+                return@withContext
+            } else {
+                existingReady.delete()
+                _updateState.value = _updateState.value.copy(readyApkPath = null, progress = 0f)
+            }
+        }
+
+        val url = current.downloadUrl?.trim().orEmpty()
+        if (url.isBlank() || !isValidUpdateDownloadUrl(url)) {
+            _updateState.value = _updateState.value.copy(
+                downloading = false,
+                progress = 0f,
+                errorMessage = "Invalid or missing APK download URL"
+            )
+            return@withContext
+        }
+
+        val updatesDir = File(context.cacheDir, UPDATE_CACHE_DIR).apply { mkdirs() }
+        val partFile = File(updatesDir, "$UPDATE_APK_FILENAME.part")
+        val finalFile = File(updatesDir, UPDATE_APK_FILENAME)
+        partFile.delete()
+
+        val weakAct = WeakReference(activityContext)
+        _updateState.value = _updateState.value.copy(
+            downloading = true,
+            progress = 0f,
+            readyApkPath = null,
+            statusMessage = "Downloading v${current.latestVersion ?: "update"}…",
+            errorMessage = null
+        )
+
+        try {
+            val lanBase = activeLanHttpBase?.trimEnd('/')
+            val token = activeHost()?.authToken
+            val isActiveLan = !lanBase.isNullOrBlank() && isSameHttpOrigin(url, lanBase)
+            val httpClient = if (isActiveLan && url.startsWith("https://", ignoreCase = true)) {
+                pinnedClientForCurrentHost()
+            } else {
+                transferClient
+            }
+            val reqBuilder = Request.Builder()
+                .url(url)
+                .header("User-Agent", "NoBorders/${current.currentVersion} (Android)")
+            if (isActiveLan && !token.isNullOrBlank()) {
+                reqBuilder.header("Authorization", "Bearer $token")
+            }
+
+            val digest = MessageDigest.getInstance("SHA-256")
+            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("Download failed (HTTP ${resp.code})")
+                }
+                val body = resp.body ?: throw IllegalStateException("Empty APK response")
+                val totalBytes = body.contentLength()
+                var downloaded = 0L
+                var lastPct = -1
+
+                FileOutputStream(partFile).use { fos ->
+                    val buf = ByteArray(65536)
+                    body.byteStream().use { ins ->
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val n = ins.read(buf)
+                            if (n <= 0) break
+                            fos.write(buf, 0, n)
+                            digest.update(buf, 0, n)
+                            downloaded += n
+                            if (totalBytes > 0L) {
+                                val frac = (downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                                val pct = (frac * 100f).toInt()
+                                if (pct != lastPct) {
+                                    lastPct = pct
+                                    _updateState.value = _updateState.value.copy(progress = frac)
+                                }
+                            }
+                        }
+                    }
+                    fos.flush()
+                }
+                if (downloaded <= 0L) {
+                    throw IllegalStateException("Downloaded APK is empty")
+                }
+            }
+
+            val expectedSha = current.sha256?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            if (expectedSha.isNotEmpty()) {
+                val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+                if (!actualSha.equals(expectedSha, ignoreCase = true)) {
+                    partFile.delete()
+                    throw IllegalStateException("APK SHA-256 verification failed")
+                }
+            }
+
+            if (finalFile.exists()) finalFile.delete()
+            if (!partFile.renameTo(finalFile)) {
+                partFile.copyTo(finalFile, overwrite = true)
+                partFile.delete()
+            }
+
+            _updateState.value = _updateState.value.copy(
+                downloading = false,
+                progress = 1f,
+                readyApkPath = finalFile.absolutePath,
+                statusMessage = "Update downloaded",
+                errorMessage = null
+            )
+
+            withContext(Dispatchers.Main) {
+                installDownloadedApk(weakAct.get() ?: context)
+            }
+        } catch (e: CancellationException) {
+            partFile.delete()
+            _updateState.value = _updateState.value.copy(
+                downloading = false,
+                progress = 0f,
+                statusMessage = null
+            )
+            throw e
+        } catch (e: Exception) {
+            partFile.delete()
+            _updateState.value = _updateState.value.copy(
+                downloading = false,
+                progress = 0f,
+                statusMessage = null,
+                errorMessage = e.message ?: "Update download failed"
+            )
+        }
+    }
+
+    fun installDownloadedApk(context: Context) {
+        val st = _updateState.value
+        val apkFile = st.readyApkPath?.let(::File)?.takeIf { it.isFile && it.length() > 0L }
+            ?: File(this.context.cacheDir, "$UPDATE_CACHE_DIR/$UPDATE_APK_FILENAME")
+                .takeIf { it.isFile && it.length() > 0L }
+        if (apkFile == null) {
+            _updateState.value = st.copy(
+                readyApkPath = null,
+                progress = 0f,
+                errorMessage = "Downloaded APK not found — tap Update to download again"
+            )
+            return
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !context.packageManager.canRequestPackageInstalls()
+        ) {
+            _updateState.value = st.copy(
+                readyApkPath = apkFile.absolutePath,
+                statusMessage = "Allow app installs in Settings, then tap Install",
+                errorMessage = null
+            )
+            val settingsIntent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.packageName}")
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            try {
+                context.startActivity(settingsIntent)
+            } catch (_: Exception) {
+                try {
+                    context.startActivity(
+                        Intent(Settings.ACTION_SECURITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                } catch (_: Exception) {
+                    _updateState.value = _updateState.value.copy(
+                        errorMessage = "Open Settings to allow unknown app installs for NoBorders"
+                    )
+                }
+            }
+            return
+        }
+
+        try {
+            val uri = FileProvider.getUriForFile(
+                this.context,
+                "${this.context.packageName}.fileprovider",
+                apkFile
+            )
+            val installIntent = Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(installIntent)
+            _updateState.value = st.copy(
+                readyApkPath = apkFile.absolutePath,
+                statusMessage = "Installer opened — confirm Update to finish",
+                errorMessage = null
+            )
+        } catch (e: Exception) {
+            _updateState.value = st.copy(
+                errorMessage = "Unable to launch APK installer: ${e.message ?: "unknown error"}"
+            )
         }
     }
 }

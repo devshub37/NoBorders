@@ -4,6 +4,30 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
+STANDALONE=0
+NO_INSTALL=0
+[[ "${NOBORDERS_STANDALONE:-0}" == "1" ]] && STANDALONE=1
+[[ "${NOBORDERS_NO_INSTALL:-0}" == "1" ]] && NO_INSTALL=1
+
+for arg in "$@"; do
+  case "$arg" in
+    --standalone)
+      STANDALONE=1
+      ;;
+    --no-install)
+      NO_INSTALL=1
+      ;;
+    -h|--help)
+      echo "Usage: $0 [--standalone] [--no-install]"
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $arg" >&2
+      exit 1
+      ;;
+  esac
+done
+
 if [[ ! -d .venv ]]; then
   python3 -m venv .venv
   .venv/bin/pip install -e .
@@ -23,20 +47,37 @@ echo "Generating NoBorders.app icon..."
 .venv/bin/python "$ROOT_DIR/noborders/mac/app/make_icon.py" "$RESOURCES_DIR/AppIcon.icns"
 
 echo "Compiling NoBorders native macOS app..."
-ARCH="$(uname -m)"
-swiftc -O -parse-as-library \
-  -target "${ARCH}-apple-macos13.0" \
-  -framework AppKit \
-  -framework SwiftUI \
-  -framework CoreImage \
-  -framework Combine \
-  "$ROOT_DIR/noborders/mac/app/NoBordersTheme.swift" \
-  "$ROOT_DIR/noborders/mac/app/NoBordersHubClient.swift" \
-  "$ROOT_DIR/noborders/mac/app/NoBordersViews.swift" \
-  "$ROOT_DIR/noborders/mac/app/NoBordersAppMain.swift" \
-  -o "$MACOS_DIR/NoBorders"
+SWIFT_FILES=(
+  "$ROOT_DIR/noborders/mac/app/NoBordersTheme.swift"
+  "$ROOT_DIR/noborders/mac/app/NoBordersHubClient.swift"
+  "$ROOT_DIR/noborders/mac/app/NoBordersViews.swift"
+  "$ROOT_DIR/noborders/mac/app/NoBordersAppMain.swift"
+)
+SWIFT_FRAMEWORKS=(-framework AppKit -framework SwiftUI -framework CoreImage -framework Combine)
+if command -v lipo >/dev/null 2>&1 \
+  && swiftc -O -parse-as-library -target "arm64-apple-macos13.0" "${SWIFT_FRAMEWORKS[@]}" "${SWIFT_FILES[@]}" -o "$MACOS_DIR/NoBorders-arm64" 2>/dev/null \
+  && swiftc -O -parse-as-library -target "x86_64-apple-macos13.0" "${SWIFT_FRAMEWORKS[@]}" "${SWIFT_FILES[@]}" -o "$MACOS_DIR/NoBorders-x86_64" 2>/dev/null; then
+  lipo -create "$MACOS_DIR/NoBorders-arm64" "$MACOS_DIR/NoBorders-x86_64" -output "$MACOS_DIR/NoBorders"
+  rm -f "$MACOS_DIR/NoBorders-arm64" "$MACOS_DIR/NoBorders-x86_64"
+else
+  rm -f "$MACOS_DIR/NoBorders-arm64" "$MACOS_DIR/NoBorders-x86_64"
+  ARCH="$(uname -m)"
+  swiftc -O -parse-as-library \
+    -target "${ARCH}-apple-macos13.0" \
+    "${SWIFT_FRAMEWORKS[@]}" \
+    "${SWIFT_FILES[@]}" \
+    -o "$MACOS_DIR/NoBorders"
+fi
 
-cat > "$CONTENTS/Info.plist" <<'EOF'
+RAW_VERSION="${NOBORDERS_VERSION_NAME:-}"
+if [[ -z "$RAW_VERSION" ]]; then
+  RAW_VERSION="$(.venv/bin/python -c "import re, pathlib; m=re.search(r'^version\\s*=\\s*\"([^\"]+)\"', pathlib.Path('pyproject.toml').read_text(), re.M); print(m.group(1) if m else '0.3.0')")"
+fi
+APP_VERSION="${RAW_VERSION#v}"
+APP_VERSION="${APP_VERSION#V}"
+BUNDLE_VERSION="${NOBORDERS_BUNDLE_VERSION:-5}"
+
+cat > "$CONTENTS/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -58,9 +99,9 @@ cat > "$CONTENTS/Info.plist" <<'EOF'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.3.0</string>
+  <string>${APP_VERSION}</string>
   <key>CFBundleVersion</key>
-  <string>3</string>
+  <string>${BUNDLE_VERSION}</string>
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
   <key>NSHighResolutionCapable</key>
@@ -71,7 +112,46 @@ cat > "$CONTENTS/Info.plist" <<'EOF'
 </plist>
 EOF
 
-.venv/bin/python - "$ROOT_DIR" "$RESOURCES_DIR/hub-config.json" <<'PY'
+if [[ "$STANDALONE" == "1" ]]; then
+  echo "Bundling standalone Python Hub via PyInstaller..."
+  if ! .venv/bin/python -m PyInstaller --version >/dev/null 2>&1; then
+    if python3 -m PyInstaller --version >/dev/null 2>&1; then
+      echo "Installing PyInstaller into .venv to match project dependencies..."
+    else
+      echo "Installing PyInstaller into .venv..."
+    fi
+    .venv/bin/pip install pyinstaller
+  fi
+
+  PYI_WORK="$ROOT_DIR/build/pyinstaller-work"
+  PYI_DIST="$ROOT_DIR/build/pyinstaller-dist"
+  rm -rf "$PYI_WORK" "$PYI_DIST"
+  mkdir -p "$PYI_WORK" "$PYI_DIST"
+
+  .venv/bin/python -m PyInstaller \
+    --onedir \
+    --noconfirm \
+    --clean \
+    --paths . \
+    --name NoBordersHub \
+    --collect-all noborders \
+    --collect-all aiohttp \
+    --collect-all cryptography \
+    --collect-all PIL \
+    --collect-all qrcode \
+    --add-data "noborders/web:noborders/web" \
+    --distpath "$PYI_DIST" \
+    --workpath "$PYI_WORK" \
+    --specpath "$PYI_WORK" \
+    "$ROOT_DIR/scripts/hub_entry.py"
+
+  rm -rf "$RESOURCES_DIR/hub"
+  mv "$PYI_DIST/NoBordersHub" "$RESOURCES_DIR/hub"
+  chmod +x "$RESOURCES_DIR/hub/NoBordersHub"
+  rm -rf "$PYI_WORK" "$PYI_DIST"
+  rmdir "$ROOT_DIR/build" 2>/dev/null || true
+else
+  .venv/bin/python - "$ROOT_DIR" "$RESOURCES_DIR/hub-config.json" <<'PY'
 import json
 import sys
 from pathlib import Path
@@ -86,14 +166,17 @@ cfg = {
 out.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
 PY
 
-mkdir -p "$HOME/.noborders"
-cp -f "$RESOURCES_DIR/hub-config.json" "$HOME/.noborders/hub-config.json"
+  if [[ "$NO_INSTALL" != "1" ]]; then
+    mkdir -p "$HOME/.noborders"
+    cp -f "$RESOURCES_DIR/hub-config.json" "$HOME/.noborders/hub-config.json"
+  fi
+fi
 
 if command -v codesign >/dev/null 2>&1; then
   codesign --force --deep --sign - "$APP_BUNDLE" >/dev/null 2>&1 || true
 fi
 
-if [[ "${1:-}" != "--no-install" && "${NOBORDERS_NO_INSTALL:-0}" != "1" && -w /Applications ]]; then
+if [[ "$NO_INSTALL" != "1" && -w /Applications ]]; then
   rm -rf "/Applications/NoBorders.app"
   ditto "$APP_BUNDLE" "/Applications/NoBorders.app"
   echo "Installed: /Applications/NoBorders.app"

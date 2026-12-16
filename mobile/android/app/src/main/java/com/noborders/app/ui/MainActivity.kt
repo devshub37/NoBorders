@@ -61,6 +61,7 @@ import com.noborders.app.network.HybridConnectionManager
 import com.noborders.app.service.NoBordersForegroundService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -115,7 +116,9 @@ class MainActivity : ComponentActivity() {
         )
         connectionManager = HybridConnectionManager.get(applicationContext)
         connectionManager.start()
-        startSyncServiceSafely()
+        if (connectionManager.isPaired()) {
+            startSyncServiceSafely()
+        }
 
         if (savedInstanceState != null) {
             shareDismissed = savedInstanceState.getBoolean("share_dismissed", false)
@@ -320,6 +323,7 @@ fun NoBordersApp(
     val connState by manager.state.collectAsState()
     val savedHosts by manager.savedHosts.collectAsState()
     val clipHistory by manager.clipboardHistory.collectAsState()
+    val updateState by manager.updateState.collectAsState()
     val scope = rememberCoroutineScope()
 
     var hasPerm by remember { mutableStateOf(hasAllFilesPermission()) }
@@ -370,6 +374,7 @@ fun NoBordersApp(
                 hasPerm = hasAllFilesPermission()
                 batteryOk = isBatteryOptimizationIgnored()
                 if (manager.isPaired()) ensureServiceRunning()
+                manager.refreshInstallPermissionState()
                 syncClipFromSystem()
             }
         }
@@ -446,6 +451,12 @@ fun NoBordersApp(
         }
     }
 
+    LaunchedEffect(connState.paired) {
+        if (connState.paired) {
+            ensureServiceRunning()
+        }
+    }
+
     LaunchedEffect(connState.macId) {
         macPath = ""
         searchQuery = ""
@@ -459,6 +470,9 @@ fun NoBordersApp(
         if (connState.connected && connState.paired) {
             try {
                 val q = searchQuery.trim()
+                if (q.isNotEmpty()) {
+                    delay(280)
+                }
                 val res = if (q.isNotEmpty()) {
                     manager.callMac("fs.search", JSONObject().put("query", q).put("root", macPath))
                 } else {
@@ -1707,6 +1721,174 @@ fun NoBordersApp(
 
                                 if (pairMsg.isNotEmpty()) {
                                     Text(pairMsg, color = NbMuted, fontSize = 13.sp)
+                                }
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = NbWhite,
+                            border = BorderStroke(1.dp, NbBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                val latestVer = updateState.latestVersion?.takeIf { it.isNotBlank() }
+                                val updateErr = updateState.errorMessage?.takeIf { it.isNotBlank() }
+                                val updateStatus = updateState.statusMessage?.takeIf { it.isNotBlank() }
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            "App Updates",
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 14.sp,
+                                            color = NbInk
+                                        )
+                                        Text(
+                                            "NoBorders v${updateState.currentVersion}",
+                                            fontSize = 12.sp,
+                                            color = NbMuted
+                                        )
+                                    }
+                                    if (updateState.updateAvailable && latestVer != null) {
+                                        Surface(
+                                            shape = RoundedCornerShape(7.dp),
+                                            color = NbBrownSoft,
+                                            border = BorderStroke(1.dp, NbBorder)
+                                        ) {
+                                            Text(
+                                                "v$latestVer",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = NbBrown,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (updateState.downloading) {
+                                    if (updateState.progress > 0f) {
+                                        LinearProgressIndicator(
+                                            progress = { updateState.progress },
+                                            color = NbBrown,
+                                            trackColor = NbLinen,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        Text(
+                                            "Downloading update… ${(updateState.progress * 100).toInt()}%",
+                                            fontSize = 12.sp,
+                                            color = NbMuted
+                                        )
+                                    } else {
+                                        LinearProgressIndicator(
+                                            color = NbBrown,
+                                            trackColor = NbLinen,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        Text(
+                                            updateStatus ?: "Downloading update…",
+                                            fontSize = 12.sp,
+                                            color = NbMuted
+                                        )
+                                    }
+                                } else if (updateErr != null) {
+                                    Text(
+                                        updateErr,
+                                        fontSize = 12.5.sp,
+                                        color = NbDanger
+                                    )
+                                } else if (updateStatus != null) {
+                                    Text(
+                                        updateStatus,
+                                        fontSize = 12.5.sp,
+                                        color = NbMuted
+                                    )
+                                }
+
+                                when {
+                                    updateState.readyApkPath != null -> {
+                                        Button(
+                                            onClick = { manager.installDownloadedApk(ctx) },
+                                            shape = RoundedCornerShape(9.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = NbBrown,
+                                                contentColor = NbWhite
+                                            ),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                "Install Downloaded APK",
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 13.5.sp
+                                            )
+                                        }
+                                    }
+                                    updateState.downloading -> {
+                                        OutlinedButton(
+                                            onClick = {},
+                                            enabled = false,
+                                            shape = RoundedCornerShape(9.dp),
+                                            border = BorderStroke(1.dp, NbBorder),
+                                            colors = ButtonDefaults.outlinedButtonColors(
+                                                containerColor = NbIvory,
+                                                disabledContainerColor = NbIvory,
+                                                disabledContentColor = NbMuted
+                                            ),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text("Downloading…", fontSize = 13.sp)
+                                        }
+                                    }
+                                    updateState.updateAvailable -> {
+                                        Button(
+                                            onClick = {
+                                                scope.launch { manager.downloadAndInstallUpdate(ctx) }
+                                            },
+                                            shape = RoundedCornerShape(9.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = NbBrown,
+                                                contentColor = NbWhite
+                                            ),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                if (latestVer != null) "Update to v$latestVer" else "Update App",
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 13.5.sp
+                                            )
+                                        }
+                                    }
+                                    else -> {
+                                        OutlinedButton(
+                                            onClick = {
+                                                scope.launch { manager.checkForAppUpdate(force = true) }
+                                            },
+                                            enabled = !updateState.checking,
+                                            shape = RoundedCornerShape(9.dp),
+                                            border = BorderStroke(1.dp, NbBorder),
+                                            colors = ButtonDefaults.outlinedButtonColors(
+                                                containerColor = NbIvory,
+                                                contentColor = NbBrown,
+                                                disabledContainerColor = NbIvory,
+                                                disabledContentColor = NbMuted
+                                            ),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                if (updateState.checking) "Checking for Updates…" else "Check for Updates",
+                                                fontWeight = FontWeight.Medium,
+                                                fontSize = 13.sp
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

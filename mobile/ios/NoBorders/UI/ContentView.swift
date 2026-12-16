@@ -2,6 +2,7 @@ import AVKit
 import PhotosUI
 import QuickLook
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 private extension Color {
@@ -47,6 +48,7 @@ private struct RemoteEntryTarget: Identifiable {
 
 struct ContentView: View {
     @EnvironmentObject var manager: HybridConnectionManager
+    @Environment(\.openURL) private var openURL
 
     @State private var macPath = ""
     @State private var macEntries: [[String: Any]] = []
@@ -85,6 +87,7 @@ struct ContentView: View {
     @State private var showManual = false
     @State private var showingScanner = false
     @State private var pairMessage = ""
+    @State private var altStoreFallbackNotice: String? = nil
 
     private var displayedEntries: [[String: Any]] {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -261,13 +264,15 @@ struct ContentView: View {
                     .scrollContentBackground(.hidden)
                     .background(Color.nbIvory)
                     .searchable(text: $searchQuery, prompt: "Search device files…")
-                    .onChange(of: searchQuery) { newValue in
-                        let q = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                    .task(id: searchQuery) {
+                        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
                         if q.isEmpty {
                             searchResults = []
                             return
                         }
-                        Task { await runSearch(query: q) }
+                        try? await Task.sleep(nanoseconds: 280_000_000)
+                        if Task.isCancelled { return }
+                        await runSearch(query: q)
                     }
                 }
             }
@@ -782,6 +787,85 @@ struct ContentView: View {
                 } header: {
                     Text("Computers on Same Wi-Fi")
                 }
+
+                Section {
+                    HStack {
+                        Text("Current Version")
+                            .foregroundStyle(Color.nbInk)
+                        Spacer()
+                        Text("v\(manager.currentAppVersion)")
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(Color.nbMuted)
+                    }
+
+                    if let update = manager.availableUpdate {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(spacing: 8) {
+                                Image(systemName: "arrow.down.circle.fill")
+                                    .foregroundStyle(Color.nbBrown)
+                                Text("v\(update.latestVersion) Available")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Color.nbIvory)
+                                Spacer()
+                            }
+
+                            Text("Install via SideStore / AltStore or view the release page on GitHub.")
+                                .font(.caption)
+                                .foregroundStyle(Color.nbLinen.opacity(0.85))
+
+                            Button {
+                                openSideStoreOrAltStore()
+                            } label: {
+                                Label("Update via SideStore / AltStore", systemImage: "arrow.triangle.2.circlepath.circle.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(Color.nbBrown)
+
+                            if let notesUrl = URL(string: update.releaseNotesUrl) {
+                                Button {
+                                    openURL(notesUrl)
+                                } label: {
+                                    Label("Open Release Page", systemImage: "safari")
+                                        .font(.subheadline.weight(.medium))
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.bordered)
+                                .tint(Color.nbIvory)
+                            }
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.nbObsidian, in: RoundedRectangle(cornerRadius: 10))
+                        .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+                    }
+
+                    Button {
+                        altStoreFallbackNotice = nil
+                        Task { await manager.checkForAppUpdate(userInitiated: true) }
+                    } label: {
+                        HStack {
+                            Text(manager.checkingUpdate ? "Checking for Updates…" : "Check for Updates")
+                                .foregroundStyle(Color.nbBrown)
+                            Spacer()
+                            if manager.checkingUpdate {
+                                ProgressView().controlSize(.small)
+                            }
+                        }
+                    }
+                    .disabled(manager.checkingUpdate)
+
+                    if let notice = displayedUpdateNotice {
+                        Text(notice)
+                            .font(.caption)
+                            .foregroundStyle(Color.nbMuted)
+                    }
+                } header: {
+                    Text("App Version & Updates")
+                } footer: {
+                    Text("SideStore / AltStore source: \(HybridConnectionManager.altStoreSourceUrl)")
+                }
             }
             .scrollContentBackground(.hidden)
             .background(Color.nbIvory)
@@ -803,6 +887,38 @@ struct ContentView: View {
     }
 
     // MARK: - Helpers & Actions
+
+    private var displayedUpdateNotice: String? {
+        if let fallback = altStoreFallbackNotice, !fallback.isEmpty {
+            return fallback
+        }
+        guard let msg = manager.updateStatusMessage, !msg.isEmpty else {
+            return nil
+        }
+        if let update = manager.availableUpdate, msg == "Version \(update.latestVersion) is available." {
+            return nil
+        }
+        return msg
+    }
+
+    private func openSideStoreOrAltStore() {
+        altStoreFallbackNotice = nil
+        let sourceUrl = HybridConnectionManager.altStoreSourceUrl
+        let encoded = sourceUrl.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? sourceUrl
+        guard let altStoreUrl = URL(string: "altstore://source?url=\(encoded)") else {
+            manager.copyTextToPasteboard(sourceUrl)
+            altStoreFallbackNotice = "SideStore / AltStore source URL copied to clipboard."
+            return
+        }
+        UIApplication.shared.open(altStoreUrl, options: [:]) { opened in
+            Task { @MainActor in
+                if !opened {
+                    manager.copyTextToPasteboard(sourceUrl)
+                    altStoreFallbackNotice = "SideStore / AltStore not detected — source URL copied to clipboard."
+                }
+            }
+        }
+    }
 
     private func reloadMac() async {
         guard manager.isConnected else { return }

@@ -26,7 +26,24 @@ html, body {
 }
 .hidden { display: none !important; }
 
-.app-shell { display: flex; flex-direction: column; height: 100vh; height: 100dvh; overflow: hidden; }
+.app-shell {
+  display: flex; flex-direction: column; height: 100vh; height: 100dvh; overflow: hidden;
+  transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1), filter 0.26s ease;
+  transform-origin: center center;
+}
+/* 06 Stage the focus: dim & step back workspace when modal is active */
+body.nb-modal-open .app-shell {
+  transform: scale(0.985);
+  filter: blur(2px) brightness(0.92);
+  pointer-events: none;
+}
+body.nb-fast-nav .app-shell,
+body.nb-fast-nav .modal,
+body.nb-fast-nav .clipboard-panel,
+body.nb-fast-nav .m-tab svg {
+  transition-duration: 0.01ms !important;
+  animation-duration: 0.01ms !important;
+}
 
 /* Obsidian Black Top Bar */
 .topbar {
@@ -67,11 +84,39 @@ html, body {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   border: 1px solid var(--border); background: var(--white); color: var(--ink);
   border-radius: 8px; padding: 7px 12px; font-size: 12.5px; font-weight: 600; cursor: pointer;
-  text-decoration: none; white-space: nowrap;
-  transition: background .14s, border-color .14s, color .14s, transform .08s;
+  text-decoration: none; white-space: nowrap; position: relative;
+  transition: background .14s, border-color .14s, color .14s, transform .12s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .btn:hover { background: var(--linen); border-color: var(--border-hi); }
-.btn:active { transform: scale(0.98); }
+.btn:active { transform: scale(0.965); }
+/* 01 Pulse to confirm + 03 Crossfade icons w blur */
+.btn.is-confirmed, .icon-btn.is-confirmed {
+  background: var(--ok) !important;
+  color: var(--white) !important;
+  border-color: var(--ok) !important;
+  animation: nbConfirmPulse 0.52s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes nbConfirmPulse {
+  0% { transform: scale(0.96); box-shadow: 0 0 0 0 rgba(45, 106, 79, 0.45); }
+  55% { transform: scale(1.03); box-shadow: 0 0 0 8px rgba(45, 106, 79, 0); }
+  100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(45, 106, 79, 0); }
+}
+.nb-icon-swap {
+  display: inline-flex; align-items: center; gap: 5px;
+  animation: nbIconCrossfadeBlur 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes nbIconCrossfadeBlur {
+  0% { opacity: 0; transform: scale(0.76); filter: blur(4px); }
+  100% { opacity: 1; transform: scale(1); filter: blur(0); }
+}
+.nb-check-svg path {
+  stroke-dasharray: 22;
+  stroke-dashoffset: 22;
+  animation: nbCheckDraw 0.26s 0.04s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+@keyframes nbCheckDraw {
+  to { stroke-dashoffset: 0; }
+}
 .btn-sm { padding: 5px 10px; font-size: 12px; border-radius: 7px; }
 .btn-black { background: var(--obsidian); color: var(--white); border-color: var(--obsidian); }
 .btn-black:hover { background: #26201a; border-color: #26201a; }
@@ -94,7 +139,15 @@ html, body {
 }
 .workspace.with-clipboard { grid-template-columns: 1fr 1fr 330px; }
 
-.pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--white); }
+.pane {
+  display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--white);
+  transition: opacity 0.18s ease, filter 0.18s ease;
+}
+/* 06 Stage the focus on drag target */
+.workspace:has(.dropzone.drag-over) .pane:not(:has(.dropzone.drag-over)) {
+  opacity: 0.62;
+  filter: blur(0.6px);
+}
 .mobile-share-pane { display: none; }
 
 .pane-header {
@@ -145,7 +198,20 @@ html, body {
 }
 .toolbar-group, .toolbar-selection { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 
-.dropzone { flex: 1; min-height: 0; overflow-y: auto; position: relative; transition: background .15s; background: var(--white); }
+.dropzone {
+  flex: 1; min-height: 0; overflow-y: auto; position: relative; transition: background .15s; background: var(--white);
+  overscroll-behavior-y: contain; -webkit-overflow-scrolling: touch;
+}
+.clip-history, .share-scroll, .modal-body {
+  overscroll-behavior-y: contain; -webkit-overflow-scrolling: touch;
+}
+.nb-rubber-target {
+  will-change: transform;
+  transition: transform 0.34s cubic-bezier(0.22, 1.28, 0.36, 1);
+}
+.nb-rubber-target.is-pulling {
+  transition: none;
+}
 .dropzone.drag-over { background: var(--brown-soft); outline: 2px dashed var(--brown); outline-offset: -8px; }
 
 .file-list { padding: 8px 12px 32px; display: flex; flex-direction: column; gap: 2px; }
@@ -241,7 +307,14 @@ html, body {
 
 /* Clipboard Drawer */
 .clipboard-panel { display: none; flex-direction: column; background: var(--ivory); min-height: 0; min-width: 0; }
-.workspace.with-clipboard .clipboard-panel { display: flex; }
+.workspace.with-clipboard .clipboard-panel {
+  display: flex;
+  animation: nbMaskRevealX 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes nbMaskRevealX {
+  0% { opacity: 0.4; clip-path: inset(0 0 0 100%); }
+  100% { opacity: 1; clip-path: inset(0 0 0 0); }
+}
 .clip-header {
   display: flex; align-items: center; justify-content: space-between; padding: 12px 14px;
   background: var(--white); border-bottom: 1px solid var(--border);
@@ -273,14 +346,25 @@ html, body {
 
 .mobile-bottom-nav { display: none; }
 
-/* Modals */
+/* Modals: 02 Expand + 05 Mask reveal */
 .modal-backdrop {
-  position: fixed; inset: 0; background: rgba(17, 15, 13, 0.7); backdrop-filter: blur(4px);
+  position: fixed; inset: 0; background: rgba(17, 15, 13, 0.72); backdrop-filter: blur(5px);
   display: grid; place-items: center; padding: 16px; z-index: 40;
+  animation: nbBackdropIn 0.2s ease;
+}
+@keyframes nbBackdropIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 .modal {
   width: 100%; background: var(--white); border: 1px solid var(--border); border-radius: 14px;
   box-shadow: 0 24px 70px rgba(0, 0, 0, 0.35); display: flex; flex-direction: column; max-height: 90vh; overflow: hidden;
+  transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease, clip-path 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: nbMaskRevealModal 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes nbMaskRevealModal {
+  0% { opacity: 0.85; clip-path: inset(6% 2% 6% 2% round 14px); }
+  100% { opacity: 1; clip-path: inset(0 0 0 0 round 14px); }
 }
 .modal-md { max-width: 700px; }
 .modal-lg { max-width: 960px; height: 84vh; }
@@ -350,6 +434,19 @@ html, body {
 .toast {
   background: var(--obsidian); border: 1px solid var(--brown); color: var(--white); border-radius: 9px;
   padding: 10px 14px; font-size: 13px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.25);
+  animation: nbMaskRevealUp 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes nbMaskRevealUp {
+  0% { opacity: 0; clip-path: inset(100% 0 0 0 round 9px); transform: translateY(8px); }
+  100% { opacity: 1; clip-path: inset(0 0 0 0 round 9px); transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
 @media (max-width: 900px) {
@@ -372,7 +469,12 @@ html, body {
     display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
     padding: 8px 4px; background: transparent; border: 0; border-top: 2px solid transparent; color: #9c8c7c;
     font-size: 11px; font-weight: 600; cursor: pointer;
+    transition: color 0.16s ease, border-color 0.16s ease;
+  }
+  .m-tab svg {
+    transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), filter 0.22s ease, opacity 0.22s ease;
   }
   .m-tab.active { color: var(--white); border-top: 2px solid var(--brown-light); }
+  .m-tab.active svg { transform: scale(1.08); filter: blur(0); }
   .toast-stack { bottom: 72px; right: 12px; left: 12px; max-width: none; }
 }

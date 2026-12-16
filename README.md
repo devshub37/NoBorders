@@ -37,6 +37,9 @@
 
 > **Why system prompts appear:** NoBorders is free, open source, and skips paid app-store certificates. Every release binary is compiled publicly via GitHub Actions.
 
+**Automatic Updates:** macOS, Windows, and Android check for new releases in-app and update in place while preserving pairings and settings.  
+**iOS Updates:** The iOS app notifies in-app when a new release is out and supports **SideStore / AltStore** updates via `https://github.com/devshub37/NoBorders/releases/latest/download/noborders-altstore.json`.
+
 ---
 
 ## Features

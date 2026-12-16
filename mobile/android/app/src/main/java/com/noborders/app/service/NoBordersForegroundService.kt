@@ -49,11 +49,12 @@ class NoBordersForegroundService : Service() {
             manager.state.collectLatest { st ->
                 if (!st.paired) {
                     releaseKeepAliveLocks()
-                } else {
-                    acquireKeepAliveLocks()
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                    return@collectLatest
                 }
+                acquireKeepAliveLocks()
                 val text = when {
-                    !st.paired -> "Ready to pair with a device"
                     st.connected -> "${st.statusText} · Runs in sleep"
                     else -> "${st.macName.ifBlank { "Device" }} · ${st.statusText}"
                 }

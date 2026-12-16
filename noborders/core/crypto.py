@@ -198,3 +198,20 @@ def cert_sha256_fingerprint(cert_path: Path) -> str:
     cert = x509.load_pem_x509_certificate(pem_bytes)
     der = cert.public_bytes(serialization.Encoding.DER)
     return hashlib.sha256(der).hexdigest()
+
+
+def sign_p256(priv: ec.EllipticCurvePrivateKey, message: bytes) -> str:
+    """Sign a payload with a P-256 private key and return a base64 DER signature."""
+    return b64e(priv.sign(message, ec.ECDSA(hashes.SHA256())))
+
+
+def verify_p256(pub_b64: str, message: bytes, sig_b64: str) -> bool:
+    """Verify a P-256 ECDSA-SHA256 signature against SPKI or raw X9.63 base64 public key."""
+    if not pub_b64 or not sig_b64:
+        return False
+    try:
+        pub = load_peer_public_key(pub_b64)
+        pub.verify(b64d(sig_b64), message, ec.ECDSA(hashes.SHA256()))
+        return True
+    except Exception:
+        return False

@@ -47,6 +47,33 @@ jobs:
         run: |
           python -m pyflakes noborders tests scripts/windows_entry.py scripts/make_win_version_info.py
           pytest -v
+      - name: Resolve release version
+        shell: bash
+        env:
+          CI_REF: ${{ github.ref }}
+          CI_REF_NAME: ${{ github.ref_name }}
+        run: |
+          python - <<'PY'
+          import os, pathlib, re
+          ref = os.environ.get("CI_REF", "")
+          ref_name = os.environ.get("CI_REF_NAME", "")
+          ver = ref_name.strip().lstrip("vV") if ref.startswith("refs/tags/v") else ""
+          if not ver:
+              m = re.search(r'^version\s*=\s*"([^"]+)"', pathlib.Path("pyproject.toml").read_text(encoding="utf-8"), re.M)
+              ver = m.group(1).strip() if m else "0.3.0"
+          core = ver.split("-", 1)[0]
+          nums = []
+          for part in core.split("."):
+              m = re.match(r"(\d+)", part.strip())
+              nums.append(int(m.group(1)) if m else 0)
+          while len(nums) < 3:
+              nums.append(0)
+          code = max(4, nums[0] * 10000 + nums[1] * 100 + nums[2])
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8", newline="\n") as fh:
+              fh.write(f"NOBORDERS_VERSION_NAME={ver}\n")
+              fh.write(f"NOBORDERS_VERSION_CODE={code}\n")
+          print(f"Resolved Windows version: {ver} (code={code})")
+          PY
       - name: Build NoBorders Windows bundle
         shell: cmd
         run: |
@@ -93,6 +120,32 @@ jobs:
             yes | "$SDKMGR" --licenses >/dev/null || true
             "$SDKMGR" "platforms;android-35" "build-tools;35.0.0" >/dev/null || true
           fi
+      - name: Resolve release version
+        env:
+          CI_REF: ${{ github.ref }}
+          CI_REF_NAME: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re
+          ref = os.environ.get("CI_REF", "")
+          ref_name = os.environ.get("CI_REF_NAME", "")
+          ver = ref_name.strip().lstrip("vV") if ref.startswith("refs/tags/v") else ""
+          if not ver:
+              m = re.search(r'^version\s*=\s*"([^"]+)"', pathlib.Path("pyproject.toml").read_text(encoding="utf-8"), re.M)
+              ver = m.group(1).strip() if m else "0.3.0"
+          core = ver.split("-", 1)[0]
+          nums = []
+          for part in core.split("."):
+              m = re.match(r"(\d+)", part.strip())
+              nums.append(int(m.group(1)) if m else 0)
+          while len(nums) < 3:
+              nums.append(0)
+          code = max(4, nums[0] * 10000 + nums[1] * 100 + nums[2])
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8", newline="\n") as fh:
+              fh.write(f"NOBORDERS_VERSION_NAME={ver}\n")
+              fh.write(f"NOBORDERS_VERSION_CODE={code}\n")
+          print(f"Resolved Android version: {ver} (code={code})")
+          PY
       - name: Build Android APK
         working-directory: mobile/android
         env:
@@ -129,10 +182,44 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Resolve release version
+        env:
+          CI_REF: ${{ github.ref }}
+          CI_REF_NAME: ${{ github.ref_name }}
+        run: |
+          python - <<'PY'
+          import os, pathlib, re
+          ref = os.environ.get("CI_REF", "")
+          ref_name = os.environ.get("CI_REF_NAME", "")
+          ver = ref_name.strip().lstrip("vV") if ref.startswith("refs/tags/v") else ""
+          if not ver:
+              m = re.search(r'^version\s*=\s*"([^"]+)"', pathlib.Path("pyproject.toml").read_text(encoding="utf-8"), re.M)
+              ver = m.group(1).strip() if m else "0.3.0"
+          core = ver.split("-", 1)[0]
+          nums = []
+          for part in core.split("."):
+              m = re.match(r"(\d+)", part.strip())
+              nums.append(int(m.group(1)) if m else 0)
+          while len(nums) < 3:
+              nums.append(0)
+          code = max(4, nums[0] * 10000 + nums[1] * 100 + nums[2])
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8", newline="\n") as fh:
+              fh.write(f"NOBORDERS_VERSION_NAME={ver}\n")
+              fh.write(f"NOBORDERS_VERSION_CODE={code}\n")
+              fh.write(f"NOBORDERS_BUNDLE_VERSION={code}\n")
+          print(f"Resolved Apple version: {ver} (bundle/code={code})")
+          PY
+      - name: Install macOS Hub build dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install . pyinstaller
       - name: Build NoBorders.app
         run: |
           chmod +x scripts/build-mac-app.sh
-          ./scripts/build-mac-app.sh --no-install
+          ./scripts/build-mac-app.sh --no-install --standalone
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${NOBORDERS_VERSION_NAME}" NoBorders.app/Contents/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${NOBORDERS_BUNDLE_VERSION}" NoBorders.app/Contents/Info.plist
+          codesign --force --deep --sign - NoBorders.app >/dev/null 2>&1 || true
           mkdir -p dist
           ditto -c -k --sequesterRsrc --keepParent NoBorders.app dist/NoBorders-macOS.zip
       - uses: actions/upload-artifact@v4
@@ -142,16 +229,18 @@ jobs:
       - name: Generate Xcode project
         run: |
           brew install xcodegen
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${NOBORDERS_VERSION_NAME}" mobile/ios/NoBorders/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${NOBORDERS_BUNDLE_VERSION}" mobile/ios/NoBorders/Info.plist
           cd mobile/ios
           xcodegen generate
       - name: Build iOS Simulator app
         working-directory: mobile/ios
         run: |
-          xcodebuild -project NoBorders.xcodeproj -scheme NoBorders -configuration Release -destination "generic/platform=iOS Simulator" CODE_SIGNING_ALLOWED=NO build
+          xcodebuild -project NoBorders.xcodeproj -scheme NoBorders -configuration Release -destination "generic/platform=iOS Simulator" CODE_SIGNING_ALLOWED=NO MARKETING_VERSION="${NOBORDERS_VERSION_NAME}" CURRENT_PROJECT_VERSION="${NOBORDERS_BUNDLE_VERSION}" INFOPLIST_KEY_CFBundleShortVersionString="${NOBORDERS_VERSION_NAME}" INFOPLIST_KEY_CFBundleVersion="${NOBORDERS_BUNDLE_VERSION}" build
       - name: Build unsigned iOS device IPA
         working-directory: mobile/ios
         run: |
-          xcodebuild -project NoBorders.xcodeproj -scheme NoBorders -configuration Release -sdk iphoneos -derivedDataPath build_ios CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+          xcodebuild -project NoBorders.xcodeproj -scheme NoBorders -configuration Release -sdk iphoneos -derivedDataPath build_ios CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" MARKETING_VERSION="${NOBORDERS_VERSION_NAME}" CURRENT_PROJECT_VERSION="${NOBORDERS_BUNDLE_VERSION}" INFOPLIST_KEY_CFBundleShortVersionString="${NOBORDERS_VERSION_NAME}" INFOPLIST_KEY_CFBundleVersion="${NOBORDERS_BUNDLE_VERSION}" build
           mkdir -p ../../dist Payload
           cp -R build_ios/Build/Products/Release-iphoneos/NoBorders.app Payload/
           zip -qry ../../dist/NoBorders-iOS-Unsigned.ipa Payload
@@ -165,9 +254,46 @@ jobs:
     needs: [test-python, build-windows, build-android, build-apple]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install manifest dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install .
+      - name: Resolve release version
+        env:
+          CI_REF: ${{ github.ref }}
+          CI_REF_NAME: ${{ github.ref_name }}
+        run: |
+          python - <<'PY'
+          import os, pathlib, re
+          ref = os.environ.get("CI_REF", "")
+          ref_name = os.environ.get("CI_REF_NAME", "")
+          ver = ref_name.strip().lstrip("vV") if ref.startswith("refs/tags/v") else ""
+          if not ver:
+              m = re.search(r'^version\s*=\s*"([^"]+)"', pathlib.Path("pyproject.toml").read_text(encoding="utf-8"), re.M)
+              ver = m.group(1).strip() if m else "0.3.0"
+          core = ver.split("-", 1)[0]
+          nums = []
+          for part in core.split("."):
+              m = re.match(r"(\d+)", part.strip())
+              nums.append(int(m.group(1)) if m else 0)
+          while len(nums) < 3:
+              nums.append(0)
+          code = max(4, nums[0] * 10000 + nums[1] * 100 + nums[2])
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8", newline="\n") as fh:
+              fh.write(f"NOBORDERS_VERSION_NAME={ver}\n")
+              fh.write(f"NOBORDERS_VERSION_CODE={code}\n")
+          print(f"Resolved release version: {ver} (code={code})")
+          PY
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
+      - name: Generate release and AltStore manifests
+        run: |
+          python scripts/release_manifest.py --tag "${GITHUB_REF_NAME}" --artifacts-dir artifacts --out-manifest dist/noborders-release.json --out-altstore dist/noborders-altstore.json
       - name: Attach binaries to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -177,3 +303,5 @@ jobs:
             artifacts/NoBorders-macOS-App/NoBorders-macOS.zip
             artifacts/NoBorders-Windows-App/NoBorders-Windows.zip
             artifacts/NoBorders-iOS-App/NoBorders-iOS-Unsigned.ipa
+            dist/noborders-release.json
+            dist/noborders-altstore.json

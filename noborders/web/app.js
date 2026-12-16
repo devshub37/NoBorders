@@ -11,7 +11,9 @@
     token: null,
     role: null,
     macId: null,
-    macName: 'Mac Hub',
+    macName: 'Device Hub',
+    hostPlatform: 'macos',
+    wantsGetApp: false,
     apkAvailable: false,
     peers: [],
     selectedPeerId: '',
@@ -34,9 +36,136 @@
     writableDirHandles: new Map(),
     inboxFiles: new Map(),
     writeBuffers: new Map(),
+    uiFreq: {},
   };
 
   const $ = (id) => document.getElementById(id);
+  const prefersReducedMotion = () => window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  /* 07 Frequency of use: attenuate repetitive transitions after repeated interaction */
+  function markFreqInstant(key, threshold = 3) {
+    state.uiFreq[key] = (state.uiFreq[key] || 0) + 1;
+    const isFast = state.uiFreq[key] > threshold;
+    document.body.classList.toggle('nb-fast-nav', isFast);
+    return isFast;
+  }
+
+  /* 01 Pulse to confirm + 03 Crossfade icons w blur */
+  function pulseConfirmButton(btn, label = 'Copied') {
+    if (!btn) return;
+    if (!btn.dataset.origHtml) btn.dataset.origHtml = btn.innerHTML;
+    if (btn._confirmTimer) clearTimeout(btn._confirmTimer);
+    btn.classList.remove('is-confirmed');
+    void btn.offsetWidth;
+    btn.classList.add('is-confirmed');
+    btn.innerHTML =
+      `<span class="nb-icon-swap">` +
+      `<svg class="nb-check-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>` +
+      `<span>${escapeHtml(label)}</span>` +
+      `</span>`;
+    btn._confirmTimer = setTimeout(() => {
+      btn.classList.remove('is-confirmed');
+      if (btn.dataset.origHtml !== undefined) {
+        btn.innerHTML = `<span class="nb-icon-swap">${btn.dataset.origHtml}</span>`;
+      }
+      btn._confirmTimer = null;
+    }, 1500);
+  }
+
+  /* 06 Stage the focus + 02 Expand the same element from its trigger */
+  function syncModalFocus() {
+    const anyOpen = ['pairOverlay', 'editorModal', 'previewModal'].some((id) => {
+      const el = $(id);
+      return el && !el.classList.contains('hidden');
+    });
+    document.body.classList.toggle('nb-modal-open', anyOpen);
+  }
+
+  function openModalFrom(overlayId, triggerEl, freqKey) {
+    const overlay = $(overlayId);
+    if (!overlay) return;
+    overlay.classList.remove('hidden');
+    syncModalFocus();
+    const isFast = freqKey ? markFreqInstant(freqKey, 4) : false;
+    const modal = overlay.querySelector('.modal');
+    if (!modal || !triggerEl || prefersReducedMotion() || isFast) return;
+    const tr = triggerEl.getBoundingClientRect();
+    const mr = modal.getBoundingClientRect();
+    if (!tr.width || !mr.width) return;
+    const dx = (tr.left + tr.width / 2) - (mr.left + mr.width / 2);
+    const dy = (tr.top + tr.height / 2) - (mr.top + mr.height / 2);
+    const sx = Math.max(0.24, Math.min(0.95, tr.width / mr.width));
+    const sy = Math.max(0.18, Math.min(0.95, tr.height / mr.height));
+    modal.style.transition = 'none';
+    modal.style.opacity = '0.78';
+    modal.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(${sx}, ${sy})`;
+    void modal.getBoundingClientRect();
+    modal.style.transition = '';
+    modal.style.opacity = '';
+    modal.style.transform = 'translate3d(0, 0, 0) scale(1)';
+  }
+
+  function closeModal(overlayId) {
+    const overlay = $(overlayId);
+    if (!overlay) return;
+    const modal = overlay.querySelector('.modal');
+    if (modal) {
+      modal.style.transform = '';
+      modal.style.opacity = '';
+    }
+    overlay.classList.add('hidden');
+    syncModalFocus();
+  }
+
+  /* 04 Rubber band past bounds, then spring back */
+  function attachRubberBand(scroller) {
+    if (!scroller || scroller._nbRubber) return;
+    scroller._nbRubber = true;
+    const target = scroller.firstElementChild || scroller;
+    target.classList.add('nb-rubber-target');
+    let pullY = 0;
+    let resetTimer = null;
+    let touchStartY = 0;
+
+    const applyPull = (nextPull) => {
+      pullY = Math.max(-18, Math.min(18, nextPull));
+      target.classList.add('is-pulling');
+      target.style.transform = `translate3d(0, ${pullY.toFixed(1)}px, 0)`;
+    };
+    const releasePull = () => {
+      if (resetTimer) clearTimeout(resetTimer);
+      resetTimer = setTimeout(() => {
+        pullY = 0;
+        target.classList.remove('is-pulling');
+        target.style.transform = '';
+      }, 95);
+    };
+
+    scroller.addEventListener('wheel', (e) => {
+      if (prefersReducedMotion()) return;
+      const atTop = scroller.scrollTop <= 0 && e.deltaY < 0;
+      const atBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1 && e.deltaY > 0;
+      if (!atTop && !atBottom) {
+        if (pullY !== 0) releasePull();
+        return;
+      }
+      const step = Math.sign(-e.deltaY) * Math.min(8, Math.abs(e.deltaY) * 0.14);
+      applyPull(pullY * 0.72 + step);
+      releasePull();
+    }, { passive: true });
+
+    scroller.addEventListener('touchstart', (e) => {
+      if (e.touches && e.touches.length) touchStartY = e.touches[0].clientY;
+    }, { passive: true });
+    scroller.addEventListener('touchmove', (e) => {
+      if (prefersReducedMotion() || !e.touches || !e.touches.length) return;
+      const dy = e.touches[0].clientY - touchStartY;
+      const atTop = scroller.scrollTop <= 0 && dy > 0;
+      const atBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1 && dy < 0;
+      if (atTop || atBottom) applyPull(Math.sign(dy) * Math.min(18, Math.pow(Math.abs(dy), 0.62)));
+    }, { passive: true });
+    scroller.addEventListener('touchend', releasePull, { passive: true });
+  }
 
   function storageKey(suffix) {
     return 'noborders_' + (API_BASE || 'direct') + '_' + suffix;
@@ -190,12 +319,40 @@
     return 'web';
   }
 
+  function hostLabel() {
+    if (state.hostPlatform === 'windows') return 'Windows';
+    if (state.hostPlatform === 'macos') return 'Mac';
+    if (state.hostPlatform === 'linux') return 'Linux';
+    return state.macName || 'Host';
+  }
+
+  function applyHostLabels() {
+    const label = hostLabel();
+    const paneTitle = $('hostPaneTitle');
+    if (paneTitle) paneTitle.textContent = label;
+    const copyBtn = $('phoneToMacCopy');
+    if (copyBtn) copyBtn.textContent = `← Copy to ${label}`;
+    const moveBtn = $('phoneToMacMove');
+    if (moveBtn) moveBtn.textContent = `← Move to ${label}`;
+    const shareTitle = $('shareToHostTitle');
+    if (shareTitle) shareTitle.textContent = `Share to ${label}`;
+    const fromPrefix = $('fromHostPrefix');
+    if (fromPrefix) fromPrefix.textContent = `From ${label}`;
+    const autoSync = $('autoSyncHostLabel');
+    if (autoSync) autoSync.textContent = `Auto-sync ${label}`;
+  }
+
   async function initAuth() {
     const health = await (await fetch(API_BASE + '/api/health')).json();
     state.macId = health.device_id;
-    state.macName = health.device_name || 'Mac Hub';
+    state.macName = health.device_name || 'Device Hub';
+    state.hostPlatform = health.platform || 'macos';
     state.apkAvailable = Boolean(health.apk_available);
     $('macNameLabel').textContent = state.macName + ' · ' + state.macId;
+    applyHostLabels();
+
+    const params = new URLSearchParams(location.search);
+    state.wantsGetApp = params.get('get_app') === '1';
 
     const pill = $('transportPill');
     if (IS_RELAY) {
@@ -206,16 +363,23 @@
       pill.className = 'pill';
     }
 
-    if (state.apkAvailable && IS_ANDROID_UA) {
+    if (state.apkAvailable && (IS_ANDROID_UA || state.wantsGetApp)) {
       $('mobileApkCard').classList.remove('hidden');
       $('btnDownloadApkMobile').href = API_BASE + '/download/NoBorders.apk';
+      if ($('unpairedApkBanner')) {
+        $('unpairedApkBanner').classList.remove('hidden');
+        $('btnDownloadApkUnpaired').href = API_BASE + '/download/NoBorders.apk';
+      }
     }
     if (state.apkAvailable) {
       $('modalApkRow').classList.remove('hidden');
       $('btnDownloadApkModal').href = API_BASE + '/download/NoBorders.apk';
     }
 
-    const params = new URLSearchParams(location.search);
+    if (state.wantsGetApp) {
+      history.replaceState(null, '', location.pathname);
+    }
+
     const qrPairToken = params.get('pair_token');
     if (qrPairToken) {
       try {
@@ -268,6 +432,13 @@
     }
 
     showPairModal(false);
+    if (state.wantsGetApp) {
+      toast(
+        state.apkAvailable && IS_ANDROID_UA
+          ? 'Download Android APK above or enter the 6-digit PIN to use Mobile Web'
+          : 'Enter the 6-digit PIN shown on your hub to open Mobile Web'
+      );
+    }
   }
 
   function onAuthenticated() {
@@ -279,11 +450,16 @@
     refreshClipboard();
     loadNetworkInfo();
 
-    if (state.role === 'peer' && (IS_MOBILE_UA || detectedPlatform() !== 'web')) {
+    if (state.role === 'peer') {
       connectPhonePeerBridge();
     }
     if (!IS_MOBILE_UA) {
       renderLocalShareLists();
+    }
+    if (state.wantsGetApp) {
+      state.wantsGetApp = false;
+      const shareTab = document.querySelector('.m-tab[data-tab="share"]');
+      if (IS_MOBILE_UA && shareTab) shareTab.click();
     }
   }
 
@@ -683,7 +859,7 @@
         state.inboxFiles.set(inboxPath, { blob, name, path: inboxPath, size: blob.size, mtime: Date.now() / 1000, mime, url });
         renderLocalShareLists();
         triggerBrowserDownload(name, blob);
-        toast('Received from Mac: ' + name);
+        toast(`Received from ${hostLabel()}: ` + name);
         return { name, path: inboxPath, is_dir: false, size: blob.size, mtime: Date.now() / 1000, mime };
       }
       return { name: norm.split('/').pop(), path: norm, is_dir: false, size: 0, mtime: Date.now() / 1000, mime: 'application/octet-stream' };
@@ -772,8 +948,8 @@
       count++;
     }
     renderLocalShareLists();
-    toast(`Shared ${count} item(s) to Mac — refresh Mac Phone pane!`);
-    if (state.role !== 'peer') connectPhonePeerBridge();
+    toast(`Shared ${count} item(s) to ${hostLabel()} — refresh host Phone pane!`);
+    if (state.role === 'peer') connectPhonePeerBridge();
   }
 
   function renderLocalShareLists() {
@@ -819,8 +995,8 @@
     }
   }
 
-  function showPairModal(isPairedView) {
-    $('pairOverlay').classList.remove('hidden');
+  function showPairModal(isPairedView, triggerEl = null) {
+    openModalFrom('pairOverlay', triggerEl, 'modal_pair');
     if (isPairedView && state.token) {
       $('pairModalTitle').textContent = 'QR Connect & Network';
       $('unpairedBox').classList.add('hidden');
@@ -838,7 +1014,7 @@
 
   function hidePairModal() {
     stopQrScanner();
-    $('pairOverlay').classList.add('hidden');
+    closeModal('pairOverlay');
   }
 
   function updateQrImageSrc() {
@@ -887,8 +1063,8 @@
       const termuxCmd = `curl -sL "${primaryHttp}/setup/termux.sh?pin=${info.pairing.pin}" | bash`;
       $('termuxCmdText').textContent = termuxCmd;
       $('mobileTermuxCmd').textContent = termuxCmd;
-      $('btnCopyTermuxCmd').onclick = () => copyTextToDevice(termuxCmd);
-      $('btnCopyMobileTermux').onclick = () => copyTextToDevice(termuxCmd);
+      $('btnCopyTermuxCmd').onclick = () => copyTextToDevice(termuxCmd, $('btnCopyTermuxCmd'));
+      $('btnCopyMobileTermux').onclick = () => copyTextToDevice(termuxCmd, $('btnCopyMobileTermux'));
 
       const ep = $('endpointList');
       ep.innerHTML = '';
@@ -896,16 +1072,21 @@
         const div = document.createElement('div');
         div.className = 'endpoint-item';
         div.innerHTML = `<code>${escapeHtml(u)}</code><button class="icon-btn" type="button">Copy</button>`;
-        div.querySelector('button').onclick = () => copyTextToDevice(u);
+        const btn = div.querySelector('button');
+        btn.onclick = () => copyTextToDevice(u, btn);
         ep.appendChild(div);
       }
       if (info.pairing.relay_web_url) {
         const div = document.createElement('div');
         div.className = 'endpoint-item';
         div.innerHTML = `<code>${escapeHtml(info.pairing.relay_web_url)}</code><button class="icon-btn" type="button">Relay</button>`;
-        div.querySelector('button').onclick = () => copyTextToDevice(info.pairing.relay_web_url);
+        const btn = div.querySelector('button');
+        btn.onclick = () => copyTextToDevice(info.pairing.relay_web_url, btn);
         ep.appendChild(div);
       }
+
+      const isAdmin = state.role === 'mac_admin';
+      if ($('btnRefreshPin')) $('btnRefreshPin').classList.toggle('hidden', !isAdmin);
 
       const pd = $('pairedDevicesList');
       pd.innerHTML = '';
@@ -917,27 +1098,31 @@
           row.className = 'paired-item';
           const statusTxt = p.connected ? (p.transport === 'relay' ? 'Online · Relay' : 'Online · Same Wi-Fi') : 'Offline';
           const roBadge = p.readonly ? ' · View Only' : '';
-          row.innerHTML = `<span><strong>${escapeHtml(p.name)}</strong> · ${escapeHtml(p.platform)} · ${escapeHtml(statusTxt)}${escapeHtml(roBadge)}</span>
-            <div class="peer-actions">
+          const actionsHtml = isAdmin
+            ? `<div class="peer-actions">
               <button class="icon-btn" data-act="access" type="button">${p.readonly ? 'Allow Edits' : 'View Only'}</button>
               <button class="icon-btn" data-act="revoke" type="button">Unlink</button>
-            </div>`;
-          row.querySelector('[data-act="access"]').onclick = async () => {
-            await apiFetch('/api/peers/' + encodeURIComponent(p.peer_id) + '/access', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ readonly: !p.readonly }),
-            });
-            toast(p.readonly ? `${p.name}: Full Access` : `${p.name}: View Only`);
-            await refreshPeers();
-            loadNetworkInfo();
-          };
-          row.querySelector('[data-act="revoke"]').onclick = async () => {
-            await apiFetch('/api/peers/' + encodeURIComponent(p.peer_id), { method: 'DELETE' });
-            toast('Unlinked ' + p.name);
-            await refreshPeers();
-            loadNetworkInfo();
-          };
+            </div>`
+            : '';
+          row.innerHTML = `<span><strong>${escapeHtml(p.name)}</strong> · ${escapeHtml(p.platform)} · ${escapeHtml(statusTxt)}${escapeHtml(roBadge)}</span>${actionsHtml}`;
+          if (isAdmin) {
+            row.querySelector('[data-act="access"]').onclick = async () => {
+              await apiFetch('/api/peers/' + encodeURIComponent(p.peer_id) + '/access', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ readonly: !p.readonly }),
+              });
+              toast(p.readonly ? `${p.name}: Full Access` : `${p.name}: View Only`);
+              await refreshPeers();
+              loadNetworkInfo();
+            };
+            row.querySelector('[data-act="revoke"]').onclick = async () => {
+              await apiFetch('/api/peers/' + encodeURIComponent(p.peer_id), { method: 'DELETE' });
+              toast('Unlinked ' + p.name);
+              await refreshPeers();
+              loadNetworkInfo();
+            };
+          }
           pd.appendChild(row);
         }
       }
@@ -1303,7 +1488,7 @@
           const bEdit = document.createElement('button');
           bEdit.className = 'icon-btn';
           bEdit.textContent = 'Edit';
-          bEdit.onclick = (e) => { e.stopPropagation(); openEditor(side, entry); };
+          bEdit.onclick = (e) => { e.stopPropagation(); openEditor(side, entry, bEdit); };
           actions.appendChild(bEdit);
         }
         const bDl = document.createElement('a');
@@ -1329,9 +1514,10 @@
       row.appendChild(actions);
 
       row.onclick = () => {
+        markFreqInstant('row_nav', 4);
         if (entry.is_dir) loadPane(side, entry.path);
-        else if (entry.editable) openEditor(side, entry);
-        else openPreview(side, entry);
+        else if (entry.editable) openEditor(side, entry, row);
+        else openPreview(side, entry, row);
       };
       listEl.appendChild(row);
     }
@@ -1464,13 +1650,13 @@
     triggerBrowserDownload('noborders-bundle.zip', blob);
   }
 
-  async function openEditor(side, entry) {
+  async function openEditor(side, entry, triggerEl = null) {
     const res = await apiFetch(paneApiPrefix(side) + '/text?path=' + encodeURIComponent(entry.path));
     state.editorTarget = { side, path: entry.path };
     $('editorTitle').textContent = entry.name;
     $('editorPath').textContent = (side === 'mac' ? 'Mac: ' : 'Phone: ') + entry.path;
     $('editorTextarea').value = res.text || '';
-    $('editorModal').classList.remove('hidden');
+    openModalFrom('editorModal', triggerEl, 'modal_editor');
   }
 
   async function saveEditor() {
@@ -1481,11 +1667,12 @@
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path, text: $('editorTextarea').value }),
     });
+    pulseConfirmButton($('btnSaveEditor'), 'Saved');
     toast('Saved ' + path.split('/').pop());
     loadPane(side, state.panes[side].path);
   }
 
-  function openPreview(side, entry) {
+  function openPreview(side, entry, triggerEl = null) {
     const url = fileUrl(side, entry.path, false);
     const dlUrl = fileUrl(side, entry.path, true);
     $('previewTitle').textContent = entry.name;
@@ -1518,7 +1705,7 @@
     } else {
       stage.innerHTML = `<div class="empty-state">Preview not available for <code>${escapeHtml(m)}</code>.<br/><br/>Use Download to save locally.</div>`;
     }
-    $('previewModal').classList.remove('hidden');
+    openModalFrom('previewModal', triggerEl, 'modal_preview');
   }
 
   async function refreshClipboard() {
@@ -1532,7 +1719,7 @@
     list.innerHTML = '';
     const items = data.history || [];
     if (!items.length) {
-      list.innerHTML = '<div class="empty-state">Clipboard is empty. Copy anything on Mac or type above to sync across devices.</div>';
+      list.innerHTML = `<div class="empty-state">Clipboard is empty. Copy anything on ${escapeHtml(hostLabel())} or type above to sync across devices.</div>`;
       return;
     }
     for (const item of items) {
@@ -1557,7 +1744,7 @@
         copyBtn.className = 'icon-btn';
         copyBtn.type = 'button';
         copyBtn.textContent = 'Copy Image';
-        copyBtn.onclick = () => copyImageToDevice(item.image_b64);
+        copyBtn.onclick = () => copyImageToDevice(item.image_b64, copyBtn);
         const saveLink = document.createElement('a');
         saveLink.className = 'icon-btn';
         saveLink.textContent = 'Save';
@@ -1577,7 +1764,7 @@
         copyBtn.className = 'icon-btn';
         copyBtn.type = 'button';
         copyBtn.textContent = 'Copy';
-        copyBtn.onclick = () => copyTextToDevice(item.text);
+        copyBtn.onclick = () => copyTextToDevice(item.text, copyBtn);
         acts.appendChild(copyBtn);
         card.appendChild(acts);
       }
@@ -1585,12 +1772,13 @@
     }
   }
 
-  async function copyImageToDevice(b64) {
+  async function copyImageToDevice(b64, triggerBtn = null) {
     try {
       const bytes = base64ToBytes(b64);
       const blob = new Blob([bytes], { type: 'image/png' });
       if (navigator.clipboard && navigator.clipboard.write && window.ClipboardItem) {
         await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+        pulseConfirmButton(triggerBtn, 'Copied');
         toast('Image copied to clipboard');
         return;
       }
@@ -1615,10 +1803,11 @@
     reader.readAsDataURL(blob);
   }
 
-  async function copyTextToDevice(text) {
+  async function copyTextToDevice(text, triggerBtn = null) {
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
         await navigator.clipboard.writeText(text);
+        pulseConfirmButton(triggerBtn, 'Copied');
         toast('Copied to clipboard');
         return;
       }
@@ -1631,6 +1820,7 @@
     ta.select();
     document.execCommand('copy');
     ta.remove();
+    pulseConfirmButton(triggerBtn, 'Copied');
     toast('Copied to clipboard');
   }
 
@@ -1639,9 +1829,10 @@
       btn.onclick = () => {
         const tab = btn.dataset.tab;
         if (tab === 'connect') {
-          showPairModal(Boolean(state.token));
+          showPairModal(Boolean(state.token), btn);
           return;
         }
+        markFreqInstant('mobile_tab', 2);
         state.mobileTab = tab;
         document.querySelectorAll('.m-tab').forEach((b) => b.classList.toggle('active', b === btn));
         $('paneMac').classList.toggle('active-mobile', tab === 'mac');
@@ -1652,16 +1843,18 @@
     });
 
     $('btnOpenClipboard').onclick = () => {
+      markFreqInstant('toggle_clipboard', 2);
       state.clipboardOpen = !state.clipboardOpen;
       $('workspace').classList.toggle('with-clipboard', state.clipboardOpen);
       $('clipBadge').classList.add('hidden');
     };
     $('btnCloseClip').onclick = () => {
+      markFreqInstant('toggle_clipboard', 2);
       state.clipboardOpen = false;
       $('workspace').classList.remove('with-clipboard');
     };
 
-    $('btnOpenPair').onclick = () => showPairModal(Boolean(state.token));
+    $('btnOpenPair').onclick = () => showPairModal(Boolean(state.token), $('btnOpenPair'));
     $('btnClosePairModal').onclick = hidePairModal;
     $('btnSignOut').onclick = () => {
       localStorage.removeItem(storageKey('session'));
@@ -1669,7 +1862,7 @@
       state.role = null;
       if (state.ws) state.ws.close();
       if (state.peerWs) state.peerWs.close();
-      showPairModal(false);
+      showPairModal(false, $('btnSignOut'));
     };
 
     $('qrEndpointSelect').onchange = (e) => {
@@ -1678,6 +1871,7 @@
     };
     $('btnRefreshPin').onclick = async () => {
       await apiFetch('/api/pair/create', { method: 'POST' });
+      pulseConfirmButton($('btnRefreshPin'), 'Refreshed');
       loadNetworkInfo();
     };
 
@@ -1738,6 +1932,7 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ device_id: state.selectedPeerId, open: true }),
         });
+        if (res.mounted_path) pulseConfirmButton($('btnMountFinder'), 'Opened');
         toast(res.mounted_path ? `Opened in ${fm}` : res.instructions);
         refreshPeers();
       } catch (err) {
@@ -1791,12 +1986,21 @@
     });
 
     $('btnSaveEditor').onclick = saveEditor;
-    $('btnCloseEditor').onclick = () => $('editorModal').classList.add('hidden');
-    $('btnClosePreview').onclick = () => { $('previewStage').innerHTML = ''; $('previewModal').classList.add('hidden'); };
+    $('btnCloseEditor').onclick = () => closeModal('editorModal');
+    $('btnClosePreview').onclick = () => { $('previewStage').innerHTML = ''; closeModal('previewModal'); };
     document.addEventListener('keydown', (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's' && !$('editorModal').classList.contains('hidden')) {
         e.preventDefault();
         saveEditor();
+      } else if (e.key === 'Escape') {
+        if (!$('previewModal').classList.contains('hidden')) {
+          $('previewStage').innerHTML = '';
+          closeModal('previewModal');
+        } else if (!$('editorModal').classList.contains('hidden')) {
+          closeModal('editorModal');
+        } else if (!$('pairOverlay').classList.contains('hidden')) {
+          hidePairModal();
+        }
       }
     });
 
@@ -1809,6 +2013,7 @@
         body: JSON.stringify({ text }),
       });
       $('clipInput').value = '';
+      pulseConfirmButton($('btnSendClip'), 'Sent');
       toast('Clipboard synced to all devices');
     };
     $('btnReadBrowserClip').onclick = async () => {
@@ -1851,6 +2056,10 @@
         body: JSON.stringify({ auto_sync: e.target.checked }),
       });
     };
+    // 04 Rubber band scrollable containers past bounds
+    ['dropMac', 'dropPhone', 'clipHistory'].forEach((id) => attachRubberBand($(id)));
+    const shareScroll = document.querySelector('#paneShare .share-scroll');
+    if (shareScroll) attachRubberBand(shareScroll);
   }
 
   bindEvents();

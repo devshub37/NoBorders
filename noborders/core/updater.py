@@ -1,0 +1,520 @@
+"""Cross-platform release check, SHA-256 asset download, and in-place Windows updater."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.parse
+import zipfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+import aiohttp
+
+from .. import __version__
+
+GITHUB_REPO = "devshub37/NoBorders"
+DEFAULT_MANIFEST_URL = (
+    os.environ.get("NOBORDERS_UPDATE_MANIFEST_URL")
+    or f"https://github.com/{GITHUB_REPO}/releases/latest/download/noborders-release.json"
+)
+DEFAULT_RELEASES_API_URL = (
+    os.environ.get("NOBORDERS_RELEASES_API_URL")
+    or f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+)
+_RELEASES_PAGE_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
+
+PLATFORM_ASSET_FILENAMES: dict[str, str] = {
+    "macos": "NoBorders-macOS.zip",
+    "windows": "NoBorders-Windows.zip",
+    "android": "NoBorders.apk",
+    "ios": "NoBorders-iOS-Unsigned.ipa",
+}
+
+
+def current_platform_key() -> str:
+    if sys.platform == "darwin":
+        return "macos"
+    if sys.platform == "win32":
+        return "windows"
+    return "linux"
+
+
+def validate_update_url(url: str) -> str:
+    parsed = urllib.parse.urlparse((url or "").strip())
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme == "https" and host:
+        return url.strip()
+    if parsed.scheme == "http" and host in {"127.0.0.1", "localhost", "::1"}:
+        return url.strip()
+    raise ValueError(f"Unsupported or insecure update URL: {url!r}")
+
+
+def parse_version_tuple(raw: str) -> tuple[tuple[int, ...], str]:
+    cleaned = (raw or "").strip().lstrip("vV")
+    if not cleaned:
+        return (0,), ""
+    core, _, pre = cleaned.partition("-")
+    nums: list[int] = []
+    for part in core.split("."):
+        m = re.match(r"(\d+)", part.strip())
+        nums.append(int(m.group(1)) if m else 0)
+    while len(nums) < 3:
+        nums.append(0)
+    return tuple(nums), pre.strip().lower()
+
+
+def is_newer_version(current: str, candidate: str) -> bool:
+    cur_nums, cur_pre = parse_version_tuple(current)
+    cand_nums, cand_pre = parse_version_tuple(candidate)
+    if cand_nums != cur_nums:
+        return cand_nums > cur_nums
+    if cur_pre and not cand_pre:
+        return True
+    if not cur_pre and cand_pre:
+        return False
+    return cand_pre > cur_pre
+
+
+def android_version_code_for_version(version_str: str) -> int:
+    nums, _ = parse_version_tuple(version_str)
+    major = nums[0] if len(nums) > 0 else 0
+    minor = nums[1] if len(nums) > 1 else 0
+    patch = nums[2] if len(nums) > 2 else 0
+    return max(4, major * 10000 + minor * 100 + patch)
+
+
+def read_project_version(pyproject_path: Optional[Path] = None) -> str:
+    env_ver = os.environ.get("NOBORDERS_VERSION_NAME", "").strip().lstrip("vV")
+    if env_ver:
+        return env_ver
+    candidates = [pyproject_path] if pyproject_path else [Path(__file__).resolve().parent.parent.parent / "pyproject.toml"]
+    for p in candidates:
+        if p and p.exists():
+            m = re.search(r'^version\s*=\s*"([^"]+)"', p.read_text(encoding="utf-8"), re.M)
+            if m:
+                return m.group(1).strip()
+    return __version__
+
+
+@dataclass
+class ReleaseAsset:
+    filename: str
+    url: str
+    sha256: str = ""
+    size: int = 0
+    version_code: Optional[int] = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "filename": self.filename,
+            "url": self.url,
+            "sha256": self.sha256,
+            "size": self.size,
+        }
+        if self.version_code is not None:
+            out["version_code"] = self.version_code
+        return out
+
+
+@dataclass
+class ReleaseInfo:
+    version: str
+    tag: str
+    release_notes_url: str
+    published_at: str = ""
+    assets: dict[str, ReleaseAsset] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "version": self.version,
+            "tag": self.tag,
+            "release_notes_url": self.release_notes_url,
+            "published_at": self.published_at,
+            "assets": {k: v.to_dict() for k, v in self.assets.items()},
+        }
+
+
+def _parse_manifest_payload(data: dict[str, Any]) -> ReleaseInfo:
+    version = str(data.get("version") or data.get("tag") or "").strip().lstrip("vV")
+    if not version:
+        raise ValueError("Update manifest missing version")
+    tag = str(data.get("tag") or f"v{version}")
+    notes_url = str(data.get("release_notes_url") or _RELEASES_PAGE_URL)
+    published_at = str(data.get("published_at") or "")
+    assets: dict[str, ReleaseAsset] = {}
+    raw_assets = data.get("assets") or {}
+    if isinstance(raw_assets, dict):
+        for key, item in raw_assets.items():
+            if not isinstance(item, dict) or not item.get("url"):
+                continue
+            vc_raw = item.get("version_code")
+            assets[str(key)] = ReleaseAsset(
+                filename=str(item.get("filename") or PLATFORM_ASSET_FILENAMES.get(str(key), "")),
+                url=validate_update_url(str(item["url"])),
+                sha256=str(item.get("sha256") or "").strip().lower(),
+                size=int(item.get("size") or 0),
+                version_code=int(vc_raw) if vc_raw is not None else None,
+            )
+    return ReleaseInfo(
+        version=version,
+        tag=tag,
+        release_notes_url=notes_url,
+        published_at=published_at,
+        assets=assets,
+    )
+
+
+def _parse_github_release_payload(data: dict[str, Any]) -> ReleaseInfo:
+    tag = str(data.get("tag_name") or "").strip()
+    version = tag.lstrip("vV")
+    if not version:
+        raise ValueError("GitHub release missing tag_name")
+    notes_url = str(data.get("html_url") or _RELEASES_PAGE_URL)
+    published_at = str(data.get("published_at") or "")
+    by_name = {
+        str(a.get("name") or ""): a
+        for a in (data.get("assets") or [])
+        if isinstance(a, dict) and a.get("name") and a.get("browser_download_url")
+    }
+    assets: dict[str, ReleaseAsset] = {}
+    for plat_key, fname in PLATFORM_ASSET_FILENAMES.items():
+        item = by_name.get(fname)
+        if not item:
+            continue
+        digest = str(item.get("digest") or "").strip()
+        sha = digest.split(":", 1)[1].lower() if digest.lower().startswith("sha256:") else ""
+        assets[plat_key] = ReleaseAsset(
+            filename=fname,
+            url=validate_update_url(str(item["browser_download_url"])),
+            sha256=sha,
+            size=int(item.get("size") or 0),
+            version_code=android_version_code_for_version(version) if plat_key == "android" else None,
+        )
+    return ReleaseInfo(
+        version=version,
+        tag=tag or f"v{version}",
+        release_notes_url=notes_url,
+        published_at=published_at,
+        assets=assets,
+    )
+
+
+async def fetch_latest_release(
+    *,
+    manifest_url: Optional[str] = None,
+    api_url: Optional[str] = None,
+    session: Optional[aiohttp.ClientSession] = None,
+) -> ReleaseInfo:
+    m_url = validate_update_url(
+        manifest_url or os.environ.get("NOBORDERS_UPDATE_MANIFEST_URL") or DEFAULT_MANIFEST_URL
+    )
+    a_url = validate_update_url(
+        api_url or os.environ.get("NOBORDERS_RELEASES_API_URL") or DEFAULT_RELEASES_API_URL
+    )
+    own_session = session is None
+    sess = session or aiohttp.ClientSession(headers={"User-Agent": f"NoBorders/{__version__}"})
+    try:
+        timeout = aiohttp.ClientTimeout(total=12.0)
+        try:
+            async with sess.get(m_url, timeout=timeout, allow_redirects=True) as resp:
+                if resp.status == 200:
+                    payload = await resp.json(content_type=None)
+                    if isinstance(payload, dict):
+                        return _parse_manifest_payload(payload)
+        except Exception:
+            pass
+
+        async with sess.get(
+            a_url,
+            timeout=timeout,
+            headers={"Accept": "application/vnd.github+json"},
+            allow_redirects=True,
+        ) as resp:
+            if resp.status != 200:
+                raise RuntimeError(f"Update check failed (HTTP {resp.status})")
+            payload = await resp.json(content_type=None)
+            if not isinstance(payload, dict):
+                raise ValueError("Invalid GitHub release payload")
+            return _parse_github_release_payload(payload)
+    finally:
+        if own_session:
+            await sess.close()
+
+
+async def check_for_updates(
+    current_version: Optional[str] = None,
+    *,
+    platform_key: Optional[str] = None,
+    manifest_url: Optional[str] = None,
+    api_url: Optional[str] = None,
+    session: Optional[aiohttp.ClientSession] = None,
+) -> dict[str, Any]:
+    cur = (current_version or __version__).strip().lstrip("vV")
+    plat = platform_key or current_platform_key()
+    info = await fetch_latest_release(
+        manifest_url=manifest_url,
+        api_url=api_url,
+        session=session,
+    )
+    asset = info.assets.get(plat)
+    update_available = is_newer_version(cur, info.version)
+    return {
+        "current_version": cur,
+        "latest_version": info.version,
+        "tag": info.tag,
+        "update_available": update_available,
+        "release_notes_url": info.release_notes_url,
+        "published_at": info.published_at,
+        "platform": plat,
+        "asset": asset.to_dict() if asset else None,
+        "assets": {k: v.to_dict() for k, v in info.assets.items()},
+        "checked_at": time.time(),
+    }
+
+
+async def download_verified_asset(
+    url: str,
+    dest_path: Path,
+    *,
+    expected_sha256: Optional[str] = None,
+    max_bytes: int = 512 * 1024 * 1024,
+    progress_cb: Optional[Callable[[int, int], Any]] = None,
+    session: Optional[aiohttp.ClientSession] = None,
+) -> dict[str, Any]:
+    safe_url = validate_update_url(url)
+    dest_path = dest_path.expanduser().resolve()
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    part_path = dest_path.with_name(dest_path.name + ".part")
+
+    own_session = session is None
+    sess = session or aiohttp.ClientSession(headers={"User-Agent": f"NoBorders/{__version__}"})
+    hasher = hashlib.sha256()
+    written = 0
+    try:
+        async with sess.get(safe_url, timeout=aiohttp.ClientTimeout(total=300.0), allow_redirects=True) as resp:
+            if resp.status != 200:
+                raise RuntimeError(f"Download failed (HTTP {resp.status})")
+            total = int(resp.content_length or 0)
+            with part_path.open("wb") as fh:
+                async for chunk in resp.content.iter_chunked(262_144):
+                    if not chunk:
+                        continue
+                    written += len(chunk)
+                    if written > max_bytes:
+                        raise ValueError("Update archive exceeds maximum allowed size")
+                    fh.write(chunk)
+                    hasher.update(chunk)
+                    if progress_cb is not None:
+                        progress_cb(written, total)
+        actual_sha = hasher.hexdigest().lower()
+        exp = (expected_sha256 or "").strip().lower()
+        if exp and actual_sha != exp:
+            raise ValueError(f"SHA-256 verification failed (expected {exp[:12]}..., got {actual_sha[:12]}...)")
+        os.replace(part_path, dest_path)
+        return {"path": str(dest_path), "sha256": actual_sha, "size": written}
+    except Exception:
+        part_path.unlink(missing_ok=True)
+        raise
+    finally:
+        if own_session:
+            await sess.close()
+
+
+def safe_extract_zip(zip_path: Path, dest_dir: Path) -> Path:
+    dest_root = dest_dir.expanduser().resolve()
+    if dest_root.exists():
+        shutil.rmtree(dest_root)
+    dest_root.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        for info in zf.infolist():
+            name = info.filename.replace("\\", "/")
+            if not name or name.startswith("/"):
+                raise ValueError(f"Unsafe archive entry: {info.filename!r}")
+            # Reject symlinks stored inside zip archives
+            if (info.external_attr >> 16) & 0o170000 == 0o120000:
+                raise ValueError(f"Symlink entries are not permitted in update archive: {info.filename!r}")
+            target = (dest_root / name).resolve()
+            if target != dest_root and dest_root not in target.parents:
+                raise ValueError(f"Archive path traversal rejected: {info.filename!r}")
+            if info.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(info, "r") as src, target.open("wb") as dst:
+                shutil.copyfileobj(src, dst, length=262_144)
+    return dest_root
+
+
+def find_windows_update_root(staged_dir: Path) -> Path:
+    root = staged_dir.resolve()
+    if (root / "NoBorders.exe").is_file():
+        return root
+    nested = root / "NoBorders"
+    if (nested / "NoBorders.exe").is_file():
+        return nested
+    for exe in root.rglob("NoBorders.exe"):
+        if exe.is_file():
+            return exe.parent
+    raise FileNotFoundError("Updated NoBorders.exe not found inside archive")
+
+
+def stage_windows_update(
+    zip_path: Path,
+    app_dir: Path,
+    target_exe: Path,
+    pid: int,
+    state_dir: Path,
+) -> Path:
+    """Extract a verified Windows update zip and write a detached PowerShell swap script."""
+    updates_dir = state_dir.expanduser().resolve() / "updates"
+    staged_dir = updates_dir / "staged"
+    extracted = safe_extract_zip(zip_path, staged_dir)
+    update_root = find_windows_update_root(extracted)
+
+    def _ps_quote(p: Path) -> str:
+        return "'" + str(p.resolve()).replace("'", "''") + "'"
+
+    ps_script = updates_dir / "apply_update.ps1"
+    ps_body = f"""$ErrorActionPreference = 'Stop'
+$ParentPid = {int(pid)}
+$SourceDir = {_ps_quote(update_root)}
+$AppDir = {_ps_quote(app_dir)}
+$TargetExe = {_ps_quote(target_exe)}
+$StageRoot = {_ps_quote(staged_dir)}
+$ZipFile = {_ps_quote(zip_path)}
+
+for ($i = 0; $i -lt 120; $i++) {{
+  if (-not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) {{ break }}
+  Start-Sleep -Milliseconds 250
+}}
+Start-Sleep -Milliseconds 350
+
+for ($attempt = 0; $attempt -lt 20; $attempt++) {{
+  try {{
+    Get-ChildItem -LiteralPath $AppDir -Force -ErrorAction SilentlyContinue | ForEach-Object {{
+      Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction Stop
+    }}
+    Copy-Item -Path (Join-Path $SourceDir '*') -Destination $AppDir -Recurse -Force -ErrorAction Stop
+    break
+  }} catch {{
+    if ($attempt -eq 19) {{ throw }}
+    Start-Sleep -Milliseconds 400
+  }}
+}}
+
+Remove-Item -LiteralPath $StageRoot -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $ZipFile -Force -ErrorAction SilentlyContinue
+Start-Process -FilePath $TargetExe -WorkingDirectory $AppDir
+"""
+    ps_script.write_text(ps_body, encoding="utf-8")
+    return ps_script
+
+
+def launch_windows_updater(script_path: Path) -> None:
+    creationflags = 0
+    if sys.platform == "win32":
+        creationflags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    subprocess.Popen(
+        [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-WindowStyle",
+            "Hidden",
+            "-File",
+            str(script_path),
+        ],
+        close_fds=True,
+        creationflags=creationflags,
+    )
+
+
+def build_release_manifests(
+    *,
+    version: str,
+    tag: str,
+    artifacts_dir: Path,
+    repo: str = GITHUB_REPO,
+    published_at: Optional[str] = None,
+    android_version_code: Optional[int] = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Build (noborders-release.json, noborders-altstore.json) dicts from staged CI artifacts."""
+    ver = version.strip().lstrip("vV")
+    clean_tag = tag.strip() or f"v{ver}"
+    pub = published_at or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    vc = android_version_code if android_version_code is not None else android_version_code_for_version(ver)
+
+    def _sha256_file(path: Path) -> str:
+        h = hashlib.sha256()
+        with path.open("rb") as fh:
+            for block in iter(lambda: fh.read(262_144), b""):
+                h.update(block)
+        return h.hexdigest().lower()
+
+    assets: dict[str, Any] = {}
+    for plat_key, fname in PLATFORM_ASSET_FILENAMES.items():
+        candidate = artifacts_dir / fname
+        if not candidate.is_file():
+            for match in artifacts_dir.rglob(fname):
+                if match.is_file():
+                    candidate = match
+                    break
+        if not candidate.is_file():
+            continue
+        item: dict[str, Any] = {
+            "filename": fname,
+            "url": f"https://github.com/{repo}/releases/download/{clean_tag}/{fname}",
+            "sha256": _sha256_file(candidate),
+            "size": candidate.stat().st_size,
+        }
+        if plat_key == "android":
+            item["version_code"] = vc
+        assets[plat_key] = item
+
+    release_manifest = {
+        "schema": 1,
+        "version": ver,
+        "tag": clean_tag,
+        "published_at": pub,
+        "release_notes_url": f"https://github.com/{repo}/releases/tag/{clean_tag}",
+        "assets": assets,
+    }
+
+    ios_asset = assets.get("ios") or {
+        "url": f"https://github.com/{repo}/releases/download/{clean_tag}/{PLATFORM_ASSET_FILENAMES['ios']}",
+        "size": 0,
+    }
+    altstore_source = {
+        "name": "NoBorders",
+        "identifier": "com.noborders.source",
+        "subtitle": "Zero-cloud local bridge for Mac, Windows, Android, and iPhone",
+        "website": f"https://github.com/{repo}",
+        "apps": [
+            {
+                "name": "NoBorders",
+                "bundleIdentifier": "com.noborders.ios",
+                "developerName": "NoBorders",
+                "subtitle": "Browse and transfer files across your devices directly over Wi-Fi or Relay.",
+                "localizedDescription": "NoBorders connects your iPhone cleanly to your Mac or Windows PC over local Wi-Fi, hotspot, or encrypted relay without cloud storage or accounts.",
+                "versions": [
+                    {
+                        "version": ver,
+                        "date": pub,
+                        "localizedDescription": f"Release {clean_tag}",
+                        "downloadURL": ios_asset["url"],
+                        "size": int(ios_asset.get("size") or 0),
+                        "minOSVersion": "16.0",
+                    }
+                ],
+            }
+        ],
+    }
+    return release_manifest, altstore_source

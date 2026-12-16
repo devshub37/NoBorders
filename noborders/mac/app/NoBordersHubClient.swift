@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import CoreImage
+import CryptoKit
 import Foundation
 
 struct SavedRoot: Codable, Identifiable, Equatable {
@@ -29,11 +30,102 @@ struct BundledHubConfig: Codable {
     var repoDir: String
     var pythonPath: String
     var apkPath: String?
+    var isStandalone: Bool = false
 
     enum CodingKeys: String, CodingKey {
         case repoDir = "repo_dir"
         case pythonPath = "python_path"
         case apkPath = "apk_path"
+    }
+}
+
+private struct ReleaseCandidate {
+    let version: String
+    let releaseNotesUrl: String?
+    let macAssetUrl: String?
+    let macAssetSha256: String?
+}
+
+private final class UpdateDownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    private let destURL: URL
+    private let maxBytes: Int64
+    private let progressHandler: @Sendable (Double) -> Void
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<URL, Error>?
+    private var moveError: Error?
+
+    init(
+        destURL: URL,
+        maxBytes: Int64 = 512 * 1024 * 1024,
+        continuation: CheckedContinuation<URL, Error>,
+        progressHandler: @escaping @Sendable (Double) -> Void
+    ) {
+        self.destURL = destURL
+        self.maxBytes = maxBytes
+        self.continuation = continuation
+        self.progressHandler = progressHandler
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didWriteData bytesWritten: Int64,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        if totalBytesWritten > maxBytes {
+            downloadTask.cancel()
+            return
+        }
+        if totalBytesExpectedToWrite > 0 {
+            let pct = min(1.0, max(0.0, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)))
+            progressHandler(pct)
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didFinishDownloadingTo location: URL
+    ) {
+        do {
+            let fm = FileManager.default
+            if fm.fileExists(atPath: destURL.path) {
+                try fm.removeItem(at: destURL)
+            }
+            try fm.moveItem(at: location, to: destURL)
+        } catch {
+            lock.lock()
+            moveError = error
+            lock.unlock()
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didCompleteWithError error: Error?
+    ) {
+        lock.lock()
+        let cont = continuation
+        let mErr = moveError
+        continuation = nil
+        lock.unlock()
+
+        guard let cont else { return }
+        if let error {
+            cont.resume(throwing: error)
+        } else if let mErr {
+            cont.resume(throwing: mErr)
+        } else if let http = task.response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            cont.resume(throwing: NSError(
+                domain: "NoBordersUpdater",
+                code: http.statusCode,
+                userInfo: [NSLocalizedDescriptionKey: "Download failed (HTTP \(http.statusCode))"]
+            ))
+        } else {
+            cont.resume(returning: destURL)
+        }
     }
 }
 
@@ -104,6 +196,16 @@ final class NoBordersHubClient: ObservableObject {
     @Published var settings: AppSettings = AppSettings()
     @Published var toastMessage: String? = nil
 
+    @Published var updateChecking: Bool = false
+    @Published var updateAvailable: Bool = false
+    @Published var latestVersion: String? = nil
+    @Published var latestReleaseNotesUrl: String? = nil
+    @Published var latestMacAssetUrl: String? = nil
+    @Published var latestMacAssetSha256: String? = nil
+    @Published var updateDownloading: Bool = false
+    @Published var updateProgress: Double = 0.0
+    @Published var updateStatusText: String? = nil
+
     let hubPort: Int
     private var adminToken: String? = nil
     private var hubProcess: Process? = nil
@@ -111,14 +213,47 @@ final class NoBordersHubClient: ObservableObject {
     private var wsTask: URLSessionWebSocketTask? = nil
     private var wsReconnectTask: Task<Void, Never>? = nil
     private var toastClearTask: Task<Void, Never>? = nil
+    private var didScheduleAutoUpdateCheck = false
     private var isShuttingDown = false
+
+    private let lastUpdateCheckDefaultsKey = "noborders.lastUpdateCheckAt"
+    private let autoUpdateIntervalSeconds: TimeInterval = 4 * 60 * 60
+    private let defaultManifestURL = "https://github.com/devshub37/NoBorders/releases/latest/download/noborders-release.json"
+    private let defaultReleasesAPIURL = "https://api.github.com/repos/devshub37/NoBorders/releases/latest"
 
     private let stateDir: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".noborders", isDirectory: true)
     private var settingsURL: URL { stateDir.appendingPathComponent("app_settings.json") }
     private var logURL: URL { stateDir.appendingPathComponent("mac-hub.log") }
+    private var updatesDirURL: URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
+        return appSupport.appendingPathComponent("NoBorders/updates", isDirectory: true)
+    }
     private var launchAgentURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/LaunchAgents/com.noborders.app.plist")
+    }
+
+    var bundledHubExecutableURL: URL? {
+        guard let resURL = Bundle.main.resourceURL else { return nil }
+        let exe = resURL.appendingPathComponent("hub/NoBordersHub")
+        if FileManager.default.isExecutableFile(atPath: exe.path) {
+            return exe
+        }
+        return nil
+    }
+
+    var isStandaloneBundle: Bool {
+        bundledHubExecutableURL != nil
+    }
+
+    var currentAppVersion: String {
+        let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.3.0"
+        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.hasPrefix("v") || cleaned.hasPrefix("V") {
+            return String(cleaned.dropFirst())
+        }
+        return cleaned.isEmpty ? "0.3.0" : cleaned
     }
 
     init(port: Int = 8765) {
@@ -134,6 +269,7 @@ final class NoBordersHubClient: ObservableObject {
             await ensureHubRunning()
             startPolling()
         }
+        scheduleBackgroundUpdateCheck()
     }
 
     func showToast(_ message: String) {
@@ -164,6 +300,21 @@ final class NoBordersHubClient: ObservableObject {
     }
 
     func resolveHubConfig() -> BundledHubConfig? {
+        if let exe = bundledHubExecutableURL {
+            let hubDir = exe.deletingLastPathComponent()
+            let apkCandidates = [
+                hubDir.appendingPathComponent("_internal/noborders/web/downloads/NoBorders.apk"),
+                hubDir.appendingPathComponent("noborders/web/downloads/NoBorders.apk"),
+            ]
+            let foundApk = apkCandidates.first { FileManager.default.fileExists(atPath: $0.path) }?.path
+            return BundledHubConfig(
+                repoDir: hubDir.path,
+                pythonPath: exe.path,
+                apkPath: foundApk,
+                isStandalone: true
+            )
+        }
+
         let candidates: [URL] = [
             Bundle.main.url(forResource: "hub-config", withExtension: "json"),
             stateDir.appendingPathComponent("hub-config.json"),
@@ -236,7 +387,7 @@ final class NoBordersHubClient: ObservableObject {
         guard let cfg = resolveHubConfig() else {
             hubStarting = false
             hubOnline = false
-            hubError = "Python runtime (.venv) not found. Re-run scripts/build-mac-app.sh."
+            hubError = "NoBorders Hub runtime not found. Reinstall NoBorders.app or run scripts/build-mac-app.sh."
             return
         }
 
@@ -282,7 +433,8 @@ final class NoBordersHubClient: ObservableObject {
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: cfg.pythonPath)
-        var args = ["-m", "noborders.mac.cli", "--port", "\(hubPort)", "--parent-pid", "\(ProcessInfo.processInfo.processIdentifier)"]
+        var args: [String] = cfg.isStandalone ? [] : ["-m", "noborders.mac.cli"]
+        args += ["--port", "\(hubPort)", "--parent-pid", "\(ProcessInfo.processInfo.processIdentifier)"]
         if !settings.autoMountFinder {
             args.append("--no-auto-mount")
         }
@@ -302,12 +454,14 @@ final class NoBordersHubClient: ObservableObject {
             args += ["--share", "\(root.name)=\(root.path)"]
         }
         proc.arguments = args
-        proc.currentDirectoryURL = URL(fileURLWithPath: cfg.repoDir)
+        proc.currentDirectoryURL = URL(fileURLWithPath: cfg.isStandalone ? stateDir.path : cfg.repoDir)
 
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         env["PYTHONUNBUFFERED"] = "1"
-        env["PYTHONPATH"] = cfg.repoDir
+        if !cfg.isStandalone {
+            env["PYTHONPATH"] = cfg.repoDir
+        }
         proc.environment = env
 
         if let logHandle {
@@ -793,7 +947,7 @@ final class NoBordersHubClient: ObservableObject {
                 return
             }
         }
-        showToast("NoBorders.apk not found in repo")
+        showToast("NoBorders.apk not found")
     }
 
     func openHubLog() {
@@ -836,6 +990,564 @@ final class NoBordersHubClient: ObservableObject {
             try? FileManager.default.removeItem(at: launchAgentURL)
             launchAtLogin = false
             showToast("Launch at Login disabled")
+        }
+    }
+
+    // MARK: - In-App Self-Update (Option A)
+
+    private func scheduleBackgroundUpdateCheck() {
+        guard !didScheduleAutoUpdateCheck else { return }
+        didScheduleAutoUpdateCheck = true
+
+        let envOverride = (ProcessInfo.processInfo.environment["NOBORDERS_UPDATE_MANIFEST_URL"] ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let lastCheck = UserDefaults.standard.double(forKey: lastUpdateCheckDefaultsKey)
+        let now = Date().timeIntervalSince1970
+        if envOverride.isEmpty && lastCheck > 0 && (now - lastCheck) < autoUpdateIntervalSeconds {
+            return
+        }
+
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard let self, !Task.isCancelled else { return }
+            await self.checkForUpdates(userInitiated: false)
+        }
+    }
+
+    func checkForUpdates(userInitiated: Bool = false) async {
+        if updateDownloading {
+            if userInitiated { showToast("Update installation already in progress") }
+            return
+        }
+        if updateChecking {
+            if userInitiated { showToast("Already checking for updates…") }
+            return
+        }
+
+        updateChecking = true
+        if userInitiated {
+            updateStatusText = "Checking for updates…"
+        }
+        defer { updateChecking = false }
+
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: lastUpdateCheckDefaultsKey)
+
+        let envManifest = (ProcessInfo.processInfo.environment["NOBORDERS_UPDATE_MANIFEST_URL"] ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let manifestURLString = envManifest.isEmpty ? defaultManifestURL : envManifest
+        let envAPI = (ProcessInfo.processInfo.environment["NOBORDERS_RELEASES_API_URL"] ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let apiURLString = envAPI.isEmpty ? defaultReleasesAPIURL : envAPI
+
+        do {
+            let candidate = try await fetchLatestRelease(manifestURLString: manifestURLString, apiURLString: apiURLString)
+            let newer = Self.isNewerVersion(current: currentAppVersion, candidate: candidate.version)
+
+            latestVersion = candidate.version
+            latestReleaseNotesUrl = candidate.releaseNotesUrl
+
+            if newer {
+                if let rawUrl = candidate.macAssetUrl, let validated = try? Self.validateUpdateURL(rawUrl) {
+                    latestMacAssetUrl = validated.absoluteString
+                    latestMacAssetSha256 = candidate.macAssetSha256
+                    updateAvailable = true
+                    updateStatusText = "Update available: v\(candidate.version)"
+                    if userInitiated {
+                        showToast("NoBorders v\(candidate.version) is available")
+                    }
+                } else {
+                    latestMacAssetUrl = nil
+                    latestMacAssetSha256 = nil
+                    updateAvailable = false
+                    updateStatusText = "v\(candidate.version) macOS package not published yet"
+                    if userInitiated {
+                        showToast("v\(candidate.version) has no macOS zip attached yet")
+                    }
+                }
+            } else {
+                latestMacAssetUrl = nil
+                latestMacAssetSha256 = nil
+                updateAvailable = false
+                updateStatusText = "Up to date (v\(currentAppVersion))"
+                if userInitiated {
+                    showToast("NoBorders v\(currentAppVersion) is up to date")
+                }
+            }
+        } catch {
+            if userInitiated {
+                updateStatusText = "Update check failed"
+                showToast("Update check failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func fetchLatestRelease(manifestURLString: String, apiURLString: String) async throws -> ReleaseCandidate {
+        if let manifestURL = try? Self.validateUpdateURL(manifestURLString) {
+            var req = URLRequest(url: manifestURL)
+            req.timeoutInterval = 12
+            req.cachePolicy = .reloadIgnoringLocalCacheData
+            req.setValue("NoBorders/\(currentAppVersion)", forHTTPHeaderField: "User-Agent")
+
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+               let http = resp as? HTTPURLResponse,
+               http.statusCode == 200,
+               let parsed = Self.parseReleaseManifest(data: data) {
+                return parsed
+            }
+        }
+
+        let apiURL = try Self.validateUpdateURL(apiURLString)
+        var req = URLRequest(url: apiURL)
+        req.timeoutInterval = 12
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        req.setValue("NoBorders/\(currentAppVersion)", forHTTPHeaderField: "User-Agent")
+
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        guard let http = resp as? HTTPURLResponse else {
+            throw Self.updaterError("Invalid response from GitHub")
+        }
+        guard http.statusCode == 200 else {
+            throw Self.updaterError("GitHub returned HTTP \(http.statusCode)")
+        }
+        guard let parsed = Self.parseGitHubRelease(data: data) else {
+            throw Self.updaterError("Invalid release metadata from GitHub")
+        }
+        return parsed
+    }
+
+    func installAvailableUpdate() async {
+        guard !updateDownloading else {
+            showToast("Update installation already in progress")
+            return
+        }
+        guard let assetUrlStr = latestMacAssetUrl else {
+            showToast("No downloadable macOS update available")
+            return
+        }
+
+        let bundleURL = Bundle.main.bundleURL
+        guard bundleURL.pathExtension == "app" else {
+            showToast("Self-update requires running from NoBorders.app")
+            return
+        }
+
+        let targetVersionLabel = latestVersion ?? "latest"
+        updateDownloading = true
+        updateProgress = 0.0
+        updateStatusText = "Downloading v\(targetVersionLabel)…"
+
+        let updatesDir = updatesDirURL
+        let zipURL = updatesDir.appendingPathComponent("NoBorders-macOS.zip")
+        let zipPartURL = updatesDir.appendingPathComponent("NoBorders-macOS.zip.part")
+        let stagedDir = updatesDir.appendingPathComponent("staged", isDirectory: true)
+        let expectedSha = latestMacAssetSha256?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        do {
+            let assetURL = try Self.validateUpdateURL(assetUrlStr)
+            let fm = FileManager.default
+            try fm.createDirectory(at: updatesDir, withIntermediateDirectories: true)
+
+            _ = try await downloadUpdateZip(from: assetURL, to: zipPartURL)
+
+            if let expectedSha, !expectedSha.isEmpty {
+                updateStatusText = "Verifying SHA-256…"
+                let actualSha = try await Task.detached(priority: .userInitiated) {
+                    try Self.sha256Hex(of: zipPartURL)
+                }.value
+                guard actualSha == expectedSha else {
+                    try? fm.removeItem(at: zipPartURL)
+                    throw Self.updaterError("SHA-256 mismatch (expected \(expectedSha.prefix(12))…, got \(actualSha.prefix(12))…)")
+                }
+            }
+
+            if fm.fileExists(atPath: zipURL.path) {
+                try fm.removeItem(at: zipURL)
+            }
+            try fm.moveItem(at: zipPartURL, to: zipURL)
+
+            updateStatusText = "Extracting update…"
+            let stagedAppURL = try await Task.detached(priority: .userInitiated) { () -> URL in
+                let localFm = FileManager.default
+                if localFm.fileExists(atPath: stagedDir.path) {
+                    try localFm.removeItem(at: stagedDir)
+                }
+                try localFm.createDirectory(at: stagedDir, withIntermediateDirectories: true)
+                try Self.runSyncProcess(executable: "/usr/bin/ditto", arguments: ["-xk", zipURL.path, stagedDir.path])
+
+                guard let foundApp = Self.findExtractedApp(in: stagedDir) else {
+                    throw Self.updaterError("NoBorders.app not found inside update archive")
+                }
+                guard let candidateBundle = Bundle(url: foundApp),
+                      candidateBundle.bundleIdentifier == "com.noborders.app" else {
+                    throw Self.updaterError("Invalid bundle identifier in update")
+                }
+                guard let execURL = candidateBundle.executableURL,
+                      localFm.isExecutableFile(atPath: execURL.path) else {
+                    throw Self.updaterError("Missing executable in staged NoBorders.app")
+                }
+                return foundApp
+            }.value
+
+            updateStatusText = "Installing update & restarting…"
+            stopManagedHubProcessSync()
+
+            let scriptURL = try Self.writeUpdaterScript(
+                updatesDir: updatesDir,
+                stagedAppURL: stagedAppURL,
+                stagedDir: stagedDir,
+                zipURL: zipURL,
+                targetAppURL: bundleURL,
+                parentPid: ProcessInfo.processInfo.processIdentifier
+            )
+
+            try Self.launchDetachedShellScript(scriptURL)
+            NSApp.terminate(nil)
+        } catch {
+            try? FileManager.default.removeItem(at: zipPartURL)
+            updateDownloading = false
+            updateProgress = 0.0
+            updateStatusText = "Update failed"
+            showToast("Update failed: \(error.localizedDescription)")
+            if !hubOnline {
+                await ensureHubRunning()
+            }
+        }
+    }
+
+    private func downloadUpdateZip(from url: URL, to destURL: URL) async throws -> URL {
+        let userAgent = "NoBorders/\(currentAppVersion)"
+        return try await withCheckedThrowingContinuation { continuation in
+            let delegate = UpdateDownloadDelegate(destURL: destURL, continuation: continuation) { [weak self] pct in
+                Task { @MainActor in
+                    self?.updateProgress = pct
+                }
+            }
+            let config = URLSessionConfiguration.ephemeral
+            config.timeoutIntervalForRequest = 30
+            config.timeoutIntervalForResource = 600
+            let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+            var req = URLRequest(url: url)
+            req.cachePolicy = .reloadIgnoringLocalCacheData
+            req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+            let task = session.downloadTask(with: req)
+            task.resume()
+            session.finishTasksAndInvalidate()
+        }
+    }
+
+    // MARK: - Updater Helpers
+
+    private nonisolated static func updaterError(_ message: String) -> NSError {
+        NSError(domain: "NoBordersUpdater", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+    }
+
+    private nonisolated static func validateUpdateURL(_ raw: String) throws -> URL {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              let host = url.host?.lowercased(),
+              !host.isEmpty else {
+            throw updaterError("Invalid update URL")
+        }
+        if scheme == "https" {
+            return url
+        }
+        if scheme == "http" && (host == "127.0.0.1" || host == "localhost" || host == "::1") {
+            return url
+        }
+        throw updaterError("Insecure update URL rejected")
+    }
+
+    private nonisolated static func stripVersionPrefix(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("v") || s.hasPrefix("V") {
+            s.removeFirst()
+        }
+        return s
+    }
+
+    private nonisolated static func parseVersionTuple(_ raw: String) -> ([Int], String) {
+        let cleaned = stripVersionPrefix(raw)
+        if cleaned.isEmpty {
+            return ([0, 0, 0], "")
+        }
+        let parts = cleaned.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+        let core = String(parts[0])
+        let pre = parts.count > 1 ? String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased() : ""
+        var nums: [Int] = core.split(separator: ".").map { seg in
+            let digits = seg.trimmingCharacters(in: .whitespaces).prefix { $0.isNumber }
+            return Int(digits) ?? 0
+        }
+        while nums.count < 3 {
+            nums.append(0)
+        }
+        return (nums, pre)
+    }
+
+    private nonisolated static func isNewerVersion(current: String, candidate: String) -> Bool {
+        let (curNumsRaw, curPre) = parseVersionTuple(current)
+        let (candNumsRaw, candPre) = parseVersionTuple(candidate)
+        let count = max(curNumsRaw.count, candNumsRaw.count)
+        let curNums = curNumsRaw + Array(repeating: 0, count: max(0, count - curNumsRaw.count))
+        let candNums = candNumsRaw + Array(repeating: 0, count: max(0, count - candNumsRaw.count))
+
+        for i in 0..<count {
+            if candNums[i] != curNums[i] {
+                return candNums[i] > curNums[i]
+            }
+        }
+        if !curPre.isEmpty && candPre.isEmpty {
+            return true
+        }
+        if curPre.isEmpty && !candPre.isEmpty {
+            return false
+        }
+        return candPre > curPre
+    }
+
+    private nonisolated static func parseReleaseManifest(data: Data) -> ReleaseCandidate? {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let rawVer = (obj["version"] as? String) ?? (obj["tag"] as? String) ?? ""
+        let version = stripVersionPrefix(rawVer)
+        guard !version.isEmpty else { return nil }
+        let notes = obj["release_notes_url"] as? String
+        let assets = obj["assets"] as? [String: Any]
+        let mac = assets?["macos"] as? [String: Any]
+        let macUrl = mac?["url"] as? String
+        let macSha = (mac?["sha256"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return ReleaseCandidate(
+            version: version,
+            releaseNotesUrl: notes,
+            macAssetUrl: macUrl,
+            macAssetSha256: macSha
+        )
+    }
+
+    private nonisolated static func parseGitHubRelease(data: Data) -> ReleaseCandidate? {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let tag = (obj["tag_name"] as? String) ?? ""
+        let version = stripVersionPrefix(tag)
+        guard !version.isEmpty else { return nil }
+        let notes = obj["html_url"] as? String
+        let assets = obj["assets"] as? [[String: Any]] ?? []
+        let macAsset = assets.first { ($0["name"] as? String) == "NoBorders-macOS.zip" }
+        let macUrl = macAsset?["browser_download_url"] as? String
+        var macSha: String? = nil
+        if let digest = macAsset?["digest"] as? String {
+            let trimmed = digest.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.lowercased().hasPrefix("sha256:"), let idx = trimmed.firstIndex(of: ":") {
+                macSha = String(trimmed[trimmed.index(after: idx)...]).lowercased()
+            }
+        }
+        return ReleaseCandidate(
+            version: version,
+            releaseNotesUrl: notes,
+            macAssetUrl: macUrl,
+            macAssetSha256: macSha
+        )
+    }
+
+    private nonisolated static func sha256Hex(of fileURL: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: fileURL)
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while true {
+            let chunk = try handle.read(upToCount: 262_144) ?? Data()
+            if chunk.isEmpty { break }
+            hasher.update(data: chunk)
+        }
+        let digest = hasher.finalize()
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private nonisolated static func runSyncProcess(executable: String, arguments: [String]) throws {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: executable)
+        proc.arguments = arguments
+        let errPipe = Pipe()
+        proc.standardError = errPipe
+        try proc.run()
+        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        if proc.terminationStatus != 0 {
+            let errMsg = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            throw updaterError(errMsg.isEmpty ? "Command \(executable) failed (\(proc.terminationStatus))" : errMsg)
+        }
+    }
+
+    private nonisolated static func findExtractedApp(in stagedDir: URL) -> URL? {
+        let direct = stagedDir.appendingPathComponent("NoBorders.app", isDirectory: true)
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: direct.path, isDirectory: &isDir), isDir.boolValue {
+            return direct
+        }
+        if let enumerator = FileManager.default.enumerator(
+            at: stagedDir,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            for case let item as URL in enumerator {
+                if item.lastPathComponent == "NoBorders.app" {
+                    var subDir: ObjCBool = false
+                    if FileManager.default.fileExists(atPath: item.path, isDirectory: &subDir), subDir.boolValue {
+                        return item
+                    }
+                }
+                if item.pathExtension == "app" {
+                    enumerator.skipDescendants()
+                }
+            }
+        }
+        return nil
+    }
+
+    private nonisolated static func shellQuote(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    private nonisolated static func writeUpdaterScript(
+        updatesDir: URL,
+        stagedAppURL: URL,
+        stagedDir: URL,
+        zipURL: URL,
+        targetAppURL: URL,
+        parentPid: Int32
+    ) throws -> URL {
+        let fm = FileManager.default
+        let targetParent = targetAppURL.deletingLastPathComponent()
+        let parentWritable = fm.isWritableFile(atPath: targetParent.path)
+        let targetWritable = !fm.fileExists(atPath: targetAppURL.path) || fm.isWritableFile(atPath: targetAppURL.path)
+        let needsAdmin = !(parentWritable && targetWritable)
+
+        let scriptURL = updatesDir.appendingPathComponent("apply_update.sh")
+        let rootScriptURL = updatesDir.appendingPathComponent("apply_update_root.sh")
+        let logFileURL = updatesDir.appendingPathComponent("updater.log")
+
+        let swapBlock: String
+        if needsAdmin {
+            let rootBody = """
+            #!/bin/sh
+            set -u
+            STAGED_APP=\(shellQuote(stagedAppURL.path))
+            TARGET_APP=\(shellQuote(targetAppURL.path))
+            BACKUP_APP="${TARGET_APP}.nb-backup.$$"
+
+            /usr/bin/xattr -cr "$STAGED_APP" 2>/dev/null || true
+            rm -rf "$BACKUP_APP"
+            if [ -e "$TARGET_APP" ]; then
+              mv "$TARGET_APP" "$BACKUP_APP" || exit 1
+            fi
+            if /usr/bin/ditto "$STAGED_APP" "$TARGET_APP"; then
+              rm -rf "$BACKUP_APP"
+              /usr/bin/xattr -cr "$TARGET_APP" 2>/dev/null || true
+              exit 0
+            else
+              rm -rf "$TARGET_APP"
+              if [ -e "$BACKUP_APP" ]; then
+                mv "$BACKUP_APP" "$TARGET_APP"
+              fi
+              exit 1
+            fi
+            """
+            try rootBody.write(to: rootScriptURL, atomically: true, encoding: .utf8)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: rootScriptURL.path)
+
+            swapBlock = """
+            ROOT_SCRIPT=\(shellQuote(rootScriptURL.path))
+            if /usr/bin/osascript - "$ROOT_SCRIPT" <<'APPLESCRIPT'
+            on run argv
+              do shell script "/bin/sh " & quoted form of (item 1 of argv) with administrator privileges
+            end run
+            APPLESCRIPT
+            then
+              rm -rf "$STAGED_DIR" "$ZIP_FILE" "$ROOT_SCRIPT" "$SELF_SCRIPT"
+              /usr/bin/open -n "$TARGET_APP"
+            else
+              echo "Administrator authorization failed or was cancelled"
+              rm -f "$ROOT_SCRIPT" "$SELF_SCRIPT"
+              /usr/bin/open -n "$TARGET_APP" 2>/dev/null || true
+              exit 1
+            fi
+            """
+        } else {
+            swapBlock = """
+            BACKUP_APP="${TARGET_APP}.nb-backup.$$"
+            rm -rf "$BACKUP_APP"
+            if [ -e "$TARGET_APP" ]; then
+              if ! mv "$TARGET_APP" "$BACKUP_APP"; then
+                echo "Failed to move current bundle to backup"
+                /usr/bin/open -n "$TARGET_APP" 2>/dev/null || true
+                exit 1
+              fi
+            fi
+            if /usr/bin/ditto "$STAGED_APP" "$TARGET_APP"; then
+              rm -rf "$BACKUP_APP"
+              /usr/bin/xattr -cr "$TARGET_APP" 2>/dev/null || true
+              rm -rf "$STAGED_DIR" "$ZIP_FILE" "$SELF_SCRIPT"
+              /usr/bin/open -n "$TARGET_APP"
+            else
+              echo "Failed to install staged bundle; restoring previous bundle"
+              rm -rf "$TARGET_APP"
+              if [ -e "$BACKUP_APP" ]; then
+                mv "$BACKUP_APP" "$TARGET_APP"
+              fi
+              /usr/bin/open -n "$TARGET_APP" 2>/dev/null || true
+              exit 1
+            fi
+            """
+        }
+
+        let body = """
+        #!/bin/sh
+        set -u
+        PARENT_PID=\(parentPid)
+        STAGED_APP=\(shellQuote(stagedAppURL.path))
+        STAGED_DIR=\(shellQuote(stagedDir.path))
+        ZIP_FILE=\(shellQuote(zipURL.path))
+        TARGET_APP=\(shellQuote(targetAppURL.path))
+        LOG_FILE=\(shellQuote(logFileURL.path))
+        SELF_SCRIPT=\(shellQuote(scriptURL.path))
+
+        exec >> "$LOG_FILE" 2>&1
+        echo "--- NoBorders updater started at $(date) ---"
+
+        i=0
+        while [ "$i" -lt 120 ]; do
+          if ! kill -0 "$PARENT_PID" 2>/dev/null; then
+            break
+          fi
+          sleep 0.25
+          i=$((i + 1))
+        done
+        sleep 0.3
+
+        /usr/bin/xattr -cr "$STAGED_APP" 2>/dev/null || true
+
+        \(swapBlock)
+        """
+
+        try body.write(to: scriptURL, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+        return scriptURL
+    }
+
+    private nonisolated static func launchDetachedShellScript(_ scriptURL: URL) throws {
+        let launcher = Process()
+        launcher.executableURL = URL(fileURLWithPath: "/bin/sh")
+        launcher.arguments = [
+            "-c",
+            "nohup /bin/sh \"$1\" >/dev/null 2>&1 </dev/null &",
+            "_",
+            scriptURL.path,
+        ]
+        launcher.standardInput = FileHandle.nullDevice
+        launcher.standardOutput = FileHandle.nullDevice
+        launcher.standardError = FileHandle.nullDevice
+        try launcher.run()
+        launcher.waitUntilExit()
+        if launcher.terminationStatus != 0 {
+            throw updaterError("Failed to start detached updater script")
         }
     }
 }

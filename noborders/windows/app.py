@@ -14,6 +14,7 @@ import ctypes
 import importlib
 import io
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -25,9 +26,17 @@ from typing import Any, Callable, Coroutine, Optional
 import qrcode
 from PIL import Image, ImageDraw
 
+from .. import __version__
 from ..core.config import MacConfig, PhoneAgentConfig, RootSpec, default_host_roots, default_state_dir
 from ..core.discovery import discover_lan_macs, get_local_ipv4_interfaces
 from ..core.rpc import write_remote_file_bytes
+from ..core.updater import (
+    GITHUB_REPO,
+    check_for_updates,
+    download_verified_asset,
+    launch_windows_updater,
+    stage_windows_update,
+)
 from ..mac.server import WEB_STATIC_DIR, MacHubServer
 from ..phone.agent import PhonePeerAgent
 
@@ -321,6 +330,11 @@ class HubController:
         self._ready_ev = threading.Event()
         self._lock = threading.Lock()
         self.last_error: Optional[str] = None
+        self.update_status: Optional[dict[str, Any]] = None
+        self.update_error: Optional[str] = None
+        self.update_checking: bool = False
+        self._startup_update_checked: bool = False
+        self._update_check_inflight: bool = False
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -451,13 +465,150 @@ class HubController:
         fut = asyncio.run_coroutine_threadsafe(coro_factory(hub), loop)
         return fut.result(timeout=timeout)
 
+    def check_updates(
+        self,
+        *,
+        force: bool = False,
+        manifest_url: Optional[str] = None,
+        api_url: Optional[str] = None,
+        timeout: float = 15.0,
+    ) -> dict[str, Any]:
+        """Check for the latest Windows release and cache the result."""
+        with self._lock:
+            cached = self.update_status
+            if not force and cached is not None:
+                return dict(cached)
+            self.update_checking = True
+            self.update_error = None
+
+        async def _check(h: MacHubServer) -> dict[str, Any]:
+            info = await check_for_updates(
+                current_version=__version__,
+                platform_key="windows",
+                manifest_url=manifest_url,
+                api_url=api_url,
+            )
+            h._update_cache = {
+                "version": info["latest_version"],
+                "tag": info["tag"],
+                "release_notes_url": info["release_notes_url"],
+                "published_at": info.get("published_at", ""),
+                "assets": info.get("assets") or {},
+            }
+            h._update_cache_ts = float(info.get("checked_at") or 0.0)
+            return info
+
+        try:
+            info = self.submit(_check, timeout=timeout)
+            with self._lock:
+                self.update_status = info
+                self.update_error = None
+                self.update_checking = False
+            return dict(info)
+        except Exception as exc:
+            with self._lock:
+                self.update_error = str(exc)
+                self.update_checking = False
+            raise
+
+    def check_updates_async(
+        self,
+        *,
+        force: bool = False,
+        on_done: Optional[Callable[[Optional[dict[str, Any]], Optional[str]], None]] = None,
+        manifest_url: Optional[str] = None,
+        api_url: Optional[str] = None,
+        timeout: float = 15.0,
+    ) -> bool:
+        """Check for updates on a background daemon thread (throttled once per launch unless forced)."""
+        with self._lock:
+            if not force and self._startup_update_checked:
+                return False
+            if self._update_check_inflight or self.update_checking:
+                return False
+            self._startup_update_checked = True
+            self._update_check_inflight = True
+
+        def _worker() -> None:
+            info: Optional[dict[str, Any]] = None
+            err: Optional[str] = None
+            try:
+                info = self.check_updates(
+                    force=force,
+                    manifest_url=manifest_url,
+                    api_url=api_url,
+                    timeout=timeout,
+                )
+            except Exception as exc:
+                err = str(exc)
+            finally:
+                with self._lock:
+                    self._update_check_inflight = False
+            if on_done is not None:
+                on_done(info, err)
+
+        threading.Thread(target=_worker, name="noborders-update-check", daemon=True).start()
+        return True
+
+    def download_update_asset(
+        self,
+        asset: dict[str, Any],
+        *,
+        progress_cb: Optional[Callable[[int, int], None]] = None,
+        timeout: float = 300.0,
+    ) -> dict[str, Any]:
+        """Download and SHA-256 verify a release asset into ``state_dir/updates``."""
+        url = str(asset.get("url") or "").strip()
+        if not url:
+            raise ValueError("Missing update download URL")
+        filename = Path(str(asset.get("filename") or "NoBorders-Windows.zip")).name or "NoBorders-Windows.zip"
+        expected_sha = str(asset.get("sha256") or "").strip().lower() or None
+        dest_path = self.state_dir.expanduser().resolve() / "updates" / filename
+
+        async def _download(_h: MacHubServer) -> dict[str, Any]:
+            return await download_verified_asset(
+                url,
+                dest_path,
+                expected_sha256=expected_sha,
+                progress_cb=progress_cb,
+            )
+
+        return self.submit(_download, timeout=timeout)
+
+    def stage_and_launch_windows_update(
+        self,
+        zip_path: Path,
+        *,
+        app_dir: Optional[Path] = None,
+        target_exe: Optional[Path] = None,
+        pid: Optional[int] = None,
+        launch: bool = True,
+    ) -> Path:
+        """Stage a verified Windows zip and optionally spawn the detached PowerShell swapper."""
+        exe_path = (target_exe or Path(sys.executable)).resolve()
+        install_dir = (app_dir or exe_path.parent).resolve()
+        ps_script = stage_windows_update(
+            zip_path,
+            install_dir,
+            exe_path,
+            os.getpid() if pid is None else int(pid),
+            self.state_dir,
+        )
+        if launch:
+            launch_windows_updater(ps_script)
+        return ps_script
+
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             hub = self._hub
+            upd = dict(self.update_status) if self.update_status is not None else None
+            upd_err = self.update_error
+            upd_checking = self.update_checking
         if hub is None or not self._loop or not self._loop.is_running():
             return {
                 "online": False,
                 "error": self.last_error,
+                "version": __version__,
                 "mac_name": self.settings.device_name or "This PC",
                 "port": 8765,
                 "webdav_port": None,
@@ -471,6 +622,9 @@ class HubController:
                 "relay_connected": False,
                 "auto_mount_finder": self.settings.auto_mount_finder,
                 "linked_remote": None,
+                "update": upd,
+                "update_error": upd_err,
+                "update_checking": upd_checking,
             }
 
         async def _collect(h: MacHubServer) -> dict[str, Any]:
@@ -488,6 +642,7 @@ class HubController:
             return {
                 "online": True,
                 "error": None,
+                "version": __version__,
                 "mac_id": h.identity.device_id,
                 "mac_name": h.identity.device_name,
                 "platform": h.identity.platform,
@@ -506,11 +661,17 @@ class HubController:
             }
 
         try:
-            return self.submit(_collect, timeout=2.0)
+            snap = self.submit(_collect, timeout=2.0)
+            with self._lock:
+                snap["update"] = dict(self.update_status) if self.update_status is not None else None
+                snap["update_error"] = self.update_error
+                snap["update_checking"] = self.update_checking
+            return snap
         except Exception as exc:
             return {
                 "online": False,
                 "error": str(exc),
+                "version": __version__,
                 "mac_name": self.settings.device_name or "This PC",
                 "port": 8765,
                 "webdav_port": None,
@@ -524,6 +685,9 @@ class HubController:
                 "relay_connected": False,
                 "auto_mount_finder": self.settings.auto_mount_finder,
                 "linked_remote": None,
+                "update": upd,
+                "update_error": upd_err,
+                "update_checking": upd_checking,
             }
 
 
@@ -639,7 +803,10 @@ def launch_gui() -> None:
         "qr_size": int(layout["qr_size"]),
         "snapshot": {},
         "toast_after": None,
+        "startup_update_triggered": False,
     }
+    update_dialog_ref: dict[str, Any] = {"dlg": None, "refresh": None}
+    settings_update_refresh_ref: dict[str, Optional[Callable[[], None]]] = {"fn": None}
 
     def styled_button(
         parent: tk.Misc,
@@ -738,6 +905,18 @@ def launch_gui() -> None:
     )
     status_pill.pack(side="left", padx=(s(10), 0))
 
+    update_pill = styled_button(
+        title_row,
+        text="",
+        command=lambda: open_update_dialog(parent=root, auto_check=False),
+        bg=THEME["brown"],
+        fg=THEME["white"],
+        hover_bg=THEME["brown_hover"],
+        font_size=8,
+        padx=8,
+        pady=2,
+    )
+
     device_lbl = tk.Label(
         title_stack,
         text="Starting Hub...",
@@ -790,6 +969,454 @@ def launch_gui() -> None:
         dx = root.winfo_x() + max(0, (root.winfo_width() - dw) // 2)
         dy = root.winfo_y() + max(0, (root.winfo_height() - dh) // 2)
         dlg.geometry(f"{dw}x{dh}+{dx}+{dy}")
+
+    def _default_releases_url() -> str:
+        return f"https://github.com/{GITHUB_REPO}/releases/latest"
+
+    def _open_releases_url(url: Optional[str]) -> None:
+        target = str(url or "").strip()
+        if not target.startswith(("https://", "http://")):
+            target = _default_releases_url()
+        webbrowser.open(target)
+
+    def refresh_update_ui() -> None:
+        with controller._lock:
+            upd = dict(controller.update_status) if controller.update_status is not None else None
+        if upd and upd.get("update_available"):
+            latest = str(upd.get("latest_version") or "").strip().lstrip("vV")
+            update_pill.configure(text=f"Update v{latest}" if latest else "Update Available")
+            if not update_pill.winfo_ismapped():
+                update_pill.pack(side="left", padx=(s(8), 0), after=status_pill)
+        else:
+            if update_pill.winfo_ismapped():
+                update_pill.pack_forget()
+
+        settings_cb = settings_update_refresh_ref.get("fn")
+        if settings_cb is not None:
+            try:
+                settings_cb()
+            except Exception:
+                pass
+
+        dlg_refresh = update_dialog_ref.get("refresh")
+        if dlg_refresh is not None:
+            try:
+                dlg_refresh()
+            except Exception:
+                pass
+
+    def _schedule_update_ui_refresh() -> None:
+        try:
+            root.after(0, refresh_update_ui)
+        except Exception:
+            pass
+
+    def trigger_update_check(*, force: bool = False) -> None:
+        started = controller.check_updates_async(
+            force=force,
+            on_done=lambda _info, _err: _schedule_update_ui_refresh(),
+        )
+        if started:
+            refresh_update_ui()
+
+    def open_update_dialog(
+        parent: Optional[tk.Misc] = None,
+        *,
+        auto_check: bool = False,
+    ) -> None:
+        existing = update_dialog_ref.get("dlg")
+        if existing is not None:
+            try:
+                if existing.winfo_exists():
+                    existing.deiconify()
+                    existing.lift()
+                    existing.focus_force()
+                    if auto_check and not controller.update_checking:
+                        trigger_update_check(force=True)
+                    elif update_dialog_ref.get("refresh"):
+                        update_dialog_ref["refresh"]()
+                    return
+            except Exception:
+                pass
+            update_dialog_ref["dlg"] = None
+            update_dialog_ref["refresh"] = None
+
+        parent_win = parent if parent is not None else root
+        upd_dlg = tk.Toplevel(parent_win)
+        upd_dlg.title("NoBorders Update")
+        upd_dlg.configure(bg=THEME["ivory"])
+        upd_dlg.transient(parent_win)
+        upd_dlg.grab_set()
+        center_dialog(upd_dlg, 500, 360)
+
+        install_state: dict[str, Any] = {
+            "busy": False,
+            "status_text": "",
+            "last_pct": -1,
+            "last_bytes": 0,
+            "btn_sig": None,
+        }
+
+        def close_update_dialog() -> None:
+            if install_state["busy"]:
+                return
+            update_dialog_ref["dlg"] = None
+            update_dialog_ref["refresh"] = None
+            try:
+                upd_dlg.destroy()
+            except Exception:
+                pass
+            if parent_win is not root:
+                try:
+                    if parent_win.winfo_exists():
+                        parent_win.grab_set()
+                        parent_win.focus_set()
+                except Exception:
+                    pass
+
+        upd_dlg.protocol("WM_DELETE_WINDOW", close_update_dialog)
+        upd_dlg.bind("<Escape>", lambda _e: close_update_dialog())
+
+        hdr = tk.Frame(upd_dlg, bg=THEME["ivory"])
+        hdr.pack(fill="x", padx=s(18), pady=(s(16), s(10)))
+        tk.Label(
+            hdr,
+            text="NoBorders Update",
+            font=(font_family, 13, "bold"),
+            fg=THEME["ink"],
+            bg=THEME["ivory"],
+        ).pack(side="left")
+        badge_lbl = tk.Label(
+            hdr,
+            text="Checking…",
+            font=(font_family, 8, "bold"),
+            fg=THEME["brown"],
+            bg=THEME["brown_soft"],
+            padx=s(9),
+            pady=s(3),
+        )
+        badge_lbl.pack(side="right")
+
+        ver_card = tk.Frame(
+            upd_dlg,
+            bg=THEME["white"],
+            highlightbackground=THEME["border"],
+            highlightthickness=1,
+            padx=s(14),
+            pady=s(12),
+        )
+        ver_card.pack(fill="x", padx=s(18), pady=(0, s(10)))
+
+        cur_row = tk.Frame(ver_card, bg=THEME["white"])
+        cur_row.pack(fill="x", pady=(0, s(6)))
+        tk.Label(
+            cur_row,
+            text="Current Version",
+            font=(font_family, 9, "bold"),
+            fg=THEME["muted"],
+            bg=THEME["white"],
+        ).pack(side="left")
+        tk.Label(
+            cur_row,
+            text=f"v{__version__}",
+            font=(mono_family, 10, "bold"),
+            fg=THEME["ink"],
+            bg=THEME["white"],
+        ).pack(side="right")
+
+        lat_row = tk.Frame(ver_card, bg=THEME["white"])
+        lat_row.pack(fill="x", pady=(0, s(6)))
+        tk.Label(
+            lat_row,
+            text="Latest Version",
+            font=(font_family, 9, "bold"),
+            fg=THEME["muted"],
+            bg=THEME["white"],
+        ).pack(side="left")
+        latest_lbl = tk.Label(
+            lat_row,
+            text="Checking…",
+            font=(mono_family, 10, "bold"),
+            fg=THEME["ink"],
+            bg=THEME["white"],
+        )
+        latest_lbl.pack(side="right")
+
+        asset_lbl = tk.Label(
+            ver_card,
+            text="",
+            font=(font_family, 9),
+            fg=THEME["muted"],
+            bg=THEME["white"],
+            anchor="w",
+            justify="left",
+            wraplength=s(430),
+        )
+        asset_lbl.pack(fill="x")
+
+        note_box = tk.Frame(
+            upd_dlg,
+            bg=THEME["linen"],
+            highlightbackground=THEME["border"],
+            highlightthickness=1,
+            padx=s(12),
+            pady=s(10),
+        )
+        note_box.pack(fill="x", padx=s(18), pady=(0, s(12)))
+        note_lbl = tk.Label(
+            note_box,
+            text="",
+            font=(font_family, 9, "bold"),
+            fg=THEME["ink"],
+            bg=THEME["linen"],
+            anchor="w",
+            justify="left",
+            wraplength=s(436),
+        )
+        note_lbl.pack(fill="x")
+
+        btn_row = tk.Frame(upd_dlg, bg=THEME["ivory"])
+        btn_row.pack(fill="x", padx=s(18), pady=(s(2), s(16)))
+
+        def do_install_and_restart() -> None:
+            if install_state["busy"]:
+                return
+            with controller._lock:
+                upd = dict(controller.update_status) if controller.update_status is not None else None
+            asset = (upd or {}).get("asset") or {}
+            asset_url = str(asset.get("url") or "").strip()
+            if not getattr(sys, "frozen", False) or not asset_url:
+                return
+
+            filename = Path(str(asset.get("filename") or "NoBorders-Windows.zip")).name or "NoBorders-Windows.zip"
+            install_state["busy"] = True
+            install_state["last_pct"] = -1
+            install_state["last_bytes"] = 0
+            install_state["status_text"] = f"Downloading {filename}…"
+            render_update_dialog()
+
+            def _on_progress(written: int, total: int) -> None:
+                pct = min(100, int(written * 100 / total)) if total > 0 else -1
+                if pct >= 0 and pct == install_state["last_pct"] and written < total:
+                    return
+                if pct < 0 and (written - install_state["last_bytes"]) < 262_144 and written > 0:
+                    return
+                install_state["last_pct"] = pct
+                install_state["last_bytes"] = written
+                if total > 0:
+                    msg = f"Downloading {filename}… {pct}% ({written / (1024 * 1024):.1f} / {total / (1024 * 1024):.1f} MB)"
+                else:
+                    msg = f"Downloading {filename}… {written / (1024 * 1024):.1f} MB"
+
+                def _ui() -> None:
+                    install_state["status_text"] = msg
+                    if upd_dlg.winfo_exists():
+                        render_update_dialog()
+
+                try:
+                    root.after(0, _ui)
+                except Exception:
+                    pass
+
+            def _install_worker() -> None:
+                try:
+                    meta = controller.download_update_asset(asset, progress_cb=_on_progress)
+                    zip_path = Path(meta["path"])
+
+                    def _staging_ui() -> None:
+                        install_state["status_text"] = "Verified SHA-256. Staging update…"
+                        if upd_dlg.winfo_exists():
+                            render_update_dialog()
+
+                    try:
+                        root.after(0, _staging_ui)
+                    except Exception:
+                        pass
+
+                    controller.stage_and_launch_windows_update(zip_path, launch=True)
+
+                    def _restart_ui() -> None:
+                        install_state["status_text"] = "Restarting NoBorders…"
+                        if upd_dlg.winfo_exists():
+                            render_update_dialog()
+                        quit_app()
+
+                    root.after(150, _restart_ui)
+                except Exception as exc:
+                    err_msg = str(exc)
+
+                    def _fail_ui() -> None:
+                        install_state["busy"] = False
+                        install_state["status_text"] = ""
+                        if upd_dlg.winfo_exists():
+                            render_update_dialog()
+                            messagebox.showerror("NoBorders Update", err_msg, parent=upd_dlg)
+
+                    try:
+                        root.after(0, _fail_ui)
+                    except Exception:
+                        pass
+
+            threading.Thread(target=_install_worker, name="noborders-update-install", daemon=True).start()
+
+        def render_update_dialog() -> None:
+            if not upd_dlg.winfo_exists():
+                return
+            with controller._lock:
+                upd = dict(controller.update_status) if controller.update_status is not None else None
+                err = controller.update_error
+                checking = controller.update_checking
+
+            is_frozen = bool(getattr(sys, "frozen", False))
+            asset = (upd or {}).get("asset") if upd else None
+            has_asset_url = bool(isinstance(asset, dict) and str(asset.get("url") or "").strip())
+            avail = bool((upd or {}).get("update_available"))
+            notes_url = str((upd or {}).get("release_notes_url") or _default_releases_url())
+
+            if install_state["busy"]:
+                badge_lbl.configure(text="Installing…", fg=THEME["white"], bg=THEME["brown"])
+                tag_txt = str((upd or {}).get("tag") or f"v{__version__}")
+                latest_lbl.configure(text=tag_txt, fg=THEME["brown"])
+                note_box.configure(bg=THEME["brown_soft"])
+                note_lbl.configure(
+                    text=install_state["status_text"] or "Installing update…",
+                    fg=THEME["ink"],
+                    bg=THEME["brown_soft"],
+                )
+            elif checking:
+                badge_lbl.configure(text="Checking…", fg=THEME["brown"], bg=THEME["brown_soft"])
+                if upd is not None:
+                    tag_txt = str(upd.get("tag") or f"v{upd.get('latest_version', __version__)}")
+                    latest_lbl.configure(text=tag_txt, fg=THEME["muted"])
+                else:
+                    latest_lbl.configure(text="Checking…", fg=THEME["muted"])
+                asset_lbl.configure(text="Checking GitHub Releases…")
+            elif err and upd is None:
+                badge_lbl.configure(text="Check Failed", fg=THEME["danger"], bg=THEME["danger_soft"])
+                latest_lbl.configure(text="Unavailable", fg=THEME["danger"])
+                asset_lbl.configure(text=err)
+            elif upd is not None:
+                tag_txt = str(upd.get("tag") or f"v{upd.get('latest_version', __version__)}")
+                if avail:
+                    badge_lbl.configure(text="Update Available", fg=THEME["white"], bg=THEME["brown"])
+                    latest_lbl.configure(text=tag_txt, fg=THEME["brown"])
+                else:
+                    badge_lbl.configure(text="Up to Date", fg=THEME["green"], bg=THEME["green_soft"])
+                    latest_lbl.configure(text=tag_txt, fg=THEME["green"])
+                if isinstance(asset, dict) and asset.get("filename"):
+                    size_bytes = int(asset.get("size") or 0)
+                    size_txt = f" · {size_bytes / (1024 * 1024):.1f} MB" if size_bytes > 0 else ""
+                    sha_txt = str(asset.get("sha256") or "")
+                    sha_part = f" · SHA-256 {sha_txt[:10]}…" if sha_txt else ""
+                    asset_lbl.configure(text=f"Package: {asset['filename']}{size_txt}{sha_part}")
+                else:
+                    asset_lbl.configure(text="No Windows package asset attached to this release.")
+
+            if not install_state["busy"]:
+                if not is_frozen:
+                    note_box.configure(bg=THEME["amber_soft"])
+                    note_txt = "Source checkout — run git pull"
+                    if err and upd is None:
+                        note_txt += f"\n({err})"
+                    elif upd is not None and not avail:
+                        note_txt += " · Currently on latest release."
+                    note_lbl.configure(text=note_txt, fg=THEME["amber"], bg=THEME["amber_soft"])
+                elif err and upd is None:
+                    note_box.configure(bg=THEME["danger_soft"])
+                    note_lbl.configure(text=f"Could not reach update server: {err}", fg=THEME["danger"], bg=THEME["danger_soft"])
+                elif avail and has_asset_url:
+                    note_box.configure(bg=THEME["brown_soft"])
+                    note_lbl.configure(
+                        text="Downloads verified NoBorders-Windows.zip and restarts in-place while preserving ~/.noborders and %APPDATA% data.",
+                        fg=THEME["ink"],
+                        bg=THEME["brown_soft"],
+                    )
+                elif avail:
+                    note_box.configure(bg=THEME["amber_soft"])
+                    note_lbl.configure(
+                        text="Windows zip asset is not available for automatic install. Open Releases Page to download.",
+                        fg=THEME["amber"],
+                        bg=THEME["amber_soft"],
+                    )
+                elif upd is not None:
+                    note_box.configure(bg=THEME["green_soft"])
+                    note_lbl.configure(
+                        text="You are running the latest version of NoBorders.",
+                        fg=THEME["green"],
+                        bg=THEME["green_soft"],
+                    )
+                else:
+                    note_box.configure(bg=THEME["linen"])
+                    note_lbl.configure(text="Checking for updates…", fg=THEME["muted"], bg=THEME["linen"])
+
+            can_install = is_frozen and avail and has_asset_url and not install_state["busy"]
+            btn_sig = (install_state["busy"], checking, can_install, notes_url)
+            if btn_sig == install_state["btn_sig"]:
+                return
+            install_state["btn_sig"] = btn_sig
+
+            for w in btn_row.winfo_children():
+                w.destroy()
+
+            styled_button(
+                btn_row,
+                text="Open Releases Page",
+                command=lambda u=notes_url: _open_releases_url(u),
+                bg=THEME["linen"],
+                fg=THEME["ink"],
+                hover_bg=THEME["linen_hover"],
+                font_size=9,
+                bold=False,
+                padx=10,
+                pady=5,
+            ).pack(side="left")
+
+            if not install_state["busy"] and not checking:
+                styled_button(
+                    btn_row,
+                    text="Check Again",
+                    command=lambda: trigger_update_check(force=True),
+                    bg=THEME["white"],
+                    fg=THEME["ink"],
+                    hover_bg=THEME["linen_hover"],
+                    font_size=9,
+                    bold=False,
+                    padx=10,
+                    pady=5,
+                ).pack(side="left", padx=(s(8), 0))
+
+            if can_install:
+                styled_button(
+                    btn_row,
+                    text="Install & Restart",
+                    command=do_install_and_restart,
+                    bg=THEME["brown"],
+                    fg=THEME["white"],
+                    hover_bg=THEME["brown_hover"],
+                    font_size=9,
+                    padx=12,
+                    pady=5,
+                ).pack(side="right")
+
+            if not install_state["busy"]:
+                styled_button(
+                    btn_row,
+                    text="Close",
+                    command=close_update_dialog,
+                    bg=THEME["obsidian"] if not can_install else THEME["linen"],
+                    fg=THEME["white"] if not can_install else THEME["ink"],
+                    hover_bg=THEME["charcoal_hover"] if not can_install else THEME["linen_hover"],
+                    font_size=9,
+                    bold=not can_install,
+                    padx=12,
+                    pady=5,
+                ).pack(side="right", padx=(0, s(8) if can_install else 0))
+
+        update_dialog_ref["dlg"] = upd_dlg
+        update_dialog_ref["refresh"] = render_update_dialog
+        render_update_dialog()
+        if auto_check and not controller.update_checking:
+            trigger_update_check(force=True)
 
     def open_folders_dialog() -> None:
         dlg = tk.Toplevel(root)
@@ -929,7 +1556,13 @@ def launch_gui() -> None:
         dlg.configure(bg=THEME["ivory"])
         dlg.transient(root)
         dlg.grab_set()
-        center_dialog(dlg, 520, 380)
+        center_dialog(dlg, 520, 460)
+
+        def close_settings() -> None:
+            settings_update_refresh_ref["fn"] = None
+            dlg.destroy()
+
+        dlg.protocol("WM_DELETE_WINDOW", close_settings)
 
         tk.Label(
             dlg,
@@ -971,12 +1604,13 @@ def launch_gui() -> None:
             highlightcolor=THEME["brown"],
         ).pack(fill="x", padx=s(18), pady=(0, s(12)), ipady=s(4))
 
+        dlg_auto_mount_var = tk.BooleanVar(value=bool(auto_mount_var.get()))
         tray_var = tk.BooleanVar(value=controller.settings.minimize_to_tray)
         startup_val = is_windows_startup_enabled() if sys.platform == "win32" else controller.settings.run_at_startup
         startup_var = tk.BooleanVar(value=startup_val)
 
         for label_txt, var_obj in (
-            ("Auto-open Windows File Explorer when a device links", auto_mount_var),
+            ("Auto-open Windows File Explorer when a device links", dlg_auto_mount_var),
             ("Keep running in System Tray when window is closed", tray_var),
             ("Start NoBorders automatically when Windows starts", startup_var),
         ):
@@ -1003,13 +1637,15 @@ def launch_gui() -> None:
             controller.settings.relay_url = new_relay
             controller.settings.public_relay_url = new_relay
             controller.settings.device_name = new_name
-            controller.settings.auto_mount_finder = bool(auto_mount_var.get())
+            new_auto_mount = bool(dlg_auto_mount_var.get())
+            auto_mount_var.set(new_auto_mount)
+            controller.settings.auto_mount_finder = new_auto_mount
             controller.settings.minimize_to_tray = bool(tray_var.get())
             controller.settings.run_at_startup = bool(startup_var.get())
             controller.settings.save(controller.state_dir)
             if sys.platform == "win32":
                 set_windows_startup(controller.settings.run_at_startup)
-            dlg.destroy()
+            close_settings()
             if restart_needed:
                 controller.restart()
                 show_toast("Hub restarted with updated settings")
@@ -1017,8 +1653,80 @@ def launch_gui() -> None:
                 on_toggle_auto_mount()
             refresh_ui_now()
 
+        upd_card = tk.Frame(
+            dlg,
+            bg=THEME["white"],
+            highlightbackground=THEME["border"],
+            highlightthickness=1,
+            padx=s(12),
+            pady=s(10),
+        )
+        upd_card.pack(fill="x", padx=s(18), pady=(s(8), s(4)))
+
+        upd_info = tk.Frame(upd_card, bg=THEME["white"])
+        upd_info.pack(side="left", fill="x", expand=True)
+        tk.Label(
+            upd_info,
+            text=f"App Version · v{__version__}",
+            font=(font_family, 9, "bold"),
+            fg=THEME["ink"],
+            bg=THEME["white"],
+        ).pack(anchor="w")
+        settings_upd_lbl = tk.Label(
+            upd_info,
+            text="",
+            font=(font_family, 8),
+            fg=THEME["muted"],
+            bg=THEME["white"],
+        )
+        settings_upd_lbl.pack(anchor="w")
+
+        settings_upd_btn = styled_button(
+            upd_card,
+            text="Check for Updates",
+            command=lambda: open_update_dialog(parent=dlg, auto_check=True),
+            bg=THEME["obsidian"],
+            fg=THEME["white"],
+            hover_bg=THEME["charcoal_hover"],
+            font_size=9,
+            padx=10,
+            pady=5,
+        )
+        settings_upd_btn.pack(side="right", padx=(s(8), 0))
+
+        def refresh_settings_update_row() -> None:
+            if not dlg.winfo_exists():
+                settings_update_refresh_ref["fn"] = None
+                return
+            with controller._lock:
+                upd = dict(controller.update_status) if controller.update_status is not None else None
+                checking = controller.update_checking
+            if checking:
+                settings_upd_lbl.configure(text="Checking for updates…", fg=THEME["muted"])
+                settings_upd_btn.configure(text="Checking…")
+            elif upd and upd.get("update_available"):
+                latest = str(upd.get("latest_version") or "").strip().lstrip("vV")
+                lbl_txt = f"Update v{latest}" if latest else "Update Available"
+                settings_upd_lbl.configure(text=f"New version {upd.get('tag', lbl_txt)} available", fg=THEME["brown"])
+                settings_upd_btn.configure(text=lbl_txt, bg=THEME["brown"], activebackground=THEME["brown_hover"])
+                settings_upd_btn.bind("<Enter>", lambda _e: settings_upd_btn.configure(bg=THEME["brown_hover"]))
+                settings_upd_btn.bind("<Leave>", lambda _e: settings_upd_btn.configure(bg=THEME["brown"]))
+            elif upd is not None:
+                settings_upd_lbl.configure(text=f"Up to date ({upd.get('tag', 'v' + __version__)})", fg=THEME["green"])
+                settings_upd_btn.configure(text="Check for Updates", bg=THEME["obsidian"], activebackground=THEME["charcoal_hover"])
+                settings_upd_btn.bind("<Enter>", lambda _e: settings_upd_btn.configure(bg=THEME["charcoal_hover"]))
+                settings_upd_btn.bind("<Leave>", lambda _e: settings_upd_btn.configure(bg=THEME["obsidian"]))
+            else:
+                settings_upd_lbl.configure(text="Check GitHub Releases for updates", fg=THEME["muted"])
+                settings_upd_btn.configure(text="Check for Updates", bg=THEME["obsidian"], activebackground=THEME["charcoal_hover"])
+                settings_upd_btn.bind("<Enter>", lambda _e: settings_upd_btn.configure(bg=THEME["charcoal_hover"]))
+                settings_upd_btn.bind("<Leave>", lambda _e: settings_upd_btn.configure(bg=THEME["obsidian"]))
+
+        settings_update_refresh_ref["fn"] = refresh_settings_update_row
+        refresh_settings_update_row()
+
         btns = tk.Frame(dlg, bg=THEME["ivory"])
-        btns.pack(fill="x", padx=s(18), pady=(s(12), s(14)))
+        btns.pack(fill="x", padx=s(18), pady=(s(10), s(14)))
         styled_button(
             btns,
             text="Save Settings",
@@ -1030,13 +1738,13 @@ def launch_gui() -> None:
         styled_button(
             btns,
             text="Cancel",
-            command=dlg.destroy,
+            command=close_settings,
             bg=THEME["linen"],
             fg=THEME["ink"],
             hover_bg=THEME["linen_hover"],
             bold=False,
         ).pack(side="right", padx=(0, s(8)))
-        dlg.bind("<Escape>", lambda _e: dlg.destroy())
+        dlg.bind("<Escape>", lambda _e: close_settings())
 
     def open_link_pc_dialog() -> None:
         dlg = tk.Toplevel(root)
@@ -2076,11 +2784,12 @@ def launch_gui() -> None:
 
     last_peer_sig = ""
     last_clip_sig = ""
+    last_update_sig = ""
     state["clip_photo"] = None
+    refresh_inflight = {"busy": False}
 
-    def refresh_ui_now() -> None:
-        nonlocal last_peer_sig, last_clip_sig
-        snap = controller.snapshot()
+    def apply_snapshot(snap: dict[str, Any]) -> None:
+        nonlocal last_peer_sig, last_clip_sig, last_update_sig
         state["snapshot"] = snap
 
         if snap.get("error"):
@@ -2090,6 +2799,23 @@ def launch_gui() -> None:
             err_banner.pack_forget()
 
         online = bool(snap.get("online"))
+        if online and not state["startup_update_triggered"]:
+            state["startup_update_triggered"] = True
+            root.after(1200, lambda: trigger_update_check(force=False))
+        upd_snap = snap.get("update") or {}
+        upd_sig = json.dumps(
+            [
+                snap.get("update_checking"),
+                snap.get("update_error"),
+                upd_snap.get("latest_version"),
+                upd_snap.get("update_available"),
+                upd_snap.get("checked_at"),
+            ],
+            sort_keys=True,
+        )
+        if upd_sig != last_update_sig:
+            last_update_sig = upd_sig
+            refresh_update_ui()
         linked = snap.get("linked_remote")
         pill_txt = "Online" if online else "Starting..."
         if linked and linked.get("connected"):
@@ -2146,8 +2872,29 @@ def launch_gui() -> None:
             if hist:
                 clip_source_lbl.configure(text=f"Latest from {hist[0].get('source_name', 'Device')} (click to copy)")
 
+    def refresh_ui_now() -> None:
+        apply_snapshot(controller.snapshot())
+
+    def _poll_snapshot_worker() -> None:
+        try:
+            snap = controller.snapshot()
+        except Exception:
+            snap = None
+
+        def _finish() -> None:
+            refresh_inflight["busy"] = False
+            if snap is not None:
+                apply_snapshot(snap)
+
+        try:
+            root.after(0, _finish)
+        except tk.TclError:
+            refresh_inflight["busy"] = False
+
     def tick() -> None:
-        refresh_ui_now()
+        if not refresh_inflight["busy"]:
+            refresh_inflight["busy"] = True
+            threading.Thread(target=_poll_snapshot_worker, name="noborders-ui-poll", daemon=True).start()
         root.after(700, tick)
 
     tray_icon_ref: dict[str, Any] = {"icon": None}

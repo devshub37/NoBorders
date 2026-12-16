@@ -26,6 +26,7 @@ import qrcode
 import qrcode.image.svg
 from aiohttp import web
 
+from .. import __version__
 from ..core.config import MacConfig
 from ..core.crypto import cert_sha256_fingerprint, ensure_local_tls_cert
 from ..core.discovery import BonjourAdvertiser, UdpDiscoveryResponder, get_local_ipv4_interfaces
@@ -36,9 +37,15 @@ from ..core.rpc import (
     RpcPeer,
     register_storage_handlers,
     stream_remote_file_range,
-    write_remote_file_bytes,
+    write_remote_file_stream,
 )
 from ..core.storage import LocalStorageProvider, StorageError, normalize_vpath
+from ..core.updater import (
+    current_platform_key,
+    download_verified_asset,
+    fetch_latest_release,
+    is_newer_version,
+)
 from .clipboard import ClipboardEntry, ClipboardManager
 from .relay_client import RelayTunnelClient, RelayTunnelTransport
 from .webdav import WebDAVBridge
@@ -117,6 +124,8 @@ class MacHubServer:
 
         self.app = self._build_app()
         self.webdav_app = self._build_webdav_app()
+        self._update_cache: Optional[dict[str, Any]] = None
+        self._update_cache_ts: float = 0.0
         self._runner: Optional[web.AppRunner] = None
         self._tls_runner: Optional[web.AppRunner] = None
         self._webdav_runner: Optional[web.AppRunner] = None
@@ -264,6 +273,9 @@ class MacHubServer:
             client_max_size=1024 * 1024 * 1024,
         )
         app.router.add_get("/api/health", self.handle_health)
+        app.router.add_get("/api/app/version", self.handle_app_version)
+        app.router.add_get("/api/app/update/check", self.handle_app_update_check)
+        app.router.add_post("/api/app/update/download", self.handle_app_update_download)
         app.router.add_get("/api/local/bootstrap", self.handle_local_bootstrap)
         app.router.add_post("/api/pair/create", self.handle_pair_create)
         app.router.add_get("/api/pair/qr.svg", self.handle_pair_qr_svg)
@@ -377,25 +389,33 @@ class MacHubServer:
         if principal is None:
             return web.json_response({"error": "unauthorized", "message": "Pairing required"}, status=401)
         request[PRINCIPAL_KEY] = principal
-        if principal.get("role") == "peer" and self._is_peer_readonly(principal.get("id", "")):
-            m = request.method
-            if (path == "/api/mac/roots" and m == "POST") or (
-                path
-                in {
-                    "/api/mac/fs/text",
-                    "/api/mac/fs/upload",
-                    "/api/mac/fs/mkdir",
-                    "/api/mac/fs/rename",
-                    "/api/mac/fs/move",
-                    "/api/mac/fs/copy",
-                    "/api/mac/fs/delete",
-                }
-                and m in {"POST", "PUT", "DELETE"}
-            ):
-                return web.json_response(
-                    {"error": "forbidden", "message": "This device has view-only access"},
-                    status=403,
-                )
+        if principal.get("role") == "peer":
+            if path.startswith("/api/peers/"):
+                target_peer = path[len("/api/peers/"):].split("/", 1)[0]
+                if target_peer and target_peer != principal.get("id", ""):
+                    return web.json_response(
+                        {"error": "forbidden", "message": "Access restricted to your paired device"},
+                        status=403,
+                    )
+            if self._is_peer_readonly(principal.get("id", "")):
+                m = request.method
+                if (path == "/api/mac/roots" and m == "POST") or (
+                    path
+                    in {
+                        "/api/mac/fs/text",
+                        "/api/mac/fs/upload",
+                        "/api/mac/fs/mkdir",
+                        "/api/mac/fs/rename",
+                        "/api/mac/fs/move",
+                        "/api/mac/fs/copy",
+                        "/api/mac/fs/delete",
+                    }
+                    and m in {"POST", "PUT", "DELETE"}
+                ):
+                    return web.json_response(
+                        {"error": "forbidden", "message": "This device has view-only access"},
+                        status=403,
+                    )
         try:
             return await handler(request)
         except StorageError as exc:
@@ -476,14 +496,74 @@ class MacHubServer:
             {
                 "ok": True,
                 "service": "noborders-mac",
+                "version": __version__,
                 "device_id": self.identity.device_id,
                 "device_name": self.identity.device_name,
+                "platform": self.identity.platform,
                 "tls_port": self.bound_tls_port,
                 "tls_cert_sha256": self.tls_cert_sha256,
                 "relay_connected": bool(self.relay_client and self.relay_client.connected),
                 "apk_available": self._apk_path() is not None,
             }
         )
+
+    async def handle_app_version(self, request: web.Request) -> web.Response:
+        return web.json_response(
+            {
+                "version": __version__,
+                "platform": self.identity.platform,
+                "frozen": bool(getattr(sys, "frozen", False)),
+            }
+        )
+
+    async def handle_app_update_check(self, request: web.Request) -> web.Response:
+        force = request.query.get("force", "0") in {"1", "true"}
+        plat = request.query.get("platform", "").strip().lower() or current_platform_key()
+        cur_ver = request.query.get("current_version", "").strip().lstrip("vV") or __version__
+        now = time.time()
+        if force or self._update_cache is None or (now - self._update_cache_ts) >= 900:
+            try:
+                info = await fetch_latest_release()
+            except Exception as exc:
+                return web.json_response({"error": "update_check_failed", "message": str(exc)}, status=502)
+            self._update_cache = info.to_dict()
+            self._update_cache_ts = now
+        raw = self._update_cache
+        assets = raw.get("assets") or {}
+        return web.json_response(
+            {
+                "current_version": cur_ver,
+                "latest_version": raw["version"],
+                "tag": raw["tag"],
+                "update_available": is_newer_version(cur_ver, raw["version"]),
+                "release_notes_url": raw["release_notes_url"],
+                "published_at": raw.get("published_at", ""),
+                "platform": plat,
+                "asset": assets.get(plat),
+                "assets": assets,
+                "checked_at": self._update_cache_ts,
+            }
+        )
+
+    async def handle_app_update_download(self, request: web.Request) -> web.Response:
+        principal = request.get(PRINCIPAL_KEY) or {}
+        if principal.get("role") != "mac_admin" or not self._is_direct_loopback(request):
+            return web.json_response(
+                {"error": "forbidden", "message": "Only the local host device can download app updates"},
+                status=403,
+            )
+        body = await request.json() if request.can_read_body else {}
+        url = str(body.get("url") or "").strip()
+        filename = Path(str(body.get("filename") or "update.bin")).name
+        expected_sha = str(body.get("sha256") or "").strip().lower()
+        if not url:
+            return web.json_response({"error": "bad_request", "message": "Missing update download URL"}, status=400)
+        dest = self.config.state_dir / "updates" / filename
+        try:
+            meta = await download_verified_asset(url, dest, expected_sha256=expected_sha or None)
+            return web.json_response(meta)
+        except Exception as exc:
+            return web.json_response({"error": "update_download_failed", "message": str(exc)}, status=400)
 
     async def handle_local_bootstrap(self, request: web.Request) -> web.Response:
         if not self._is_direct_loopback(request):
@@ -501,6 +581,12 @@ class MacHubServer:
         )
 
     async def handle_pair_create(self, request: web.Request) -> web.Response:
+        principal = request.get(PRINCIPAL_KEY) or {}
+        if principal.get("role") != "mac_admin":
+            return web.json_response(
+                {"error": "forbidden", "message": "Only the host device can create pairing codes"},
+                status=403,
+            )
         ch = self.pair_store.create_pairing_challenge(ttl_seconds=600)
         self._active_challenge = ch
         return web.json_response(self.get_pairing_payload(ch))
@@ -1333,7 +1419,12 @@ class MacHubServer:
         return out
 
     async def handle_peers_list(self, request: web.Request) -> web.Response:
-        return web.json_response({"peers": self._peers_payload()})
+        principal = request.get(PRINCIPAL_KEY) or {}
+        peers = self._peers_payload()
+        if principal.get("role") == "peer":
+            pid = principal.get("id", "")
+            peers = [p for p in peers if p.get("peer_id") == pid]
+        return web.json_response({"peers": peers})
 
     async def disconnect_and_revoke_peer(self, peer_id: str, *, notify_peer: bool = True) -> bool:
         """Revoke pairing token, notify peer, and immediately close its live transport."""
@@ -1368,6 +1459,12 @@ class MacHubServer:
         return bool(peer and peer.readonly)
 
     async def handle_peer_revoke(self, request: web.Request) -> web.Response:
+        principal = request.get(PRINCIPAL_KEY) or {}
+        if principal.get("role") != "mac_admin":
+            return web.json_response(
+                {"error": "forbidden", "message": "Only the host device can unlink devices"},
+                status=403,
+            )
         peer_id = request.match_info["peer_id"]
         ok = await self.disconnect_and_revoke_peer(peer_id, notify_peer=True)
         return web.json_response({"revoked": ok, "peer_id": peer_id})
@@ -1489,8 +1586,14 @@ class MacHubServer:
             return web.json_response({"error": "bad_request", "message": "Select destination folder first"}, status=400)
         uploaded: list[dict[str, Any]] = []
         async for dest_vpath, part in self._iter_multipart_parts(request, target_dir):
-            data = await part.read(decode=False)
-            meta = await write_remote_file_bytes(peer.rpc, dest_vpath, data)
+            async def _part_chunks(p=part):
+                while True:
+                    chunk = await p.read_chunk(DEFAULT_CHUNK_SIZE)
+                    if not chunk:
+                        break
+                    yield chunk
+
+            meta = await write_remote_file_stream(peer.rpc, dest_vpath, _part_chunks())
             uploaded.append(meta)
         return web.json_response({"uploaded": uploaded})
 
@@ -1559,55 +1662,79 @@ class MacHubServer:
         transfer_id: str,
     ) -> None:
         chunk_size = DEFAULT_CHUNK_SIZE
-        offset = 0
         src_peer = None if src_device == "mac" else self._require_connected_peer(src_device)
         dst_peer = None if dst_device == "mac" else self._require_connected_peer(dst_device)
 
-        while True:
-            if src_peer is None:
-                res = await asyncio.to_thread(self.storage.read_chunk, src_path, offset, chunk_size)
-                data = base64.b64decode(res["data_b64"].encode("ascii"))
-            else:
-                res = await src_peer.rpc.call(
-                    "fs.read_chunk",
-                    {"path": src_path, "offset": offset, "length": chunk_size},
-                )
-                data = base64.b64decode(res["data_b64"].encode("ascii"))
+        if src_peer is None:
+            meta = await asyncio.to_thread(self.storage.stat, src_path)
+        else:
+            meta = await src_peer.rpc.call("fs.stat", {"path": src_path})
+        total = int(meta.get("size") or 0)
 
-            if dst_peer is None:
-                await asyncio.to_thread(
-                    self.storage.write_chunk, dst_path, data, offset, offset == 0, True
-                )
-            else:
-                await dst_peer.rpc.call(
-                    "fs.write_chunk",
-                    {
-                        "path": dst_path,
-                        "offset": offset,
-                        "truncate": offset == 0,
-                        "eof": bool(res.get("eof")),
-                        "total_size": int(res.get("total_size") or 0),
-                        "data_b64": base64.b64encode(data).decode("ascii"),
-                    },
-                )
-
-            offset += len(data)
-            total = int(res.get("total_size") or offset)
+        async def _emit_progress(sent: int, known_total: int, done: bool) -> None:
             await self._broadcast_browser_event(
                 "transfer.progress",
                 {
                     "transfer_id": transfer_id,
                     "src": src_path,
                     "dst": dst_path,
-                    "bytes": offset,
-                    "total": total,
-                    "done": bool(res.get("eof")),
+                    "bytes": sent,
+                    "total": known_total,
+                    "done": done,
                 },
             )
-            if res.get("eof") or (offset > 0 and not data):
-                break
-            if total == 0:
-                break
+
+        if total == 0:
+            if dst_peer is None:
+                await asyncio.to_thread(self.storage.write_chunk, dst_path, b"", 0, True, True)
+            else:
+                await dst_peer.rpc.call(
+                    "fs.write_chunk",
+                    {
+                        "path": dst_path,
+                        "offset": 0,
+                        "truncate": True,
+                        "eof": True,
+                        "total_size": 0,
+                        "data_b64": "",
+                    },
+                )
+            await _emit_progress(0, 0, True)
+            return
+
+        async def _iter_src():
+            if src_peer is None:
+                off = 0
+                while off < total:
+                    res = await asyncio.to_thread(self.storage.read_chunk, src_path, off, chunk_size)
+                    chunk = base64.b64decode(res["data_b64"].encode("ascii"))
+                    if not chunk:
+                        break
+                    off += len(chunk)
+                    yield chunk
+            else:
+                async for chunk in stream_remote_file_range(
+                    src_peer.rpc, src_path, 0, total - 1, chunk_size=chunk_size
+                ):
+                    yield chunk
+
+        if dst_peer is None:
+            offset = 0
+            async for chunk in _iter_src():
+                await asyncio.to_thread(
+                    self.storage.write_chunk, dst_path, chunk, offset, offset == 0, True
+                )
+                offset += len(chunk)
+                await _emit_progress(offset, total, offset >= total)
+        else:
+            await write_remote_file_stream(
+                dst_peer.rpc,
+                dst_path,
+                _iter_src(),
+                chunk_size=chunk_size,
+                known_total=total,
+                on_progress=_emit_progress,
+            )
 
     async def _transfer_recursive(
         self,
@@ -1637,12 +1764,26 @@ class MacHubServer:
         return created
 
     async def handle_transfer(self, request: web.Request) -> web.Response:
+        principal = request.get(PRINCIPAL_KEY) or {}
         body = await request.json()
         src_device = body["src_device"]
         src_paths = body.get("src_paths") or ([body["src_path"]] if body.get("src_path") else [])
         dst_device = body["dst_device"]
         dst_dir = normalize_vpath(body["dst_dir"])
         move_mode = bool(body.get("move", False))
+
+        if principal.get("role") == "peer":
+            pid = principal.get("id", "")
+            if src_device not in {"mac", pid} or dst_device not in {"mac", pid}:
+                return web.json_response(
+                    {"error": "forbidden", "message": "Transfer restricted to your paired device and host"},
+                    status=403,
+                )
+            if self._is_peer_readonly(pid) and (dst_device == "mac" or (move_mode and src_device == "mac")):
+                return web.json_response(
+                    {"error": "forbidden", "message": "This device has view-only access"},
+                    status=403,
+                )
 
         if not src_paths or not dst_dir:
             return web.json_response({"error": "bad_request", "message": "Missing src_paths or dst_dir"}, status=400)

@@ -142,8 +142,8 @@
             </label>
           </div>
           <div class="toolbar-selection hidden" id="selActionsPhone">
-            <button class="btn btn-sm btn-black" id="phoneToMacCopy" type="button">← Copy to Mac</button>
-            <button class="btn btn-sm" id="phoneToMacMove" type="button">← Move to Mac</button>
+            <button class="btn btn-sm btn-black" id="phoneToMacCopy" type="button">← Copy to Host</button>
+            <button class="btn btn-sm" id="phoneToMacMove" type="button">← Move to Host</button>
             <button class="btn btn-sm btn-danger" id="phoneBtnDelete" type="button">Delete</button>
           </div>
         </div>
@@ -173,7 +173,7 @@
           <div class="share-hero-card">
             <div class="share-hero-head">
               <div>
-                <h3>Share to Mac</h3>
+                <h3 id="shareToHostTitle">Share to Host</h3>
                 <p class="muted small" id="bridgeStatusText">Send files from this device</p>
               </div>
               <span class="pill" id="mobileBridgeBadge">Connecting…</span>
@@ -203,7 +203,7 @@
 
           <div class="share-section">
             <div class="share-sec-head">
-              <h4>From Mac (<span id="inboxCountLabel">0</span>)</h4>
+              <h4><span id="fromHostPrefix">From Host</span> (<span id="inboxCountLabel">0</span>)</h4>
             </div>
             <div class="share-list" id="localInboxList"></div>
           </div>
@@ -224,7 +224,7 @@
           <div>
             <h3>Clipboard</h3>
             <label class="chk-inline">
-              <input type="checkbox" id="chkAutoClip" checked /> Auto-sync Mac
+              <input type="checkbox" id="chkAutoClip" checked /> <span id="autoSyncHostLabel">Auto-sync Host</span>
             </label>
           </div>
           <button class="btn btn-sm btn-ghost desktop-only" id="btnCloseClip" type="button">✕</button>
@@ -274,6 +274,10 @@
       </div>
       <div class="modal-body" id="pairModalBody">
         <div id="unpairedBox">
+          <div class="endpoint-item hidden" id="unpairedApkBanner" style="margin-bottom:12px;">
+            <span>Android App (NoBorders.apk)</span>
+            <a class="btn btn-sm btn-black" id="btnDownloadApkUnpaired" href="download/NoBorders.apk" download="NoBorders.apk">Download APK</a>
+          </div>
           <div class="scanner-wrap hidden" id="qrScannerBox">
             <video id="qrVideo" autoplay playsinline muted></video>
             <button class="btn btn-sm btn-danger" id="btnStopScan" type="button">Stop Camera</button>

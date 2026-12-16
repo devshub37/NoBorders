@@ -13,6 +13,8 @@ final class NoBordersAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     private var autoOpenItem: NSMenuItem!
     private var launchLoginItem: NSMenuItem!
     private var phonesSubmenu: NSMenu!
+    private var updateNoticeItem: NSMenuItem!
+    private var checkUpdatesItem: NSMenuItem!
     private var cancellables = Set<AnyCancellable>()
     private var signalSources: [DispatchSourceSignal] = []
     private let startInBackground: Bool
@@ -97,6 +99,7 @@ final class NoBordersAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         }
 
         let menu = NSMenu()
+        menu.autoenablesItems = false
         statusLineItem = NSMenuItem(title: "NoBorders Hub: Starting…", action: nil, keyEquivalent: "")
         statusLineItem.isEnabled = false
         menu.addItem(statusLineItem)
@@ -138,6 +141,17 @@ final class NoBordersAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         let restartItem = NSMenuItem(title: "Restart Hub", action: #selector(restartHub), keyEquivalent: "")
         restartItem.target = self
         menu.addItem(restartItem)
+
+        menu.addItem(NSMenuItem.separator())
+
+        updateNoticeItem = NSMenuItem(title: "Update Available…", action: #selector(installUpdate), keyEquivalent: "")
+        updateNoticeItem.target = self
+        updateNoticeItem.isHidden = true
+        menu.addItem(updateNoticeItem)
+
+        checkUpdatesItem = NSMenuItem(title: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
+        checkUpdatesItem.target = self
+        menu.addItem(checkUpdatesItem)
 
         menu.addItem(NSMenuItem.separator())
         let quitItem = NSMenuItem(title: "Quit NoBorders", action: #selector(quitApp), keyEquivalent: "q")
@@ -203,6 +217,36 @@ final class NoBordersAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
                 phonesSubmenu.addItem(item)
             }
         }
+
+        if let btn = statusItem.button {
+            if client.updateAvailable, let latest = client.latestVersion {
+                btn.toolTip = "NoBorders — Update v\(latest) available"
+            } else {
+                btn.toolTip = "NoBorders"
+            }
+        }
+
+        if client.updateDownloading {
+            let pct = Int(client.updateProgress * 100)
+            let ver = client.latestVersion.map { "v\($0) " } ?? ""
+            updateNoticeItem.title = client.updateProgress > 0
+                ? "Installing Update \(ver)(\(pct)%)…"
+                : "Installing Update \(ver)…"
+            updateNoticeItem.isHidden = false
+            updateNoticeItem.isEnabled = false
+            checkUpdatesItem.title = "Check for Updates…"
+            checkUpdatesItem.isEnabled = false
+        } else if client.updateAvailable, let latest = client.latestVersion {
+            updateNoticeItem.title = "Update Available: v\(latest) — Install…"
+            updateNoticeItem.isHidden = false
+            updateNoticeItem.isEnabled = true
+            checkUpdatesItem.title = client.updateChecking ? "Checking for Updates…" : "Check for Updates…"
+            checkUpdatesItem.isEnabled = !client.updateChecking
+        } else {
+            updateNoticeItem.isHidden = true
+            checkUpdatesItem.title = client.updateChecking ? "Checking for Updates…" : "Check for Updates…"
+            checkUpdatesItem.isEnabled = !client.updateChecking
+        }
     }
 
     @objc private func copyPin() {
@@ -235,6 +279,15 @@ final class NoBordersAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
 
     @objc private func restartHub() {
         Task { await client.restartHub() }
+    }
+
+    @objc private func checkForUpdates() {
+        Task { await client.checkForUpdates(userInitiated: true) }
+    }
+
+    @objc private func installUpdate() {
+        showMainWindow()
+        Task { await client.installAvailableUpdate() }
     }
 
     @objc private func quitApp() {

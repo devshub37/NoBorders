@@ -1310,7 +1310,7 @@ async def test_website_r7_spontaneous_blur_and_auto_scroll_past_break(
                         };
                     })()"""
                 )
-                if settled["phase"] == "revealed" and settled["scrollY"] >= hero_top + hero_travel * 0.95:
+                if settled["phase"] == "revealed" and settled["scrollY"] >= hero_top + hero_travel * 0.995:
                     break
                 if time.monotonic() >= deadline:
                     break
@@ -1325,6 +1325,8 @@ async def test_website_r7_spontaneous_blur_and_auto_scroll_past_break(
 
             # Verify reversing to top restores unbroken fence and upward wheel cancels auto-reveal
             await page.scroll_to(0)
+            reset_y = await page.eval("window.scrollY")
+            assert reset_y < 50, f"Expected scroll_to(0) to reset without auto-scroll snapback: scrollY={reset_y}"
             await page.wheel(width / 2, height / 2, int(hero_travel * 0.48))
             await asyncio.sleep(0.06)
             await page.wheel(width / 2, height / 2, -160)

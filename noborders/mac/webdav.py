@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import email.utils
 import hashlib
 import posixpath
@@ -20,7 +21,7 @@ from ..core.rpc import (
     RpcPeer,
     read_remote_file_bytes,
     stream_remote_file_range,
-    write_remote_file_bytes,
+    write_remote_file_stream,
 )
 from ..core.storage import LocalStorageProvider, StorageError, normalize_vpath
 
@@ -150,7 +151,7 @@ class WebDAVBridge:
             if method == "fs.mkdir":
                 return self.mac_storage.mkdir(params["path"], exist_ok=True)
             if method == "fs.delete":
-                return self.mac_storage.delete(params["path"], to_trash=False)
+                return self.mac_storage.delete(params["path"], to_trash=True)
             if method == "fs.move":
                 return self.mac_storage.move(
                     params["src"], params["dst"], overwrite=bool(params.get("overwrite", False))
@@ -377,7 +378,7 @@ class WebDAVBridge:
                 if not device_id or not vpath:
                     raise web.HTTPForbidden()
                 self._invalidate_cache(device_id)
-                await self._fs_call(device_id, "fs.delete", {"path": vpath, "to_trash": False})
+                await self._fs_call(device_id, "fs.delete", {"path": vpath, "to_trash": True})
                 return web.Response(status=204)
             if method in {"MOVE", "COPY"}:
                 self._invalidate_cache(device_id)
@@ -559,8 +560,38 @@ class WebDAVBridge:
             existed = True
         except web.HTTPNotFound:
             existed = False
-        data = await request.read()
-        await self._write_file(device_id, vpath, data)
+        if device_id == "mac":
+            offset = 0
+            buf = bytearray()
+            wrote_any = False
+            async for piece in request.content.iter_chunked(DEFAULT_CHUNK_SIZE):
+                if piece:
+                    buf.extend(piece)
+                if len(buf) >= DEFAULT_CHUNK_SIZE:
+                    block = bytes(buf)
+                    buf.clear()
+                    await asyncio.to_thread(
+                        self.mac_storage.write_chunk, vpath, block, offset, offset == 0, True
+                    )
+                    offset += len(block)
+                    wrote_any = True
+            if buf or not wrote_any:
+                await asyncio.to_thread(
+                    self.mac_storage.write_chunk, vpath, bytes(buf), offset, offset == 0, True
+                )
+            return web.Response(status=204 if existed else 201)
+
+        peer = self.get_peer(device_id)
+        if peer is None:
+            raise web.HTTPNotFound(text=f"Device '{device_id}' is not connected")
+        try:
+            await write_remote_file_stream(
+                peer.rpc, vpath, request.content.iter_chunked(DEFAULT_CHUNK_SIZE)
+            )
+        except RpcError as exc:
+            if exc.status == 403:
+                raise web.HTTPForbidden(text=exc.message)
+            raise web.HTTPBadRequest(text=exc.message)
         return web.Response(status=204 if existed else 201)
 
     async def _handle_move_or_copy(

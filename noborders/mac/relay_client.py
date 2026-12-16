@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import time
 from typing import Any, Callable, Optional
 
 import aiohttp
 
+from ..core.crypto import sign_p256
 from ..core.identity import DeviceIdentity
 
 
@@ -67,6 +69,7 @@ class RelayTunnelClient:
         self._ws: Optional[aiohttp.ClientWebSocketResponse] = None
         self._send_lock = asyncio.Lock()
         self._browser_ws_tasks: dict[str, tuple[aiohttp.ClientWebSocketResponse, asyncio.Task[None]]] = {}
+        self._incoming_http_streams: dict[str, asyncio.Queue[Optional[bytes]]] = {}
 
     def ws_endpoint(self) -> str:
         url = self.relay_url
@@ -118,12 +121,24 @@ class RelayTunnelClient:
                         max_msg_size=64 * 1024 * 1024,
                     ) as ws:
                         self._ws = ws
+                        chal = await asyncio.wait_for(ws.receive(), timeout=15.0)
+                        if chal.type != aiohttp.WSMsgType.TEXT:
+                            raise ConnectionError("Relay server did not send auth challenge")
+                        chal_data = json.loads(chal.data)
+                        if chal_data.get("type") != "relay_challenge" or not chal_data.get("nonce"):
+                            raise ConnectionError("Invalid relay auth challenge")
+                        nonce = str(chal_data["nonce"])
+                        ts = int(time.time())
+                        auth_msg = f"noborders-relay-register-v1:{self.identity.device_id}:{nonce}:{ts}".encode("utf-8")
+                        sig_b64 = sign_p256(self.identity.private_key(), auth_msg)
                         await self._send_json(
                             {
                                 "type": "mac_register",
                                 "device_id": self.identity.device_id,
                                 "device_name": self.identity.device_name,
                                 "ecdh_public_b64": self.identity.ecdh_public_b64,
+                                "ts": ts,
+                                "sig_b64": sig_b64,
                             }
                         )
                         self.connected = True
@@ -151,6 +166,9 @@ class RelayTunnelClient:
                     except Exception:
                         pass
                 self._browser_ws_tasks.clear()
+                for q in list(self._incoming_http_streams.values()):
+                    q.put_nowait(None)
+                self._incoming_http_streams.clear()
                 if was_connected and self.on_status_change:
                     try:
                         await self.on_status_change(False)
@@ -178,6 +196,24 @@ class RelayTunnelClient:
         elif mtype == "http_req":
             asyncio.create_task(self._proxy_http_request(session, msg))
 
+        elif mtype == "http_req_start":
+            req_id = msg["req_id"]
+            q: asyncio.Queue[Optional[bytes]] = asyncio.Queue()
+            self._incoming_http_streams[req_id] = q
+            asyncio.create_task(self._proxy_http_request(session, msg, stream_queue=q))
+
+        elif mtype == "http_req_chunk":
+            q = self._incoming_http_streams.get(msg.get("req_id", ""))
+            if q is not None:
+                raw = base64.b64decode((msg.get("chunk_b64") or "").encode("ascii"))
+                if raw:
+                    await q.put(raw)
+
+        elif mtype == "http_req_end":
+            q = self._incoming_http_streams.pop(msg.get("req_id", ""), None)
+            if q is not None:
+                await q.put(None)
+
         elif mtype == "browser_ws_open":
             asyncio.create_task(self._open_browser_ws(session, msg))
 
@@ -202,7 +238,12 @@ class RelayTunnelClient:
             res = await self.on_pair_code_request(msg)
             await self._send_json({"type": "pair_lookup_res", "req_id": req_id, "result": res})
 
-    async def _proxy_http_request(self, session: aiohttp.ClientSession, msg: dict[str, Any]) -> None:
+    async def _proxy_http_request(
+        self,
+        session: aiohttp.ClientSession,
+        msg: dict[str, Any],
+        stream_queue: Optional[asyncio.Queue[Optional[bytes]]] = None,
+    ) -> None:
         req_id = msg["req_id"]
         method = msg.get("method", "GET")
         path = msg.get("path", "/")
@@ -212,8 +253,18 @@ class RelayTunnelClient:
                 del headers[h]
         headers["X-NoBorders-Via-Relay"] = self.internal_relay_secret
 
-        body_b64 = msg.get("body_b64")
-        body = base64.b64decode(body_b64.encode("ascii")) if body_b64 else None
+        if stream_queue is not None:
+            async def _iter_req_body():
+                while True:
+                    chunk = await stream_queue.get()
+                    if chunk is None:
+                        break
+                    yield chunk
+
+            body: Any = _iter_req_body()
+        else:
+            body_b64 = msg.get("body_b64")
+            body = base64.b64decode(body_b64.encode("ascii")) if body_b64 else None
         target_url = f"http://127.0.0.1:{self.local_http_port}{path}"
 
         try:

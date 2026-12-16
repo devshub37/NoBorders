@@ -363,13 +363,35 @@ final class StorageRpcHandler {
 
         case "fs.mkdir":
             let (norm, url) = try resolve(params["path"] as? String ?? "")
-            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            let existOk = (params["exist_ok"] as? Bool) ?? false
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) {
+                if !existOk || !isDir.boolValue {
+                    throw NSError(domain: "NoBordersStorage", code: 409, userInfo: [NSLocalizedDescriptionKey: "Path already exists"])
+                }
+            } else {
+                try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            }
             return entryDict(url: url, vpath: norm)
 
         case "fs.rename":
             let (srcNorm, srcUrl) = try resolve(params["path"] as? String ?? "")
-            let newName = params["new_name"] as? String ?? ""
+            let newName = (params["new_name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !newName.isEmpty,
+                  newName != ".",
+                  newName != "..",
+                  !newName.contains("/"),
+                  !newName.contains("\\") else {
+                throw NSError(domain: "NoBordersStorage", code: 400, userInfo: [NSLocalizedDescriptionKey: "Invalid filename"])
+            }
+            let overwrite = (params["overwrite"] as? Bool) ?? false
             let dstUrl = srcUrl.deletingLastPathComponent().appendingPathComponent(newName)
+            if FileManager.default.fileExists(atPath: dstUrl.path) {
+                if !overwrite {
+                    throw NSError(domain: "NoBordersStorage", code: 409, userInfo: [NSLocalizedDescriptionKey: "Destination already exists"])
+                }
+                try FileManager.default.removeItem(at: dstUrl)
+            }
             try FileManager.default.moveItem(at: srcUrl, to: dstUrl)
             let parent = (srcNorm as NSString).deletingLastPathComponent
             let dstNorm = parent.isEmpty ? newName : "\(parent)/\(newName)"
@@ -378,8 +400,17 @@ final class StorageRpcHandler {
         case "fs.move":
             let (_, srcUrl) = try resolve(params["src"] as? String ?? "")
             let (dstNorm, dstUrl) = try resolve(params["dst"] as? String ?? "")
+            let srcStd = srcUrl.standardizedFileURL.path
+            let dstStd = dstUrl.standardizedFileURL.path
+            if dstStd == srcStd || dstStd.hasPrefix(srcStd + "/") {
+                throw NSError(domain: "NoBordersStorage", code: 400, userInfo: [NSLocalizedDescriptionKey: "Cannot move folder into itself"])
+            }
+            let overwrite = (params["overwrite"] as? Bool) ?? false
             try FileManager.default.createDirectory(at: dstUrl.deletingLastPathComponent(), withIntermediateDirectories: true)
             if FileManager.default.fileExists(atPath: dstUrl.path) {
+                if !overwrite {
+                    throw NSError(domain: "NoBordersStorage", code: 409, userInfo: [NSLocalizedDescriptionKey: "Destination already exists"])
+                }
                 try FileManager.default.removeItem(at: dstUrl)
             }
             try FileManager.default.moveItem(at: srcUrl, to: dstUrl)
@@ -388,12 +419,49 @@ final class StorageRpcHandler {
         case "fs.copy":
             let (_, srcUrl) = try resolve(params["src"] as? String ?? "")
             let (dstNorm, dstUrl) = try resolve(params["dst"] as? String ?? "")
+            let overwrite = (params["overwrite"] as? Bool) ?? false
             try FileManager.default.createDirectory(at: dstUrl.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if FileManager.default.fileExists(atPath: dstUrl.path) {
+                if !overwrite {
+                    throw NSError(domain: "NoBordersStorage", code: 409, userInfo: [NSLocalizedDescriptionKey: "Destination already exists"])
+                }
+                try FileManager.default.removeItem(at: dstUrl)
+            }
             try FileManager.default.copyItem(at: srcUrl, to: dstUrl)
             return entryDict(url: dstUrl, vpath: dstNorm)
 
         case "fs.delete":
             let (norm, url) = try resolve(params["path"] as? String ?? "")
+            guard norm.contains("/") else {
+                throw NSError(domain: "NoBordersStorage", code: 403, userInfo: [NSLocalizedDescriptionKey: "Cannot delete a top-level storage root"])
+            }
+            guard FileManager.default.fileExists(atPath: url.path) else {
+                throw NSError(domain: "NoBordersStorage", code: 404, userInfo: [NSLocalizedDescriptionKey: "Not found"])
+            }
+            let toTrash = (params["to_trash"] as? Bool) ?? true
+            if toTrash {
+                if (try? FileManager.default.trashItem(at: url, resultingItemURL: nil)) != nil {
+                    return ["deleted": norm, "trashed_to": "Trash"]
+                }
+                let rootId = norm.split(separator: "/", maxSplits: 1).first.map(String.init) ?? ""
+                if let rootEntry = roots().first(where: { $0.id == rootId }),
+                   !norm.hasPrefix("\(rootId)/.noborders_trash/") {
+                    let trashDir = rootEntry.url.appendingPathComponent(".noborders_trash", isDirectory: true)
+                    try FileManager.default.createDirectory(at: trashDir, withIntermediateDirectories: true)
+                    let baseName = url.lastPathComponent
+                    let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                    let ext = (isDir || url.pathExtension.isEmpty) ? "" : ".\(url.pathExtension)"
+                    let stem = ext.isEmpty ? baseName : url.deletingPathExtension().lastPathComponent
+                    var candidate = trashDir.appendingPathComponent(baseName)
+                    var counter = 2
+                    while FileManager.default.fileExists(atPath: candidate.path) {
+                        candidate = trashDir.appendingPathComponent("\(stem) (\(counter))\(ext)")
+                        counter += 1
+                    }
+                    try FileManager.default.moveItem(at: url, to: candidate)
+                    return ["deleted": norm, "trashed_to": candidate.lastPathComponent]
+                }
+            }
             try FileManager.default.removeItem(at: url)
             return ["deleted": norm]
 

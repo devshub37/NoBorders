@@ -15,6 +15,13 @@ dependencies = [
   "pystray>=0.19; sys_platform == 'win32'",
 ]
 
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0",
+  "pytest-asyncio>=0.24",
+  "pyflakes>=3.2",
+]
+
 [project.scripts]
 noborders-mac = "noborders.mac.cli:main"
 noborders-hub = "noborders.mac.cli:main"

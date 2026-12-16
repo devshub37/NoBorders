@@ -35,6 +35,13 @@ struct ClipboardEntryItem: Identifiable, Equatable {
     }
 }
 
+struct AppUpdateInfo: Equatable {
+    let latestVersion: String
+    let releaseNotesUrl: String
+    let ipaUrl: String?
+    let tag: String
+}
+
 final class PinnedTLSDelegate: NSObject, URLSessionDelegate {
     let expectedSha256Hex: String
 
@@ -247,6 +254,14 @@ final class HybridConnectionManager: ObservableObject {
     @Published var savedHosts: [SavedHost] = []
     @Published var activeMacId: String = ""
     @Published var isReadOnly: Bool = false
+    @Published var availableUpdate: AppUpdateInfo? = nil
+    @Published var checkingUpdate: Bool = false
+    @Published var updateStatusMessage: String? = nil
+
+    static let releaseManifestUrl = "https://github.com/devshub37/NoBorders/releases/latest/download/noborders-release.json"
+    static let releasesApiUrl = "https://api.github.com/repos/devshub37/NoBorders/releases/latest"
+    static let altStoreSourceUrl = "https://github.com/devshub37/NoBorders/releases/latest/download/noborders-altstore.json"
+    static let releasesPageUrl = "https://github.com/devshub37/NoBorders/releases/latest"
 
     let storageHandler = StorageRpcHandler()
     private let privateKey = CryptoManager.loadOrCreatePrivateKey()
@@ -263,6 +278,7 @@ final class HybridConnectionManager: ObservableObject {
 
     private var pinnedLanSession: URLSession?
     private var pinnedLanSha256: String = ""
+    private var updateCheckUserInitiated: Bool = false
 
     private let savedHostsKey = "nb.saved_hosts"
     private let activeMacIdKey = "nb.active_mac_id"
@@ -283,6 +299,9 @@ final class HybridConnectionManager: ObservableObject {
             Task { @MainActor in
                 await self?.syncClipboardIfChanged()
             }
+        }
+        Task { @MainActor [weak self] in
+            await self?.checkForAppUpdate(userInitiated: false)
         }
     }
 
@@ -1576,17 +1595,65 @@ final class HybridConnectionManager: ObservableObject {
         guard !dir.isEmpty else {
             throw NSError(domain: "NoBorders", code: 400, userInfo: [NSLocalizedDescriptionKey: "Open a destination folder first"])
         }
-        let fh = try FileHandle(forReadingFrom: localURL)
-        defer { try? fh.close() }
         let attrs = try FileManager.default.attributesOfItem(atPath: localURL.path)
         let total = (attrs[.size] as? NSNumber)?.int64Value ?? 0
 
-        if let base = activeLanHttpBase, !currentAuthToken.isEmpty, total <= 32 * 1024 * 1024 {
-            let all = try Data(contentsOf: localURL)
-            try await uploadDataToMac(data: all, destDirVpath: dir, fileName: fileName)
-            return
+        if let base = activeLanHttpBase, !currentAuthToken.isEmpty {
+            var comps = URLComponents(string: base + "/api/mac/fs/upload")
+            comps?.queryItems = [URLQueryItem(name: "dir", value: dir)]
+            if let url = comps?.url {
+                let boundary = "NoBordersBoundary\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
+                let tempMultipart = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("nb-upload-\(UUID().uuidString).tmp")
+                FileManager.default.createFile(atPath: tempMultipart.path, contents: nil)
+                defer { try? FileManager.default.removeItem(at: tempMultipart) }
+
+                do {
+                    do {
+                        let outFh = try FileHandle(forWritingTo: tempMultipart)
+                        let srcFh = try FileHandle(forReadingFrom: localURL)
+                        defer {
+                            try? outFh.close()
+                            try? srcFh.close()
+                        }
+                        let safeFileName = fileName.replacingOccurrences(of: "\"", with: "_")
+                        outFh.write(Data("--\(boundary)\r\n".utf8))
+                        outFh.write(Data("Content-Disposition: form-data; name=\"file\"; filename=\"\(safeFileName)\"\r\n".utf8))
+                        outFh.write(Data("Content-Type: application/octet-stream\r\n\r\n".utf8))
+                        while true {
+                            let chunk = srcFh.readData(ofLength: 262_144)
+                            if chunk.isEmpty { break }
+                            outFh.write(chunk)
+                        }
+                        outFh.write(Data("\r\n--\(boundary)--\r\n".utf8))
+                    }
+
+                    var req = URLRequest(url: url)
+                    req.httpMethod = "POST"
+                    req.timeoutInterval = 300
+                    req.setValue("Bearer \(currentAuthToken)", forHTTPHeaderField: "Authorization")
+                    req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+
+                    let (respData, resp) = try await lanSession(for: url).upload(for: req, fromFile: tempMultipart)
+                    if let http = resp as? HTTPURLResponse {
+                        if http.statusCode >= 200 && http.statusCode < 300 {
+                            return
+                        }
+                        if http.statusCode == 403 {
+                            let msg = (try? JSONSerialization.jsonObject(with: respData) as? [String: Any])?["message"] as? String
+                            throw NSError(domain: "NoBorders", code: 403, userInfo: [NSLocalizedDescriptionKey: msg ?? "View-only access enabled"])
+                        }
+                    }
+                } catch let err as NSError where err.code == 403 {
+                    throw err
+                } catch {
+                    // Fall back to resumable WS RPC chunked streaming below
+                }
+            }
         }
 
+        let fh = try FileHandle(forReadingFrom: localURL)
+        defer { try? fh.close() }
         try await uploadViaRpcResumable(totalSize: total, destDirVpath: dir, fileName: fileName) { offset, len in
             try fh.seek(toOffset: UInt64(offset))
             return fh.readData(ofLength: len)
@@ -1699,5 +1766,182 @@ final class HybridConnectionManager: ObservableObject {
         ])
         let entry = ClipboardEntryItem(id: UUID().uuidString, text: "[Image]", kind: "image", imageB64: b64)
         insertClipboardHistory(entry)
+    }
+
+    // MARK: - App Update Notifier
+
+    var currentAppVersion: String {
+        let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.0")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return raw.isEmpty ? "0.3.0" : raw
+    }
+
+    private nonisolated static func stripLeadingV(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while s.first == "v" || s.first == "V" {
+            s.removeFirst()
+        }
+        return s
+    }
+
+    private nonisolated static func parseVersionTuple(_ raw: String) -> (nums: [Int], pre: String) {
+        let cleaned = stripLeadingV(raw)
+        if cleaned.isEmpty {
+            return ([0, 0, 0], "")
+        }
+        let parts = cleaned.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+        let core = String(parts[0])
+        let pre = parts.count > 1
+            ? String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            : ""
+        var nums: [Int] = core.split(separator: ".", omittingEmptySubsequences: false).map { seg in
+            let trimmed = seg.trimmingCharacters(in: .whitespacesAndNewlines)
+            let digits = trimmed.prefix(while: { $0.isNumber })
+            return Int(digits) ?? 0
+        }
+        while nums.count < 3 {
+            nums.append(0)
+        }
+        return (nums, pre)
+    }
+
+    nonisolated static func isNewerVersion(current: String, candidate: String) -> Bool {
+        let cur = parseVersionTuple(current)
+        let cand = parseVersionTuple(candidate)
+        let count = max(cur.nums.count, cand.nums.count)
+        for idx in 0..<count {
+            let cVal = idx < cur.nums.count ? cur.nums[idx] : 0
+            let nVal = idx < cand.nums.count ? cand.nums[idx] : 0
+            if nVal != cVal {
+                return nVal > cVal
+            }
+        }
+        if !cur.pre.isEmpty && cand.pre.isEmpty {
+            return true
+        }
+        if cur.pre.isEmpty && !cand.pre.isEmpty {
+            return false
+        }
+        return cand.pre > cur.pre
+    }
+
+    func checkForAppUpdate(userInitiated: Bool = false) async {
+        if checkingUpdate {
+            if userInitiated {
+                updateCheckUserInitiated = true
+            }
+            return
+        }
+        checkingUpdate = true
+        updateCheckUserInitiated = userInitiated
+        if userInitiated {
+            updateStatusMessage = nil
+        }
+        defer {
+            checkingUpdate = false
+            updateCheckUserInitiated = false
+        }
+
+        do {
+            let info = try await Self.fetchLatestAppUpdateInfo(userAgent: "NoBorders-iOS/\(currentAppVersion)")
+            let current = currentAppVersion
+            if Self.isNewerVersion(current: current, candidate: info.latestVersion) {
+                availableUpdate = info
+                updateStatusMessage = updateCheckUserInitiated ? "Version \(info.latestVersion) is available." : nil
+            } else {
+                availableUpdate = nil
+                if updateCheckUserInitiated {
+                    updateStatusMessage = "You're up to date (v\(current))."
+                }
+            }
+        } catch {
+            if updateCheckUserInitiated {
+                if let urlErr = error as? URLError,
+                   urlErr.code == .notConnectedToInternet
+                    || urlErr.code == .networkConnectionLost
+                    || urlErr.code == .timedOut
+                    || urlErr.code == .cannotFindHost
+                    || urlErr.code == .cannotConnectToHost {
+                    updateStatusMessage = "Offline — could not check for updates."
+                } else {
+                    updateStatusMessage = "Update check failed: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    private nonisolated static func fetchLatestAppUpdateInfo(userAgent: String) async throws -> AppUpdateInfo {
+        if let manifestUrl = URL(string: releaseManifestUrl) {
+            var req = URLRequest(url: manifestUrl)
+            req.timeoutInterval = 10
+            req.cachePolicy = .reloadIgnoringLocalCacheData
+            req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+               let http = resp as? HTTPURLResponse,
+               http.statusCode == 200,
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                let rawVer = (obj["version"] as? String) ?? (obj["tag"] as? String) ?? ""
+                let ver = stripLeadingV(rawVer)
+                if !ver.isEmpty {
+                    let rawTag = (obj["tag"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let tag = (rawTag?.isEmpty == false ? rawTag! : "v\(ver)")
+                    let rawNotes = (obj["release_notes_url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let notesUrl = (rawNotes?.isEmpty == false ? rawNotes! : releasesPageUrl)
+                    let iosAsset = (obj["assets"] as? [String: Any])?["ios"] as? [String: Any]
+                    let rawIpa = (iosAsset?["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let ipaUrl = (rawIpa?.isEmpty == false ? rawIpa : nil)
+                    return AppUpdateInfo(
+                        latestVersion: ver,
+                        releaseNotesUrl: notesUrl,
+                        ipaUrl: ipaUrl,
+                        tag: tag
+                    )
+                }
+            }
+        }
+
+        guard let apiUrl = URL(string: releasesApiUrl) else {
+            throw URLError(.badURL)
+        }
+        var apiReq = URLRequest(url: apiUrl)
+        apiReq.timeoutInterval = 12
+        apiReq.cachePolicy = .reloadIgnoringLocalCacheData
+        apiReq.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        apiReq.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+
+        let (data, resp) = try await URLSession.shared.data(for: apiReq)
+        guard let http = resp as? HTTPURLResponse else {
+            throw URLError(.badServerResponse)
+        }
+        guard http.statusCode == 200 else {
+            throw NSError(
+                domain: "NoBorders",
+                code: http.statusCode,
+                userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode)"]
+            )
+        }
+        guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw URLError(.cannotParseResponse)
+        }
+        let rawTag = (obj["tag_name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let ver = stripLeadingV(rawTag)
+        guard !ver.isEmpty else {
+            throw URLError(.cannotParseResponse)
+        }
+        let tag = rawTag.isEmpty ? "v\(ver)" : rawTag
+        let rawNotes = (obj["html_url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let notesUrl = (rawNotes?.isEmpty == false ? rawNotes! : releasesPageUrl)
+        let assets = obj["assets"] as? [[String: Any]] ?? []
+        let ipaAsset = assets.first { ($0["name"] as? String) == "NoBorders-iOS-Unsigned.ipa" }
+        let rawIpa = (ipaAsset?["browser_download_url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ipaUrl = (rawIpa?.isEmpty == false ? rawIpa : nil)
+
+        return AppUpdateInfo(
+            latestVersion: ver,
+            releaseNotesUrl: notesUrl,
+            ipaUrl: ipaUrl,
+            tag: tag
+        )
     }
 }

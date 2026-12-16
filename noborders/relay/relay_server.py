@@ -5,14 +5,19 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import os
+import re
+import secrets
 import time
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Optional
 
 from aiohttp import web
 
 from ..core.config import RelayConfig
+from ..core.crypto import verify_p256
 
 
 @dataclass
@@ -40,6 +45,7 @@ class RelayServer:
         self.pending_http: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self.pending_http_streams: dict[str, asyncio.Queue[dict[str, Any]]] = {}
         self.pending_pair: dict[str, asyncio.Future[dict[str, Any]]] = {}
+        self.pinned_mac_keys: dict[str, str] = self._load_pinned_mac_keys()
 
         self.app = self._build_app()
         self._runner: Optional[web.AppRunner] = None
@@ -135,30 +141,79 @@ class RelayServer:
         finally:
             self.pending_pair.pop(req_id, None)
 
+    def _pinned_keys_path(self) -> Path:
+        return Path(self.config.state_dir) / "pinned_hosts.json"
+
+    def _load_pinned_mac_keys(self) -> dict[str, str]:
+        try:
+            path = self._pinned_keys_path()
+            if path.exists():
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    return {str(k): str(v) for k, v in raw.items() if k and v}
+        except Exception:
+            pass
+        return {}
+
+    def _save_pinned_mac_keys(self) -> None:
+        try:
+            path = self._pinned_keys_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(self.pinned_mac_keys, indent=2), encoding="utf-8")
+            os.chmod(path, 0o600)
+        except Exception:
+            pass
+
     async def handle_mac_ws(self, request: web.Request) -> web.WebSocketResponse:
         ws = web.WebSocketResponse(max_msg_size=64 * 1024 * 1024, heartbeat=20.0)
         await ws.prepare(request)
 
         registered: Optional[RegisteredMac] = None
         try:
+            nonce = secrets.token_urlsafe(24)
+            await ws.send_str(json.dumps({"type": "relay_challenge", "nonce": nonce}))
             first = await asyncio.wait_for(ws.receive(), timeout=15.0)
             if first.type != web.WSMsgType.TEXT:
                 await ws.close()
                 return ws
             reg = json.loads(first.data)
-            if reg.get("type") != "mac_register" or not reg.get("device_id"):
-                await ws.close()
+            mac_id = str(reg.get("device_id") or "").strip()
+            pub_b64 = str(reg.get("ecdh_public_b64") or "").strip()
+            sig_b64 = str(reg.get("sig_b64") or "").strip()
+            try:
+                ts = int(reg.get("ts") or 0)
+            except (TypeError, ValueError):
+                ts = 0
+            if (
+                reg.get("type") != "mac_register"
+                or not re.fullmatch(r"[A-Za-z0-9_-]{4,64}", mac_id)
+                or not pub_b64
+                or abs(time.time() - ts) > 300
+            ):
+                await ws.close(code=4001, message=b"Invalid relay registration")
                 return ws
 
-            mac_id = reg["device_id"]
+            auth_msg = f"noborders-relay-register-v1:{mac_id}:{nonce}:{ts}".encode("utf-8")
+            if not verify_p256(pub_b64, auth_msg, sig_b64):
+                await ws.close(code=4001, message=b"Relay auth failed")
+                return ws
+
+            expected_pub = self.pinned_mac_keys.get(mac_id)
+            if expected_pub is not None and expected_pub != pub_b64:
+                await ws.close(code=4003, message=b"Device key mismatch")
+                return ws
+            if expected_pub is None:
+                self.pinned_mac_keys[mac_id] = pub_b64
+                self._save_pinned_mac_keys()
+
             old = self.macs.pop(mac_id, None)
             if old is not None and not old.ws.closed:
                 await old.ws.close()
 
             registered = RegisteredMac(
                 device_id=mac_id,
-                device_name=reg.get("device_name", "Mac"),
-                ecdh_public_b64=reg.get("ecdh_public_b64", ""),
+                device_name=reg.get("device_name", "Host"),
+                ecdh_public_b64=pub_b64,
                 ws=ws,
             )
             self.macs[mac_id] = registered
@@ -324,20 +379,43 @@ class RelayServer:
             return ws
 
         req_id = uuid.uuid4().hex[:14]
-        body = await request.read()
         queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         self.pending_http_streams[req_id] = queue
         try:
-            await mac.send_json(
-                {
-                    "type": "http_req",
-                    "req_id": req_id,
-                    "method": request.method,
-                    "path": forwarded_path_qs,
-                    "headers": dict(request.headers),
-                    "body_b64": base64.b64encode(body).decode("ascii") if body else "",
-                }
-            )
+            req_headers = dict(request.headers)
+            content_len = request.content_length
+            stream_body = request.can_read_body and (content_len is None or content_len > 2 * 1024 * 1024)
+            if stream_body:
+                await mac.send_json(
+                    {
+                        "type": "http_req_start",
+                        "req_id": req_id,
+                        "method": request.method,
+                        "path": forwarded_path_qs,
+                        "headers": req_headers,
+                    }
+                )
+                async for chunk in request.content.iter_chunked(524288):
+                    await mac.send_json(
+                        {
+                            "type": "http_req_chunk",
+                            "req_id": req_id,
+                            "chunk_b64": base64.b64encode(chunk).decode("ascii"),
+                        }
+                    )
+                await mac.send_json({"type": "http_req_end", "req_id": req_id})
+            else:
+                body = await request.read()
+                await mac.send_json(
+                    {
+                        "type": "http_req",
+                        "req_id": req_id,
+                        "method": request.method,
+                        "path": forwarded_path_qs,
+                        "headers": req_headers,
+                        "body_b64": base64.b64encode(body).decode("ascii") if body else "",
+                    }
+                )
             start_msg = await asyncio.wait_for(queue.get(), timeout=120.0)
             headers = dict(start_msg.get("headers") or {})
             headers.pop("Transfer-Encoding", None)
@@ -370,30 +448,34 @@ class RelayServer:
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>NoBorders Relay</title>
   <style>
-    :root { color-scheme: dark; }
-    body { margin:0; font-family: -apple-system, BlinkMacSystemFont, "Inter", sans-serif;
-      background:#0b0f14; color:#e6edf3; display:grid; place-items:center; min-height:100vh; padding:20px; }
-    .card { width:100%; max-width:420px; background:#121821; border:1px solid #243041;
-      border-radius:16px; padding:24px; box-shadow:0 24px 64px rgba(0,0,0,.45); }
-    h1 { margin:0 0 8px; font-size:20px; }
-    p { margin:0 0 18px; color:#93a4b8; font-size:14px; line-height:1.45; }
-    label { display:block; font-size:12px; color:#93a4b8; margin-bottom:6px; }
+    :root { color-scheme: light; }
+    body { margin:0; font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+      background:#F8F5F0; color:#14110E; display:grid; place-items:center; min-height:100vh; padding:20px; }
+    .card { width:100%; max-width:420px; background:#FFFFFF; border:1px solid #E4DDD3;
+      border-radius:16px; padding:26px; box-shadow:0 18px 48px rgba(17,15,13,.08); }
+    .brand { display:inline-block; font-size:11px; font-weight:700; letter-spacing:.08em; text-transform:uppercase;
+      color:#7D4E2D; background:rgba(125,78,45,.1); border-radius:999px; padding:4px 10px; margin-bottom:10px; }
+    h1 { margin:0 0 8px; font-size:21px; color:#110F0D; }
+    p { margin:0 0 18px; color:#6F6256; font-size:14px; line-height:1.5; }
+    label { display:block; font-size:12px; font-weight:600; color:#6F6256; margin-bottom:6px; }
     input { width:100%; box-sizing:border-box; padding:11px 12px; border-radius:10px;
-      border:1px solid #2b394d; background:#0b0f14; color:#fff; font-size:15px; margin-bottom:14px; }
-    button { width:100%; padding:12px; border:0; border-radius:10px; background:#0ea5e9;
-      color:#04131c; font-weight:700; font-size:15px; cursor:pointer; }
-    button:hover { background:#38bdf8; }
-    .err { color:#fb7185; font-size:13px; margin-top:10px; min-height:18px; }
+      border:1px solid #CFC4B4; background:#F8F5F0; color:#14110E; font-size:15px; margin-bottom:14px; }
+    input:focus { outline:none; border-color:#7D4E2D; background:#FFFFFF; }
+    button { width:100%; padding:12px; border:0; border-radius:10px; background:#110F0D;
+      color:#FFFFFF; font-weight:700; font-size:15px; cursor:pointer; }
+    button:hover { background:#7D4E2D; }
+    .err { color:#9B2C2C; font-size:13px; margin-top:10px; min-height:18px; }
   </style>
 </head>
 <body>
   <div class="card">
-    <h1>NoBorders Relay</h1>
-    <p>Connect to your Mac from any Wi-Fi or cellular network. Enter the Mac ID shown in your NoBorders Mac dashboard.</p>
+    <span class="brand">NoBorders</span>
+    <h1>Private Relay</h1>
+    <p>Connect to your Mac or Windows PC from any Wi-Fi or cellular network. Enter the Device ID shown in your NoBorders desktop hub.</p>
     <form id="f">
-      <label for="macId">Mac ID</label>
+      <label for="macId">Device ID</label>
       <input id="macId" placeholder="e.g. a1b2c3d4e5f67890" required autocomplete="off" />
-      <button type="submit">Open Mac Workspace</button>
+      <button type="submit">Open Device Workspace</button>
       <div class="err" id="err"></div>
     </form>
   </div>
@@ -407,7 +489,7 @@ class RelayServer:
       const r = await fetch('/api/relay/mac/' + encodeURIComponent(id) + '/online');
       const d = await r.json();
       if (!d.online) {
-        err.textContent = 'That Mac is not connected to this relay right now.';
+        err.textContent = 'That device is not connected to this relay right now.';
         return;
       }
       location.href = '/r/' + encodeURIComponent(id) + '/';

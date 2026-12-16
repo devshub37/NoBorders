@@ -38,8 +38,6 @@ mimetypes.add_type("audio/mp4", ".m4a")
 mimetypes.add_type("audio/aac", ".aac")
 mimetypes.add_type("audio/ogg", ".ogg")
 mimetypes.add_type("audio/wav", ".wav")
-mimetypes.add_type("image/heic", ".heic")
-mimetypes.add_type("image/heif", ".heif")
 mimetypes.add_type("application/pdf", ".pdf")
 mimetypes.add_type("text/markdown", ".md")
 mimetypes.add_type("application/json", ".json")
@@ -139,7 +137,7 @@ class LocalStorageProvider:
             self.trash_dir = Path.home() / ".noborders_trash"
             self._use_win32_recycle_bin = True
         else:
-            self.trash_dir = None
+            self.trash_dir = Path.home() / ".noborders_trash"
             self._use_win32_recycle_bin = False
 
     def set_roots(self, roots: list[RootSpec]) -> None:
@@ -568,7 +566,9 @@ class LocalStorageProvider:
         matches: list[dict[str, Any]] = []
         for root, start_path, start_vpath in roots_to_scan:
             for dirpath, dirnames, filenames in os.walk(start_path, followlinks=False):
-                dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+                dirnames[:] = [
+                    d for d in dirnames if not d.startswith(".") and d not in {"node_modules", "__pycache__"}
+                ]
                 rel = Path(dirpath).relative_to(start_path)
                 rel_prefix = "" if str(rel) == "." else rel.as_posix()
 
@@ -672,9 +672,7 @@ class LocalStorageProvider:
             raise BadRequestError("Thumbnails are only supported for image and video files")
         with Image.open(res.real_path) as img:
             img = ImageOps.exif_transpose(img)
-            if img.mode not in ("RGB", "L"):
-                img = img.convert("RGB")
-            elif img.mode == "L":
+            if img.mode != "RGB":
                 img = img.convert("RGB")
             img.thumbnail((max_size, max_size))
             out = io.BytesIO()
