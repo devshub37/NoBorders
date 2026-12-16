@@ -161,9 +161,9 @@ final class NBConfirmStore: ObservableObject {
         if reduce {
             confirmedIds.insert(id)
         } else {
-            _ = withAnimation(.spring(response: 0.24, dampingFraction: 0.72)) {
-                confirmedIds.insert(id)
-                pulsingIds.insert(id)
+            withAnimation(.spring(response: 0.24, dampingFraction: 0.72)) {
+                _ = confirmedIds.insert(id)
+                _ = pulsingIds.insert(id)
             }
             Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 220_000_000)

@@ -21,6 +21,7 @@ from ..core.rpc import (
     RpcPeer,
     read_remote_file_bytes,
     stream_remote_file_range,
+    write_remote_file_bytes,
     write_remote_file_stream,
 )
 from ..core.storage import LocalStorageProvider, StorageError, normalize_vpath

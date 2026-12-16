@@ -504,7 +504,7 @@ async def test_peer_role_isolation_and_streaming_peer_upload(tmp_path: Path):
     try:
         base = f"http://127.0.0.1:{hub.bound_port}"
         pair_a = await agent_a.pair(pin=hub.get_pairing_payload()["pin"], mac_url=base)
-        pair_b = await agent_b.pair(pin=hub.get_pairing_payload()["pin"], mac_url=base)
+        await agent_b.pair(pin=hub.get_pairing_payload()["pin"], mac_url=base)
         await agent_a.start()
         await agent_b.start()
         await asyncio.wait_for(agent_a.connected_event.wait(), timeout=5.0)

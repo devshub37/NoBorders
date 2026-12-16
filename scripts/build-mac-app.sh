@@ -132,14 +132,14 @@ if [[ "$STANDALONE" == "1" ]]; then
     --onedir \
     --noconfirm \
     --clean \
-    --paths . \
+    --paths "$ROOT_DIR" \
     --name NoBordersHub \
     --collect-all noborders \
     --collect-all aiohttp \
     --collect-all cryptography \
     --collect-all PIL \
     --collect-all qrcode \
-    --add-data "noborders/web:noborders/web" \
+    --add-data "$ROOT_DIR/noborders/web:noborders/web" \
     --distpath "$PYI_DIST" \
     --workpath "$PYI_WORK" \
     --specpath "$PYI_WORK" \

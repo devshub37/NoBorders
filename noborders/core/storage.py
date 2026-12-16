@@ -128,17 +128,28 @@ class LocalStorageProvider:
         self._roots: dict[str, RootSpec] = {}
         self.set_roots(roots)
         if trash_dir is not None:
-            self.trash_dir = trash_dir
+            self._trash_dir: Optional[Path] = trash_dir
             self._use_win32_recycle_bin = False
         elif sys.platform == "darwin":
-            self.trash_dir = Path.home() / ".Trash"
+            self._trash_dir = Path.home() / ".Trash"
             self._use_win32_recycle_bin = False
         elif sys.platform == "win32":
-            self.trash_dir = Path.home() / ".noborders_trash"
+            self._trash_dir = Path.home() / ".noborders_trash"
             self._use_win32_recycle_bin = True
         else:
-            self.trash_dir = Path.home() / ".noborders_trash"
+            self._trash_dir = Path.home() / ".noborders_trash"
             self._use_win32_recycle_bin = False
+
+    @property
+    def trash_dir(self) -> Optional[Path]:
+        return self._trash_dir
+
+    @trash_dir.setter
+    def trash_dir(self, value: Optional[Path]) -> None:
+        self._trash_dir = value
+        # Overriding trash_dir at runtime (for example in tests or custom trash folders)
+        # must route deletions to that directory instead of the Windows Recycle Bin.
+        self._use_win32_recycle_bin = False
 
     def set_roots(self, roots: list[RootSpec]) -> None:
         self._roots = {}
