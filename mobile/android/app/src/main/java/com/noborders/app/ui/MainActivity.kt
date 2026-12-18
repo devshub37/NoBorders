@@ -1275,10 +1275,11 @@ fun NoBordersApp(
                                 val size = entry.optLong("size", 0L)
                                 val mime = entry.optString("mime", "")
                                 val ext = entry.optString("ext", "")
+                                val mtime = entry.optDouble("mtime", 0.0)
                                 val hasThumb = entry.optBoolean("has_thumb", false)
                                 val mediaKind = remember(name, mime, ext) { classifyMedia(name, mime, ext) }
-                                val mediaItem = remember(vp, name, size, mime, ext, mediaKind) {
-                                    PreviewMediaItem(vp, name, size, mime, ext, mediaKind)
+                                val mediaItem = remember(vp, name, size, mime, ext, mediaKind, mtime) {
+                                    PreviewMediaItem(vp, name, size, mime, ext, mediaKind, mtime)
                                 }
                                 var thumbBmp by remember(vp) { mutableStateOf<Bitmap?>(null) }
 

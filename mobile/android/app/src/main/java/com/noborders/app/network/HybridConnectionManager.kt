@@ -179,6 +179,103 @@ class HybridConnectionManager private constructor(private val context: Context) 
     private val pendingRpc = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
     private val thumbCache = LruCache<String, Bitmap>(96)
     private val clipImageCache = LruCache<String, Bitmap>(24)
+    private val mediaStreamManager by lazy {
+        RemoteMediaStreamManager(
+            cacheRootDir = context.cacheDir,
+            remoteSource = object : RemoteByteSource {
+                override fun isLanAvailable(): Boolean =
+                    !activeLanHttpBase.isNullOrBlank() && !activeHost()?.authToken.isNullOrBlank()
+
+                override suspend fun stat(vpath: String): RemoteMediaStat {
+                    val res = callMac("fs.stat", JSONObject().put("path", vpath))
+                    return RemoteMediaStat(
+                        size = res.optLong("size", 0L),
+                        mtime = res.optDouble("mtime", 0.0),
+                        mime = res.optCleanString("mime", "application/octet-stream").ifBlank { "application/octet-stream" }
+                    )
+                }
+
+                override suspend fun streamLanRange(
+                    vpath: String,
+                    startOffset: Long,
+                    endInclusive: Long,
+                    blockSize: Int,
+                    onBlock: suspend (blockIndex: Int, data: ByteArray) -> Unit
+                ) {
+                    val lanBase = activeLanHttpBase?.trimEnd('/')
+                        ?: throw IllegalStateException("LAN transport unavailable")
+                    val token = activeHost()?.authToken?.takeIf { it.isNotBlank() }
+                        ?: throw IllegalStateException("Missing auth token")
+                    val req = Request.Builder()
+                        .url("$lanBase/api/mac/fs/download?path=${Uri.encode(vpath)}")
+                        .header("Authorization", "Bearer $token")
+                        .header("Range", "bytes=$startOffset-$endInclusive")
+                        .build()
+                    val call = pinnedClientForCurrentHost().newCall(req)
+                    val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                        if (cause != null) call.cancel()
+                    }
+                    try {
+                        call.execute().use { resp ->
+                            if (resp.code != 206 && !(resp.code == 200 && startOffset == 0L)) {
+                                throw IllegalStateException("HTTP ${resp.code} on LAN range")
+                            }
+                            val body = resp.body ?: throw IllegalStateException("Empty LAN stream body")
+                            val totalExpected = (endInclusive - startOffset + 1L).coerceAtLeast(0L)
+                            var bytesFed = 0L
+                            var curBlockIdx = (startOffset / blockSize.toLong()).toInt()
+                            var blockBuf = ByteArray(blockSize)
+                            var blockFill = 0
+                            val readBuf = ByteArray(65536)
+                            body.byteStream().use { ins ->
+                                while (bytesFed < totalExpected) {
+                                    currentCoroutineContext().ensureActive()
+                                    val toRead = minOf(readBuf.size.toLong(), totalExpected - bytesFed).toInt()
+                                    val n = ins.read(readBuf, 0, toRead)
+                                    if (n <= 0) break
+                                    var srcOff = 0
+                                    var rem = n
+                                    while (rem > 0) {
+                                        val space = blockSize - blockFill
+                                        val copy = minOf(space, rem)
+                                        System.arraycopy(readBuf, srcOff, blockBuf, blockFill, copy)
+                                        blockFill += copy
+                                        srcOff += copy
+                                        rem -= copy
+                                        bytesFed += copy
+                                        if (blockFill == blockSize) {
+                                            onBlock(curBlockIdx++, blockBuf)
+                                            blockBuf = ByteArray(blockSize)
+                                            blockFill = 0
+                                        }
+                                    }
+                                }
+                            }
+                            if (bytesFed < totalExpected) {
+                                throw IllegalStateException("Truncated LAN stream ($bytesFed / $totalExpected)")
+                            }
+                            if (blockFill > 0) {
+                                onBlock(curBlockIdx, blockBuf.copyOf(blockFill))
+                            }
+                        }
+                    } finally {
+                        cancelHandle?.dispose()
+                    }
+                }
+
+                override suspend fun readRelayChunk(vpath: String, offset: Long, length: Int): ByteArray {
+                    val res = callMac(
+                        "fs.read_chunk",
+                        JSONObject().put("path", vpath).put("offset", offset).put("length", length)
+                    )
+                    return Base64.decode(res.getString("data_b64"), Base64.DEFAULT)
+                }
+            },
+            localPreviewLookup = { vpath, fileName, expectedSize ->
+                findCachedPreviewFile(vpath, fileName, expectedSize)
+            }
+        )
+    }
     private var mediaProxyServer: ServerSocket? = null
     private var mediaProxyPort: Int = 0
     private val mediaProxyExecutor = Executors.newCachedThreadPool()
@@ -685,6 +782,7 @@ class HybridConnectionManager private constructor(private val context: Context) 
         cachedPinnedTransfer = null
         cachedPinnedWs = null
         thumbCache.evictAll()
+        mediaStreamManager.clearAll()
         failPendingRpc("Re-paired")
         activeConnectDone?.complete(Unit)
         try {
@@ -740,6 +838,7 @@ class HybridConnectionManager private constructor(private val context: Context) 
             cachedPinnedTransfer = null
             cachedPinnedWs = null
             thumbCache.evictAll()
+            mediaStreamManager.clearAll()
             _state.value = ConnectionState(
                 paired = false,
                 connected = false,
@@ -755,6 +854,7 @@ class HybridConnectionManager private constructor(private val context: Context) 
             cachedPinnedTransfer = null
             cachedPinnedWs = null
             thumbCache.evictAll()
+            mediaStreamManager.clearAll()
             _state.value = loadInitialState("Switched device — connecting…")
             start()
         }
@@ -791,6 +891,7 @@ class HybridConnectionManager private constructor(private val context: Context) 
         cachedPinnedTransfer = null
         cachedPinnedWs = null
         thumbCache.evictAll()
+        mediaStreamManager.clearAll()
         failPendingRpc("Switched device")
         activeConnectDone?.complete(Unit)
         try {
@@ -849,6 +950,7 @@ class HybridConnectionManager private constructor(private val context: Context) 
         cachedPinnedTransfer = null
         cachedPinnedWs = null
         thumbCache.evictAll()
+        mediaStreamManager.clearAll()
 
         if (!hasRemaining) {
             unregisterNetworkObserver()
@@ -1628,11 +1730,45 @@ class HybridConnectionManager private constructor(private val context: Context) 
         } catch (_: Exception) {}
     }
 
-    suspend fun getStreamingMediaUrl(vpath: String, fileName: String, size: Long, mime: String): String =
+    private fun findCachedPreviewFile(vpath: String, fileName: String, expectedSize: Long): File? {
+        if (expectedSize <= 0L) return null
+        return runCatching {
+            val previewRoot = File(context.cacheDir, "preview")
+            val hashInput = "${activeHost()?.macId.orEmpty()}:$vpath"
+            val hashBytes = MessageDigest.getInstance("SHA-256").digest(hashInput.toByteArray(Charsets.UTF_8))
+            val folderKey = hashBytes.take(8).joinToString("") { "%02x".format(it) }
+            val safeName = fileName.replace('/', '_').replace('\\', '_').ifBlank { "file.bin" }
+            val target = File(File(previewRoot, folderKey), safeName)
+            target.takeIf { it.isFile && it.length() == expectedSize }
+        }.getOrNull()
+    }
+
+    fun acquireMediaStreamSession(
+        vpath: String,
+        fileName: String,
+        size: Long,
+        mtime: Double,
+        mime: String
+    ): MediaStreamBlockSession {
+        val macId = activeHost()?.macId.orEmpty()
+        return mediaStreamManager.acquireSession(macId, vpath, fileName, size, mtime, mime)
+    }
+
+    fun releaseMediaStreamSession(session: MediaStreamBlockSession) {
+        mediaStreamManager.releaseSession(session)
+    }
+
+    suspend fun getStreamingMediaUrl(
+        vpath: String,
+        fileName: String,
+        size: Long,
+        mime: String,
+        mtime: Double = 0.0
+    ): String =
         withContext(Dispatchers.IO) {
             val port = ensureMediaProxyPort()
             val safeName = Uri.encode(fileName.ifBlank { "media.bin" })
-            "http://127.0.0.1:$port/media/$safeName?path=${Uri.encode(vpath)}&size=$size&mime=${Uri.encode(mime)}"
+            "http://127.0.0.1:$port/media/$safeName?path=${Uri.encode(vpath)}&size=$size&mtime=$mtime&mime=${Uri.encode(mime)}"
         }
 
     private fun ensureMediaProxyPort(): Int {
@@ -1660,8 +1796,9 @@ class HybridConnectionManager private constructor(private val context: Context) 
 
     private fun handleMediaProxyClient(socket: Socket) {
         socket.use { sock ->
+            var session: MediaStreamBlockSession? = null
             try {
-                sock.soTimeout = 15_000
+                sock.soTimeout = 20_000
                 val ins = BufferedInputStream(sock.getInputStream())
                 val headerBytes = ByteArray(16384)
                 var headerLen = 0
@@ -1695,14 +1832,15 @@ class HybridConnectionManager private constructor(private val context: Context) 
                     sock.getOutputStream().write("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n".toByteArray())
                     return
                 }
-                var totalSize = parsedUri.getQueryParameter("size")?.toLongOrNull() ?: -1L
+                val fileName = parsedUri.lastPathSegment ?: vpath.substringAfterLast('/', "media.bin")
+                val requestedSize = parsedUri.getQueryParameter("size")?.toLongOrNull() ?: -1L
+                val mtime = parsedUri.getQueryParameter("mtime")?.toDoubleOrNull() ?: 0.0
                 var mime = parsedUri.getQueryParameter("mime")?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
-                if (totalSize < 0) {
-                    val stat = runBlocking { callMac("fs.stat", JSONObject().put("path", vpath)) }
-                    totalSize = stat.optLong("size", 0L)
-                    if (mime == "application/octet-stream") {
-                        mime = stat.optString("mime", mime)
-                    }
+
+                session = acquireMediaStreamSession(vpath, fileName, requestedSize, mtime, mime)
+                val totalSize = session.ensureSizeBlocking()
+                if (mime == "application/octet-stream" && session.mime.isNotBlank()) {
+                    mime = session.mime
                 }
 
                 var rangeHeader: String? = null
@@ -1763,44 +1901,20 @@ class HybridConnectionManager private constructor(private val context: Context) 
                     return
                 }
 
-                val lanBase = activeLanHttpBase
-                val token = activeHost()?.authToken
-                var streamedViaHttp = false
-                if (!lanBase.isNullOrBlank() && !token.isNullOrBlank()) {
-                    try {
-                        val req = Request.Builder()
-                            .url("${lanBase.trimEnd('/')}/api/mac/fs/download?path=${Uri.encode(vpath)}")
-                            .header("Authorization", "Bearer $token")
-                            .header("Range", "bytes=$start-$end")
-                            .build()
-                        pinnedClientForCurrentHost().newCall(req).execute().use { resp ->
-                            if (resp.code == 206 || (resp.code == 200 && start == 0L)) {
-                                val body = resp.body
-                                if (body != null) {
-                                    val buf = ByteArray(262144)
-                                    body.byteStream().use { bodyStream ->
-                                        while (true) {
-                                            val n = bodyStream.read(buf)
-                                            if (n <= 0) break
-                                            out.write(buf, 0, n)
-                                        }
-                                    }
-                                    out.flush()
-                                    streamedViaHttp = true
-                                }
-                            }
-                        }
-                    } catch (_: Exception) {
-                    }
+                val buf = ByteArray(131072)
+                var pos = start
+                while (pos <= end) {
+                    val toRead = minOf(buf.size.toLong(), end - pos + 1L).toInt()
+                    val n = session.readBlocking(pos, buf, 0, toRead)
+                    if (n <= 0) break
+                    out.write(buf, 0, n)
+                    pos += n
                 }
-
-                if (!streamedViaHttp) {
-                    runBlocking {
-                        streamMacRangeToOutputStream(vpath, start, end, out)
-                    }
-                }
+                out.flush()
             } catch (_: Exception) {
-                // Socket close / seek abort from media player is expected
+                // Socket close / seek abort from external media player is expected
+            } finally {
+                session?.let { releaseMediaStreamSession(it) }
             }
         }
     }

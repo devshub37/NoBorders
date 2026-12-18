@@ -14,10 +14,10 @@ android {
         targetSdk = 35
         versionCode = System.getenv("NOBORDERS_VERSION_CODE")?.toIntOrNull()
             ?: System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull()
-            ?: 301
+            ?: 302
         versionName = System.getenv("NOBORDERS_VERSION_NAME")?.takeIf { it.isNotBlank() }
             ?: System.getenv("ANDROID_VERSION_NAME")?.takeIf { it.isNotBlank() }
-            ?: "0.3.1"
+            ?: "0.3.2"
     }
 
     val keystorePath = System.getenv("NOBORDERS_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
@@ -71,14 +71,20 @@ android {
 
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2024.11.00")
+    val media3Version = "1.9.4"
     implementation(composeBom)
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
+    implementation("androidx.media3:media3-exoplayer:$media3Version")
+    implementation("androidx.media3:media3-ui-compose:$media3Version")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     implementation("com.google.zxing:core:3.5.3")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
 }
