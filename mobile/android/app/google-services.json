@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "837795709216",
+    "project_id": "noboders",
+    "storage_bucket": "noboders.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:837795709216:android:8ce92ce1ac0793c04b5745",
+        "android_client_info": {
+          "package_name": "com.noborders.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyD_nW-rHctBMzjYQC3fUwFhSaT0ofGL4OM"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

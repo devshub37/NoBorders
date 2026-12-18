@@ -29,6 +29,7 @@ import android.util.LruCache
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.noborders.app.crypto.CryptoManager
+import com.noborders.app.storage.NoBordersDocumentsProvider
 import com.noborders.app.storage.StorageRpcException
 import com.noborders.app.storage.StorageRpcHandler
 import com.noborders.app.ui.MainActivity
@@ -36,6 +37,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.*
@@ -391,6 +393,20 @@ class HybridConnectionManager private constructor(private val context: Context) 
         loadAndMigrateHosts()
         _state.value = loadInitialState()
         scope.launch {
+            _state
+                .distinctUntilChanged { a, b ->
+                    a.paired == b.paired &&
+                        a.connected == b.connected &&
+                        a.macId == b.macId &&
+                        a.macName == b.macName &&
+                        a.readonly == b.readonly &&
+                        a.transport == b.transport
+                }
+                .collect {
+                    NoBordersDocumentsProvider.notifyRootsChanged(context)
+                }
+        }
+        scope.launch {
             delay(2000L)
             while (isActive) {
                 runCatching { checkForAppUpdate(force = false) }
@@ -591,7 +607,7 @@ class HybridConnectionManager private constructor(private val context: Context) 
         }
     }
 
-    private fun activeHost(): SavedHost? {
+    internal fun activeHost(): SavedHost? {
         synchronized(hostLock) {
             val hosts = _savedHosts.value
             if (hosts.isEmpty()) return null
@@ -2286,6 +2302,17 @@ class HybridConnectionManager private constructor(private val context: Context) 
             if (!completed && knownSize > 0L && confirmedOffset > 0L) {
                 transferPrefs.edit().putLong(transferKey, confirmedOffset).apply()
             }
+        }
+    }
+
+    suspend fun uploadLocalFileToMac(
+        file: File,
+        fileName: String,
+        targetMacDir: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val size = if (file.exists()) file.length() else -1L
+            uploadSingleFile(Uri.fromFile(file), fileName, size, targetMacDir, null)
         }
     }
 

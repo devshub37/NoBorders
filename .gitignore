@@ -23,4 +23,5 @@ build/
 .vercel/
 website/.vercel/
 .firebase/
+website/downloads/
 

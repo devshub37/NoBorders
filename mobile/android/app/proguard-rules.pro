@@ -5,6 +5,11 @@
 -keep class com.noborders.app.ui.MainActivity { *; }
 -keep class com.noborders.app.ui.PortraitCaptureActivity { *; }
 -keep class com.noborders.app.service.** { *; }
+-keep class com.noborders.app.storage.NoBordersDocumentsProvider { *; }
+
+# LibVLC JNI bindings (videolan/vlc-android)
+-keep class org.videolan.libvlc.** { *; }
+-dontwarn org.videolan.libvlc.**
 
 # ZXing & Barcode Scanner
 -keep class com.journeyapps.barcodescanner.** { *; }
