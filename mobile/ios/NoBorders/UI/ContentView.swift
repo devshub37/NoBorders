@@ -114,6 +114,31 @@ struct ContentView: View {
         } message: {
             Text(actionError ?? "")
         }
+        .alert(
+            "Update Available · v\(manager.availableUpdate?.latestVersion ?? "")",
+            isPresented: $manager.updatePromptPending
+        ) {
+            Button("Update via SideStore / AltStore") {
+                manager.dismissUpdatePrompt(skipVersion: false)
+                openSideStoreOrAltStore()
+            }
+            if let notesStr = manager.availableUpdate?.releaseNotesUrl, let notesUrl = URL(string: notesStr) {
+                Button("Open Release Page") {
+                    manager.dismissUpdatePrompt(skipVersion: false)
+                    openURL(notesUrl)
+                }
+            }
+            if let latest = manager.availableUpdate?.latestVersion {
+                Button("Skip v\(latest)") {
+                    manager.dismissUpdatePrompt(skipVersion: true)
+                }
+            }
+            Button("Not Now", role: .cancel) {
+                manager.dismissUpdatePrompt(skipVersion: false)
+            }
+        } message: {
+            Text("Installed: v\(manager.currentAppVersion)\nNew release: v\(manager.availableUpdate?.latestVersion ?? "")\n\nWould you like to update now or stay on your current version?")
+        }
     }
 
     // MARK: - Tab 1: Host Browser
@@ -279,6 +304,33 @@ struct ContentView: View {
             .navigationTitle(macPath.isEmpty ? (manager.isConnected && !manager.macName.isEmpty ? manager.macName : "Device") : (macPath as NSString).lastPathComponent)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if macPath.isEmpty {
+                        Button {
+                            if manager.availableUpdate != nil {
+                                manager.openUpdatePrompt()
+                            } else {
+                                Task { await manager.checkForAppUpdate(userInitiated: true) }
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Text("v\(manager.currentAppVersion)")
+                                    .font(.caption.weight(.semibold).monospacedDigit())
+                                if let update = manager.availableUpdate {
+                                    Text("· Update v\(update.latestVersion)")
+                                        .font(.caption.weight(.bold))
+                                }
+                            }
+                            .foregroundStyle(manager.availableUpdate != nil ? Color.white : Color.nbBrown)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(
+                                manager.availableUpdate != nil ? Color.nbBrown : Color.nbBrown.opacity(0.12),
+                                in: Capsule()
+                            )
+                        }
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     HStack(spacing: 12) {
                         if !macPath.isEmpty && manager.isConnected && !manager.isReadOnly {
@@ -799,11 +851,12 @@ struct ContentView: View {
                     }
 
                     if let update = manager.availableUpdate {
+                        let isSkipped = manager.skippedUpdateVersion?.caseInsensitiveCompare(update.latestVersion) == .orderedSame
                         VStack(alignment: .leading, spacing: 10) {
                             HStack(spacing: 8) {
                                 Image(systemName: "arrow.down.circle.fill")
                                     .foregroundStyle(Color.nbBrown)
-                                Text("v\(update.latestVersion) Available")
+                                Text(isSkipped ? "v\(update.latestVersion) Available (Skipped)" : "v\(update.latestVersion) Available")
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(Color.nbIvory)
                                 Spacer()

@@ -18,6 +18,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import webbrowser
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -35,6 +36,9 @@ from ..core.updater import (
     check_for_updates,
     download_verified_asset,
     launch_windows_updater,
+    normalize_version_str,
+    should_notify_update,
+    should_prompt_update,
     stage_windows_update,
 )
 from ..mac.server import WEB_STATIC_DIR, MacHubServer
@@ -79,6 +83,9 @@ class DesktopSettings:
     auto_mount_finder: bool = True
     minimize_to_tray: bool = True
     run_at_startup: bool = False
+    last_notified_update_version: str = ""
+    dismissed_update_prompt_version: str = ""
+    skipped_update_version: str = ""
     custom_roots: list[CustomRootEntry] = field(default_factory=list)
 
     @classmethod
@@ -113,6 +120,9 @@ class DesktopSettings:
                 auto_mount_finder=bool(raw.get("auto_mount_finder", True)),
                 minimize_to_tray=bool(raw.get("minimize_to_tray", True)),
                 run_at_startup=bool(raw.get("run_at_startup", False)),
+                last_notified_update_version=str(raw.get("last_notified_update_version", "") or ""),
+                dismissed_update_prompt_version=str(raw.get("dismissed_update_prompt_version", "") or ""),
+                skipped_update_version=str(raw.get("skipped_update_version", "") or ""),
                 custom_roots=roots,
             )
         except Exception:
@@ -333,6 +343,8 @@ class HubController:
         self.update_status: Optional[dict[str, Any]] = None
         self.update_error: Optional[str] = None
         self.update_checking: bool = False
+        self.update_last_checked_at: float = 0.0
+        self.update_poll_interval_sec: float = 15.0 * 60.0
         self._startup_update_checked: bool = False
         self._update_check_inflight: bool = False
 
@@ -504,12 +516,63 @@ class HubController:
                 self.update_status = info
                 self.update_error = None
                 self.update_checking = False
+                self.update_last_checked_at = time.monotonic()
             return dict(info)
         except Exception as exc:
             with self._lock:
                 self.update_error = str(exc)
                 self.update_checking = False
+                self.update_last_checked_at = time.monotonic()
             raise
+
+    def mark_update_notified(self, version: str) -> None:
+        clean = normalize_version_str(version)
+        if not clean:
+            return
+        with self._lock:
+            if normalize_version_str(self.settings.last_notified_update_version).lower() == clean.lower():
+                return
+            self.settings.last_notified_update_version = clean
+            self.settings.save(self.state_dir)
+
+    def dismiss_update_prompt(self, version: str, *, skip: bool = False) -> None:
+        clean = normalize_version_str(version)
+        if not clean:
+            return
+        with self._lock:
+            self.settings.dismissed_update_prompt_version = clean
+            if skip:
+                self.settings.skipped_update_version = clean
+            self.settings.save(self.state_dir)
+
+    def clear_update_suppression(self, version: str) -> None:
+        clean = normalize_version_str(version)
+        if not clean:
+            return
+        changed = False
+        with self._lock:
+            if normalize_version_str(self.settings.skipped_update_version).lower() == clean.lower():
+                self.settings.skipped_update_version = ""
+                changed = True
+            if normalize_version_str(self.settings.dismissed_update_prompt_version).lower() == clean.lower():
+                self.settings.dismissed_update_prompt_version = ""
+                changed = True
+            if changed:
+                self.settings.save(self.state_dir)
+
+    def check_updates_if_stale(
+        self,
+        *,
+        min_interval_sec: Optional[float] = None,
+        on_done: Optional[Callable[[Optional[dict[str, Any]], Optional[str]], None]] = None,
+    ) -> bool:
+        interval = self.update_poll_interval_sec if min_interval_sec is None else max(5.0, float(min_interval_sec))
+        with self._lock:
+            if self._update_check_inflight or self.update_checking:
+                return False
+            if self.update_last_checked_at > 0.0 and (time.monotonic() - self.update_last_checked_at) < interval:
+                return False
+        return self.check_updates_async(force=True, on_done=on_done)
 
     def check_updates_async(
         self,
@@ -988,6 +1051,20 @@ def launch_gui() -> None:
     )
     status_pill.pack(side="left", padx=(s(10), 0))
 
+    version_pill = styled_button(
+        title_row,
+        text=f"v{__version__}",
+        command=lambda: open_update_dialog(parent=root, auto_check=True),
+        bg=THEME["charcoal"],
+        fg="#D8CFC4",
+        hover_bg=THEME["charcoal_hover"],
+        font_size=8,
+        bold=False,
+        padx=8,
+        pady=2,
+    )
+    version_pill.pack(side="left", padx=(s(6), 0))
+
     update_pill = styled_button(
         title_row,
         text="",
@@ -1087,6 +1164,33 @@ def launch_gui() -> None:
             target = _default_releases_url()
         webbrowser.open(target)
 
+    def maybe_notify_and_prompt_update() -> None:
+        with controller._lock:
+            upd = dict(controller.update_status) if controller.update_status is not None else None
+            skipped = controller.settings.skipped_update_version
+            last_notified = controller.settings.last_notified_update_version
+            dismissed = controller.settings.dismissed_update_prompt_version
+        if not upd or not upd.get("update_available"):
+            return
+        latest = normalize_version_str(str(upd.get("latest_version") or ""))
+        if not latest:
+            return
+        if should_notify_update(latest, skipped, last_notified):
+            controller.mark_update_notified(latest)
+            ic = tray_icon_ref.get("icon")
+            if ic is not None:
+                try:
+                    ic.notify(
+                        f"NoBorders v{latest} has been released (installed: v{__version__}). Click to update or dismiss.",
+                        f"NoBorders Update Available · v{latest}",
+                    )
+                except Exception:
+                    pass
+        if should_prompt_update(latest, force=False, skipped_version=skipped, dismissed_version=dismissed):
+            existing = update_dialog_ref.get("dlg")
+            if existing is None:
+                open_update_dialog(parent=root, auto_check=False)
+
     def refresh_update_ui() -> None:
         with controller._lock:
             upd = dict(controller.update_status) if controller.update_status is not None else None
@@ -1094,7 +1198,7 @@ def launch_gui() -> None:
             latest = str(upd.get("latest_version") or "").strip().lstrip("vV")
             update_pill.configure(text=f"Update v{latest}" if latest else "Update Available")
             if not update_pill.winfo_ismapped():
-                update_pill.pack(side="left", padx=(s(8), 0), after=status_pill)
+                update_pill.pack(side="left", padx=(s(8), 0), after=version_pill)
         else:
             if update_pill.winfo_ismapped():
                 update_pill.pack_forget()
@@ -1113,16 +1217,26 @@ def launch_gui() -> None:
             except Exception:
                 pass
 
-    def _schedule_update_ui_refresh() -> None:
+    def _schedule_update_ui_refresh(*, notify_user: bool = False) -> None:
+        def _run() -> None:
+            refresh_update_ui()
+            if notify_user:
+                maybe_notify_and_prompt_update()
+
         try:
-            root.after(0, refresh_update_ui)
+            root.after(0, _run)
         except Exception:
             pass
 
-    def trigger_update_check(*, force: bool = False) -> None:
+    def trigger_update_check(*, force: bool = False, clear_suppression: bool = False) -> None:
+        if clear_suppression:
+            with controller._lock:
+                cur_upd = dict(controller.update_status) if controller.update_status is not None else None
+            if cur_upd and cur_upd.get("latest_version"):
+                controller.clear_update_suppression(str(cur_upd["latest_version"]))
         started = controller.check_updates_async(
             force=force,
-            on_done=lambda _info, _err: _schedule_update_ui_refresh(),
+            on_done=lambda _info, _err: _schedule_update_ui_refresh(notify_user=True),
         )
         if started:
             refresh_update_ui()
@@ -1165,6 +1279,14 @@ def launch_gui() -> None:
             "btn_sig": None,
         }
 
+        def dismiss_update_choice(*, skip: bool = False) -> None:
+            with controller._lock:
+                cur_upd = dict(controller.update_status) if controller.update_status is not None else None
+            if cur_upd and cur_upd.get("update_available") and cur_upd.get("latest_version"):
+                controller.dismiss_update_prompt(str(cur_upd["latest_version"]), skip=skip)
+            close_update_dialog()
+            refresh_update_ui()
+
         def close_update_dialog() -> None:
             if install_state["busy"]:
                 return
@@ -1182,8 +1304,8 @@ def launch_gui() -> None:
                 except Exception:
                     pass
 
-        upd_dlg.protocol("WM_DELETE_WINDOW", close_update_dialog)
-        upd_dlg.bind("<Escape>", lambda _e: close_update_dialog())
+        upd_dlg.protocol("WM_DELETE_WINDOW", lambda: dismiss_update_choice(skip=False))
+        upd_dlg.bind("<Escape>", lambda _e: dismiss_update_choice(skip=False))
 
         hdr = tk.Frame(upd_dlg, bg=THEME["ivory"])
         hdr.pack(fill="x", padx=s(18), pady=(s(16), s(10)))
@@ -1458,7 +1580,8 @@ def launch_gui() -> None:
                     note_lbl.configure(text="Checking for updates…", fg=THEME["muted"], bg=THEME["linen"])
 
             can_install = is_frozen and avail and has_asset_url and not install_state["busy"]
-            btn_sig = (install_state["busy"], checking, can_install, notes_url)
+            latest_clean = normalize_version_str(str((upd or {}).get("latest_version") or ""))
+            btn_sig = (install_state["busy"], checking, can_install, avail, latest_clean, notes_url)
             if btn_sig == install_state["btn_sig"]:
                 return
             install_state["btn_sig"] = btn_sig
@@ -1482,8 +1605,8 @@ def launch_gui() -> None:
             if not install_state["busy"] and not checking:
                 styled_button(
                     btn_row,
-                    text="Check Again",
-                    command=lambda: trigger_update_check(force=True),
+                    text="Check for Updates",
+                    command=lambda: trigger_update_check(force=True, clear_suppression=True),
                     bg=THEME["white"],
                     fg=THEME["ink"],
                     hover_bg=THEME["linen_hover"],
@@ -1491,12 +1614,12 @@ def launch_gui() -> None:
                     bold=False,
                     padx=10,
                     pady=5,
-                ).pack(side="left", padx=(s(8), 0))
+                ).pack(side="left", padx=(s(6), 0))
 
             if can_install:
                 styled_button(
                     btn_row,
-                    text="Install & Restart",
+                    text="Update Now",
                     command=do_install_and_restart,
                     bg=THEME["brown"],
                     fg=THEME["white"],
@@ -1507,18 +1630,44 @@ def launch_gui() -> None:
                 ).pack(side="right")
 
             if not install_state["busy"]:
-                styled_button(
-                    btn_row,
-                    text="Close",
-                    command=close_update_dialog,
-                    bg=THEME["obsidian"] if not can_install else THEME["linen"],
-                    fg=THEME["white"] if not can_install else THEME["ink"],
-                    hover_bg=THEME["charcoal_hover"] if not can_install else THEME["linen_hover"],
-                    font_size=9,
-                    bold=not can_install,
-                    padx=12,
-                    pady=5,
-                ).pack(side="right", padx=(0, s(8) if can_install else 0))
+                if avail:
+                    styled_button(
+                        btn_row,
+                        text="Not Now",
+                        command=lambda: dismiss_update_choice(skip=False),
+                        bg=THEME["obsidian"] if not can_install else THEME["linen"],
+                        fg=THEME["white"] if not can_install else THEME["ink"],
+                        hover_bg=THEME["charcoal_hover"] if not can_install else THEME["linen_hover"],
+                        font_size=9,
+                        bold=not can_install,
+                        padx=10,
+                        pady=5,
+                    ).pack(side="right", padx=(0, s(6) if can_install else 0))
+                    styled_button(
+                        btn_row,
+                        text=f"Skip v{latest_clean}" if latest_clean else "Skip Version",
+                        command=lambda: dismiss_update_choice(skip=True),
+                        bg=THEME["linen"],
+                        fg=THEME["muted"],
+                        hover_bg=THEME["linen_hover"],
+                        font_size=9,
+                        bold=False,
+                        padx=9,
+                        pady=5,
+                    ).pack(side="right", padx=(0, s(6)))
+                else:
+                    styled_button(
+                        btn_row,
+                        text="Close",
+                        command=close_update_dialog,
+                        bg=THEME["obsidian"],
+                        fg=THEME["white"],
+                        hover_bg=THEME["charcoal_hover"],
+                        font_size=9,
+                        bold=True,
+                        padx=12,
+                        pady=5,
+                    ).pack(side="right")
 
         update_dialog_ref["dlg"] = upd_dlg
         update_dialog_ref["refresh"] = render_update_dialog
@@ -1789,8 +1938,11 @@ def launch_gui() -> None:
         )
         settings_upd_lbl.pack(anchor="w")
 
+        upd_btn_row = tk.Frame(upd_card, bg=THEME["white"])
+        upd_btn_row.pack(side="right", padx=(s(8), 0))
+
         settings_upd_btn = styled_button(
-            upd_card,
+            upd_btn_row,
             text="Check for Updates",
             command=lambda: open_update_dialog(parent=dlg, auto_check=True),
             bg=THEME["obsidian"],
@@ -1800,7 +1952,20 @@ def launch_gui() -> None:
             padx=10,
             pady=5,
         )
-        settings_upd_btn.pack(side="right", padx=(s(8), 0))
+        settings_upd_btn.pack(side="left")
+
+        settings_recheck_btn = styled_button(
+            upd_btn_row,
+            text="Check Again",
+            command=lambda: trigger_update_check(force=True, clear_suppression=True),
+            bg=THEME["linen"],
+            fg=THEME["ink"],
+            hover_bg=THEME["linen_hover"],
+            font_size=9,
+            bold=False,
+            padx=9,
+            pady=5,
+        )
 
         def refresh_settings_update_row() -> None:
             if not dlg.winfo_exists():
@@ -1809,26 +1974,36 @@ def launch_gui() -> None:
             with controller._lock:
                 upd = dict(controller.update_status) if controller.update_status is not None else None
                 checking = controller.update_checking
+                skipped = controller.settings.skipped_update_version
             if checking:
-                settings_upd_lbl.configure(text="Checking for updates…", fg=THEME["muted"])
+                settings_upd_lbl.configure(text=f"Installed v{__version__} · Checking for updates…", fg=THEME["muted"])
                 settings_upd_btn.configure(text="Checking…")
+                if settings_recheck_btn.winfo_ismapped():
+                    settings_recheck_btn.pack_forget()
             elif upd and upd.get("update_available"):
                 latest = str(upd.get("latest_version") or "").strip().lstrip("vV")
                 lbl_txt = f"Update v{latest}" if latest else "Update Available"
-                settings_upd_lbl.configure(text=f"New version {upd.get('tag', lbl_txt)} available", fg=THEME["brown"])
+                skip_note = " (skipped)" if latest and skipped.lower() == latest.lower() else ""
+                settings_upd_lbl.configure(text=f"New version {upd.get('tag', lbl_txt)} available{skip_note}", fg=THEME["brown"])
                 settings_upd_btn.configure(text=lbl_txt, bg=THEME["brown"], activebackground=THEME["brown_hover"])
                 settings_upd_btn.bind("<Enter>", lambda _e: settings_upd_btn.configure(bg=THEME["brown_hover"]))
                 settings_upd_btn.bind("<Leave>", lambda _e: settings_upd_btn.configure(bg=THEME["brown"]))
+                if not settings_recheck_btn.winfo_ismapped():
+                    settings_recheck_btn.pack(side="left", padx=(s(6), 0))
             elif upd is not None:
                 settings_upd_lbl.configure(text=f"Up to date ({upd.get('tag', 'v' + __version__)})", fg=THEME["green"])
                 settings_upd_btn.configure(text="Check for Updates", bg=THEME["obsidian"], activebackground=THEME["charcoal_hover"])
                 settings_upd_btn.bind("<Enter>", lambda _e: settings_upd_btn.configure(bg=THEME["charcoal_hover"]))
                 settings_upd_btn.bind("<Leave>", lambda _e: settings_upd_btn.configure(bg=THEME["obsidian"]))
+                if settings_recheck_btn.winfo_ismapped():
+                    settings_recheck_btn.pack_forget()
             else:
-                settings_upd_lbl.configure(text="Check GitHub Releases for updates", fg=THEME["muted"])
+                settings_upd_lbl.configure(text=f"Installed v{__version__} · Check GitHub Releases", fg=THEME["muted"])
                 settings_upd_btn.configure(text="Check for Updates", bg=THEME["obsidian"], activebackground=THEME["charcoal_hover"])
                 settings_upd_btn.bind("<Enter>", lambda _e: settings_upd_btn.configure(bg=THEME["charcoal_hover"]))
                 settings_upd_btn.bind("<Leave>", lambda _e: settings_upd_btn.configure(bg=THEME["obsidian"]))
+                if settings_recheck_btn.winfo_ismapped():
+                    settings_recheck_btn.pack_forget()
 
         settings_update_refresh_ref["fn"] = refresh_settings_update_row
         refresh_settings_update_row()
@@ -3075,14 +3250,27 @@ def launch_gui() -> None:
 
         menu = pystray.Menu(
             pystray.MenuItem("Open NoBorders", lambda _i, _m: root.after(0, restore_window), default=True),
+            pystray.MenuItem(
+                f"Check for Updates (v{__version__})",
+                lambda _i, _m: root.after(0, lambda: (restore_window(), open_update_dialog(parent=root, auto_check=True))),
+            ),
             pystray.MenuItem("Copy Pairing PIN", lambda _i, _m: root.after(0, copy_pin)),
             pystray.MenuItem("Quit NoBorders", lambda _i, _m: root.after(0, quit_app)),
         )
-        icon = pystray.Icon("NoBorders", build_app_icon_image(64), "NoBorders Hub", menu)
+        icon = pystray.Icon("NoBorders", build_app_icon_image(64), f"NoBorders Hub v{__version__}", menu)
         tray_icon_ref["icon"] = icon
         threading.Thread(target=icon.run, name="noborders-tray", daemon=True).start()
 
     setup_tray()
+
+    def periodic_update_poll() -> None:
+        controller.check_updates_if_stale(
+            on_done=lambda _info, _err: _schedule_update_ui_refresh(notify_user=True),
+        )
+        try:
+            root.after(int(controller.update_poll_interval_sec * 1000), periodic_update_poll)
+        except Exception:
+            pass
 
     def on_close() -> None:
         if controller.settings.minimize_to_tray and tray_icon_ref.get("icon") is not None:
@@ -3093,6 +3281,7 @@ def launch_gui() -> None:
     root.protocol("WM_DELETE_WINDOW", on_close)
     refresh_ui_now()
     root.after(700, tick)
+    root.after(int(controller.update_poll_interval_sec * 1000), periodic_update_poll)
     root.mainloop()
 
 

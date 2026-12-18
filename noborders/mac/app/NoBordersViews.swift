@@ -90,6 +90,28 @@ struct NoBordersMainView: View {
         .sheet(isPresented: $ui.showingFoldersSheet) {
             sharedFoldersSheet
         }
+        .alert("Update Available · v\(client.latestVersion ?? "")", isPresented: $client.updatePromptPending) {
+            Button("Update Now") {
+                client.dismissUpdatePrompt(skipVersion: false)
+                Task { await client.installAvailableUpdate() }
+            }
+            if let notesStr = client.latestReleaseNotesUrl, let notesURL = URL(string: notesStr) {
+                Button("Release Notes") {
+                    client.dismissUpdatePrompt(skipVersion: false)
+                    NSWorkspace.shared.open(notesURL)
+                }
+            }
+            if let latest = client.latestVersion {
+                Button("Skip v\(latest)") {
+                    client.dismissUpdatePrompt(skipVersion: true)
+                }
+            }
+            Button("Not Now", role: .cancel) {
+                client.dismissUpdatePrompt(skipVersion: false)
+            }
+        } message: {
+            Text("Installed: v\(client.currentAppVersion)\nNew release: v\(client.latestVersion ?? "")\n\nWould you like to download and install this update now? Updating is optional.")
+        }
     }
 
     private var topBar: some View {
@@ -97,9 +119,28 @@ struct NoBordersMainView: View {
             NBMarkView(size: 34)
 
             VStack(alignment: .leading, spacing: 1) {
-                Text("NoBorders")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(NBTheme.white)
+                HStack(spacing: 6) {
+                    Text("NoBorders")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(NBTheme.white)
+                    Button {
+                        if client.updateAvailable && !client.updateDownloading {
+                            client.openUpdatePrompt()
+                        } else {
+                            Task { await client.checkForUpdates(userInitiated: true) }
+                        }
+                    } label: {
+                        Text("v\(client.currentAppVersion)")
+                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(NBTheme.brownLight)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(NBTheme.charcoal)
+                            .clipShape(RoundedRectangle(cornerRadius: 5))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Installed v\(client.currentAppVersion) — click to check for updates")
+                }
                 Text(statusSubtitle)
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(NBTheme.brownLight)
@@ -117,7 +158,7 @@ struct NoBordersMainView: View {
                     )
                 } else if client.updateAvailable, let latest = client.latestVersion {
                     Button {
-                        Task { await client.installAvailableUpdate() }
+                        client.openUpdatePrompt()
                     } label: {
                         Label("Update v\(latest)", systemImage: "arrow.down.circle.fill")
                     }
@@ -624,11 +665,16 @@ struct NoBordersMainView: View {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
-                        Text("NoBorders v\(client.currentAppVersion)")
+                        Text("Installed: v\(client.currentAppVersion)")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(NBTheme.ink)
                         if client.updateAvailable, let latest = client.latestVersion, !client.updateDownloading {
-                            NBBadgePill("v\(latest) available", fg: NBTheme.brown, bg: NBTheme.brownSoft)
+                            let isSkipped = client.skippedUpdateVersion?.caseInsensitiveCompare(latest) == .orderedSame
+                            NBBadgePill(
+                                isSkipped ? "v\(latest) skipped" : "v\(latest) available",
+                                fg: NBTheme.brown,
+                                bg: NBTheme.brownSoft
+                            )
                         }
                     }
                     Text(updateSubtitleText)
@@ -648,18 +694,19 @@ struct NoBordersMainView: View {
                                 .foregroundStyle(NBTheme.brown)
                         }
                     }
-                } else if client.updateAvailable, let latest = client.latestVersion {
-                    if let notesStr = client.latestReleaseNotesUrl, let notesURL = URL(string: notesStr) {
-                        Button("Notes") {
-                            NSWorkspace.shared.open(notesURL)
-                        }
-                        .buttonStyle(NBActionButtonStyle(variant: .outline, compact: true))
-                    }
-                    Button("Update to v\(latest)") {
-                        Task { await client.installAvailableUpdate() }
-                    }
-                    .buttonStyle(NBActionButtonStyle(variant: .brown, compact: true))
                 } else {
+                    if client.updateAvailable, let latest = client.latestVersion {
+                        if let notesStr = client.latestReleaseNotesUrl, let notesURL = URL(string: notesStr) {
+                            Button("Notes") {
+                                NSWorkspace.shared.open(notesURL)
+                            }
+                            .buttonStyle(NBActionButtonStyle(variant: .outline, compact: true))
+                        }
+                        Button("Update to v\(latest)") {
+                            Task { await client.installAvailableUpdate() }
+                        }
+                        .buttonStyle(NBActionButtonStyle(variant: .brown, compact: true))
+                    }
                     Button(client.updateChecking ? "Checking…" : "Check Updates") {
                         Task { await client.checkForUpdates(userInitiated: true) }
                     }

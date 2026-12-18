@@ -3,6 +3,7 @@ import Combine
 import CoreImage
 import CryptoKit
 import Foundation
+import UserNotifications
 
 struct SavedRoot: Codable, Identifiable, Equatable {
     let id: String
@@ -205,6 +206,8 @@ final class NoBordersHubClient: ObservableObject {
     @Published var updateDownloading: Bool = false
     @Published var updateProgress: Double = 0.0
     @Published var updateStatusText: String? = nil
+    @Published var updatePromptPending: Bool = false
+    @Published var skippedUpdateVersion: String? = nil
 
     let hubPort: Int
     private var adminToken: String? = nil
@@ -213,11 +216,16 @@ final class NoBordersHubClient: ObservableObject {
     private var wsTask: URLSessionWebSocketTask? = nil
     private var wsReconnectTask: Task<Void, Never>? = nil
     private var toastClearTask: Task<Void, Never>? = nil
+    private var backgroundUpdateLoopTask: Task<Void, Never>? = nil
     private var didScheduleAutoUpdateCheck = false
     private var isShuttingDown = false
 
     private let lastUpdateCheckDefaultsKey = "noborders.lastUpdateCheckAt"
-    private let autoUpdateIntervalSeconds: TimeInterval = 4 * 60 * 60
+    private let lastNotifiedUpdateDefaultsKey = "noborders.lastNotifiedUpdateVersion"
+    private let dismissedUpdatePromptDefaultsKey = "noborders.dismissedUpdatePromptVersion"
+    private let skippedUpdateDefaultsKey = "noborders.skippedUpdateVersion"
+    private let autoUpdateIntervalSeconds: TimeInterval = 15 * 60
+    private let foregroundUpdateStaleSeconds: TimeInterval = 5 * 60
     private let defaultManifestURL = "https://github.com/devshub37/NoBorders/releases/latest/download/noborders-release.json"
     private let defaultReleasesAPIURL = "https://api.github.com/repos/devshub37/NoBorders/releases/latest"
 
@@ -248,12 +256,12 @@ final class NoBordersHubClient: ObservableObject {
     }
 
     var currentAppVersion: String {
-        let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.3.2"
+        let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.3.3"
         let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleaned.hasPrefix("v") || cleaned.hasPrefix("V") {
             return String(cleaned.dropFirst())
         }
-        return cleaned.isEmpty ? "0.3.2" : cleaned
+        return cleaned.isEmpty ? "0.3.3" : cleaned
     }
 
     init(port: Int = 8765) {
@@ -262,6 +270,9 @@ final class NoBordersHubClient: ObservableObject {
         loadSettings()
         self.autoMountFinder = settings.autoMountFinder
         self.launchAtLogin = FileManager.default.fileExists(atPath: launchAgentURL.path)
+        let savedSkipped = UserDefaults.standard.string(forKey: skippedUpdateDefaultsKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.skippedUpdateVersion = (savedSkipped?.isEmpty == false) ? savedSkipped : nil
     }
 
     func start() {
@@ -995,22 +1006,91 @@ final class NoBordersHubClient: ObservableObject {
 
     // MARK: - In-App Self-Update (Option A)
 
+    private var isRunningAsAppBundle: Bool {
+        Bundle.main.bundleIdentifier != nil && Bundle.main.bundleURL.pathExtension == "app"
+    }
+
+    private func postUpdateAvailableNotification(latestVersion: String) {
+        NSApp.requestUserAttention(.informationalRequest)
+        guard isRunningAsAppBundle else { return }
+        let center = UNUserNotificationCenter.current()
+        let content = UNMutableNotificationContent()
+        content.title = "NoBorders v\(latestVersion) Available"
+        content.body = "Installed: v\(currentAppVersion). Click to choose whether to update."
+        content.sound = .default
+        content.userInfo = ["noborders_open_update_prompt": true]
+
+        let req = UNNotificationRequest(
+            identifier: "noborders.update.\(latestVersion)",
+            content: content,
+            trigger: nil
+        )
+        center.getNotificationSettings { settings in
+            switch settings.authorizationStatus {
+            case .authorized, .provisional, .ephemeral:
+                center.add(req, withCompletionHandler: nil)
+            case .notDetermined:
+                center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
+                    if granted {
+                        center.add(req, withCompletionHandler: nil)
+                    }
+                }
+            default:
+                break
+            }
+        }
+    }
+
+    func checkForUpdatesIfStale() {
+        let lastCheck = UserDefaults.standard.double(forKey: lastUpdateCheckDefaultsKey)
+        let now = Date().timeIntervalSince1970
+        if lastCheck > 0 && (now - lastCheck) < foregroundUpdateStaleSeconds {
+            return
+        }
+        Task { [weak self] in
+            await self?.checkForUpdates(userInitiated: false)
+        }
+    }
+
+    func openUpdatePrompt() {
+        guard updateAvailable, !updateDownloading, latestVersion != nil else { return }
+        updatePromptPending = true
+    }
+
+    func dismissUpdatePrompt(skipVersion: Bool = false) {
+        updatePromptPending = false
+        if let latest = latestVersion?.trimmingCharacters(in: .whitespacesAndNewlines), !latest.isEmpty {
+            UserDefaults.standard.set(latest, forKey: dismissedUpdatePromptDefaultsKey)
+            if skipVersion {
+                UserDefaults.standard.set(latest, forKey: skippedUpdateDefaultsKey)
+                skippedUpdateVersion = latest
+            }
+        }
+    }
+
     private func scheduleBackgroundUpdateCheck() {
         guard !didScheduleAutoUpdateCheck else { return }
         didScheduleAutoUpdateCheck = true
 
-        let envOverride = (ProcessInfo.processInfo.environment["NOBORDERS_UPDATE_MANIFEST_URL"] ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let lastCheck = UserDefaults.standard.double(forKey: lastUpdateCheckDefaultsKey)
-        let now = Date().timeIntervalSince1970
-        if envOverride.isEmpty && lastCheck > 0 && (now - lastCheck) < autoUpdateIntervalSeconds {
-            return
-        }
-
-        Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
+        backgroundUpdateLoopTask?.cancel()
+        backgroundUpdateLoopTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
             guard let self, !Task.isCancelled else { return }
-            await self.checkForUpdates(userInitiated: false)
+
+            let envOverride = (ProcessInfo.processInfo.environment["NOBORDERS_UPDATE_MANIFEST_URL"] ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let lastCheck = UserDefaults.standard.double(forKey: self.lastUpdateCheckDefaultsKey)
+            let now = Date().timeIntervalSince1970
+            if !envOverride.isEmpty || lastCheck == 0 || (now - lastCheck) >= self.foregroundUpdateStaleSeconds {
+                await self.checkForUpdates(userInitiated: false)
+            }
+
+            let pollNs = UInt64(self.autoUpdateIntervalSeconds * 1_000_000_000)
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: pollNs)
+                if Task.isCancelled { break }
+                await self.checkForUpdates(userInitiated: false)
+            }
         }
     }
 
@@ -1042,8 +1122,9 @@ final class NoBordersHubClient: ObservableObject {
         do {
             let candidate = try await fetchLatestRelease(manifestURLString: manifestURLString, apiURLString: apiURLString)
             let newer = Self.isNewerVersion(current: currentAppVersion, candidate: candidate.version)
+            let cleanCandidate = candidate.version.trimmingCharacters(in: .whitespacesAndNewlines)
 
-            latestVersion = candidate.version
+            latestVersion = cleanCandidate
             latestReleaseNotesUrl = candidate.releaseNotesUrl
 
             if newer {
@@ -1051,23 +1132,52 @@ final class NoBordersHubClient: ObservableObject {
                     latestMacAssetUrl = validated.absoluteString
                     latestMacAssetSha256 = candidate.macAssetSha256
                     updateAvailable = true
-                    updateStatusText = "Update available: v\(candidate.version)"
+                    updateStatusText = "Update available: v\(cleanCandidate)"
+
+                    let defaults = UserDefaults.standard
+                    var skipped = defaults.string(forKey: skippedUpdateDefaultsKey)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    var dismissed = defaults.string(forKey: dismissedUpdatePromptDefaultsKey)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let lastNotified = defaults.string(forKey: lastNotifiedUpdateDefaultsKey)?.trimmingCharacters(in: .whitespacesAndNewlines)
+
                     if userInitiated {
-                        showToast("NoBorders v\(candidate.version) is available")
+                        if skipped?.caseInsensitiveCompare(cleanCandidate) == .orderedSame {
+                            defaults.removeObject(forKey: skippedUpdateDefaultsKey)
+                            skipped = nil
+                            skippedUpdateVersion = nil
+                        }
+                        if dismissed?.caseInsensitiveCompare(cleanCandidate) == .orderedSame {
+                            defaults.removeObject(forKey: dismissedUpdatePromptDefaultsKey)
+                            dismissed = nil
+                        }
+                        showToast("NoBorders v\(cleanCandidate) is available")
+                        updatePromptPending = true
+                    } else {
+                        let isSkipped = skipped?.caseInsensitiveCompare(cleanCandidate) == .orderedSame
+                        let isDismissed = dismissed?.caseInsensitiveCompare(cleanCandidate) == .orderedSame
+                        let isNotified = lastNotified?.caseInsensitiveCompare(cleanCandidate) == .orderedSame
+                        if !isSkipped && !isNotified {
+                            postUpdateAvailableNotification(latestVersion: cleanCandidate)
+                            defaults.set(cleanCandidate, forKey: lastNotifiedUpdateDefaultsKey)
+                        }
+                        if !isSkipped && !isDismissed {
+                            updatePromptPending = true
+                        }
                     }
                 } else {
                     latestMacAssetUrl = nil
                     latestMacAssetSha256 = nil
                     updateAvailable = false
-                    updateStatusText = "v\(candidate.version) macOS package not published yet"
+                    updatePromptPending = false
+                    updateStatusText = "v\(cleanCandidate) macOS package not published yet"
                     if userInitiated {
-                        showToast("v\(candidate.version) has no macOS zip attached yet")
+                        showToast("v\(cleanCandidate) has no macOS zip attached yet")
                     }
                 }
             } else {
                 latestMacAssetUrl = nil
                 latestMacAssetSha256 = nil
                 updateAvailable = false
+                updatePromptPending = false
                 updateStatusText = "Up to date (v\(currentAppVersion))"
                 if userInitiated {
                     showToast("NoBorders v\(currentAppVersion) is up to date")

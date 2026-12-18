@@ -53,7 +53,7 @@ SWIFT_FILES=(
   "$ROOT_DIR/noborders/mac/app/NoBordersViews.swift"
   "$ROOT_DIR/noborders/mac/app/NoBordersAppMain.swift"
 )
-SWIFT_FRAMEWORKS=(-framework AppKit -framework SwiftUI -framework CoreImage -framework Combine)
+SWIFT_FRAMEWORKS=(-framework AppKit -framework SwiftUI -framework CoreImage -framework Combine -framework UserNotifications)
 if command -v lipo >/dev/null 2>&1 \
   && swiftc -O -parse-as-library -target "arm64-apple-macos13.0" "${SWIFT_FRAMEWORKS[@]}" "${SWIFT_FILES[@]}" -o "$MACOS_DIR/NoBorders-arm64" 2>/dev/null \
   && swiftc -O -parse-as-library -target "x86_64-apple-macos13.0" "${SWIFT_FRAMEWORKS[@]}" "${SWIFT_FILES[@]}" -o "$MACOS_DIR/NoBorders-x86_64" 2>/dev/null; then
@@ -71,7 +71,7 @@ fi
 
 RAW_VERSION="${NOBORDERS_VERSION_NAME:-}"
 if [[ -z "$RAW_VERSION" ]]; then
-  RAW_VERSION="$(.venv/bin/python -c "import re, pathlib; m=re.search(r'^version\\s*=\\s*\"([^\"]+)\"', pathlib.Path('pyproject.toml').read_text(), re.M); print(m.group(1) if m else '0.3.2')")"
+  RAW_VERSION="$(.venv/bin/python -c "import re, pathlib; m=re.search(r'^version\\s*=\\s*\"([^\"]+)\"', pathlib.Path('pyproject.toml').read_text(), re.M); print(m.group(1) if m else '0.3.3')")"
 fi
 APP_VERSION="${RAW_VERSION#v}"
 APP_VERSION="${APP_VERSION#V}"

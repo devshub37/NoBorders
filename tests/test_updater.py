@@ -27,11 +27,13 @@ from noborders.core.updater import (
     is_newer_version,
     parse_version_tuple,
     safe_extract_zip,
+    should_notify_update,
+    should_prompt_update,
     stage_windows_update,
     validate_update_url,
 )
 from noborders.mac.server import MacHubServer
-from noborders.windows.app import HubController
+from noborders.windows.app import DesktopSettings, HubController
 
 
 def _make_zip_bytes(entries: dict[str, bytes]) -> bytes:
@@ -639,6 +641,86 @@ async def test_hub_controller_update_check_throttle_and_stage(tmp_path: Path, mo
         assert ps_script.is_file()
         assert launched == [ps_script]
         assert (ctrl.state_dir / "desktop_settings.json").read_text(encoding="utf-8") == '{"keep": true}'
+    finally:
+        await asyncio.to_thread(ctrl.stop)
+        await runner.cleanup()
+
+
+def test_update_notification_and_user_choice_persistence(tmp_path: Path):
+    assert should_notify_update("0.3.3", "", "") is True
+    assert should_notify_update("0.3.3", "", "v0.3.3") is False
+    assert should_notify_update("0.3.3", "0.3.3", "") is False
+    assert should_notify_update("0.3.4", "0.3.3", "0.3.3") is True
+
+    assert should_prompt_update("0.3.3", force=False, skipped_version="", dismissed_version="") is True
+    assert should_prompt_update("0.3.3", force=False, skipped_version="", dismissed_version="0.3.3") is False
+    assert should_prompt_update("0.3.3", force=False, skipped_version="0.3.3", dismissed_version="") is False
+    assert should_prompt_update("0.3.3", force=True, skipped_version="0.3.3", dismissed_version="0.3.3") is True
+    assert should_prompt_update("0.3.4", force=False, skipped_version="0.3.3", dismissed_version="0.3.3") is True
+
+    state_dir = tmp_path / "prefs"
+    ctrl = HubController(
+        state_dir=state_dir,
+        port=0,
+        tls_port=-1,
+        webdav_port=-1,
+        enable_bonjour=False,
+    )
+    ctrl.mark_update_notified("v0.3.3")
+    ctrl.dismiss_update_prompt("0.3.3", skip=False)
+    reloaded = DesktopSettings.load(state_dir)
+    assert reloaded.last_notified_update_version == "0.3.3"
+    assert reloaded.dismissed_update_prompt_version == "0.3.3"
+    assert reloaded.skipped_update_version == ""
+
+    ctrl.dismiss_update_prompt("0.3.3", skip=True)
+    reloaded2 = DesktopSettings.load(state_dir)
+    assert reloaded2.skipped_update_version == "0.3.3"
+
+    ctrl.clear_update_suppression("0.3.3")
+    reloaded3 = DesktopSettings.load(state_dir)
+    assert reloaded3.skipped_update_version == ""
+    assert reloaded3.dismissed_update_prompt_version == ""
+
+
+async def test_hub_controller_periodic_stale_update_check(tmp_path: Path):
+    runner, base = await _start_ephemeral_server(
+        {
+            "/noborders-release.json": (
+                200,
+                {
+                    "schema": 1,
+                    "version": "9.9.9",
+                    "tag": "v9.9.9",
+                    "release_notes_url": "https://github.com/devshub37/NoBorders/releases/tag/v9.9.9",
+                    "assets": {},
+                },
+                "application/json",
+            ),
+        }
+    )
+    ctrl = HubController(
+        state_dir=tmp_path / "win_stale",
+        port=0,
+        tls_port=-1,
+        webdav_port=-1,
+        enable_bonjour=False,
+    )
+    await asyncio.to_thread(ctrl.start)
+    try:
+        # Recent check within interval does not re-check automatically
+        ctrl.update_last_checked_at = 10_000_000_000.0
+        assert ctrl.check_updates_if_stale(min_interval_sec=900.0) is False
+
+        # Manual check resets timestamp and succeeds, then aged timestamp allows stale re-check
+        info = await asyncio.to_thread(
+            ctrl.check_updates,
+            force=True,
+            manifest_url=f"{base}/noborders-release.json",
+            api_url=f"{base}/missing-api",
+        )
+        assert info["update_available"] is True
+        assert ctrl.update_last_checked_at > 0.0
     finally:
         await asyncio.to_thread(ctrl.stop)
         await runner.cleanup()

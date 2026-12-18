@@ -1,9 +1,10 @@
 import AppKit
 import Combine
 import SwiftUI
+import UserNotifications
 
 @MainActor
-final class NoBordersAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class NoBordersAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate {
     private let client = NoBordersHubClient()
     private let uiState = NoBordersUIState()
     private var mainWindow: NSWindow?
@@ -31,6 +32,9 @@ final class NoBordersAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         setupMenuBar()
         setupObservers()
         setupSignalHandlers()
+        if Bundle.main.bundleIdentifier != nil && Bundle.main.bundleURL.pathExtension == "app" {
+            UNUserNotificationCenter.current().delegate = self
+        }
         client.start()
 
         if !startInBackground {
@@ -54,7 +58,37 @@ final class NoBordersAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         showMainWindow()
+        client.checkForUpdatesIfStale()
         return true
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        client.checkForUpdatesIfStale()
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        return [.banner, .sound]
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse
+    ) async {
+        let userInfo = response.notification.request.content.userInfo
+        let isUpdatePrompt = (userInfo["noborders_open_update_prompt"] as? Bool) == true
+        await MainActor.run {
+            self.showMainWindow()
+            if isUpdatePrompt {
+                if self.client.updateAvailable {
+                    self.client.openUpdatePrompt()
+                } else {
+                    Task { await self.client.checkForUpdates(userInitiated: true) }
+                }
+            }
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -234,17 +268,17 @@ final class NoBordersAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
                 : "Installing Update \(ver)…"
             updateNoticeItem.isHidden = false
             updateNoticeItem.isEnabled = false
-            checkUpdatesItem.title = "Check for Updates…"
+            checkUpdatesItem.title = "Check for Updates… (v\(client.currentAppVersion))"
             checkUpdatesItem.isEnabled = false
         } else if client.updateAvailable, let latest = client.latestVersion {
-            updateNoticeItem.title = "Update Available: v\(latest) — Install…"
+            updateNoticeItem.title = "Update Available: v\(latest) — Choose…"
             updateNoticeItem.isHidden = false
             updateNoticeItem.isEnabled = true
-            checkUpdatesItem.title = client.updateChecking ? "Checking for Updates…" : "Check for Updates…"
+            checkUpdatesItem.title = client.updateChecking ? "Checking for Updates…" : "Check for Updates… (v\(client.currentAppVersion))"
             checkUpdatesItem.isEnabled = !client.updateChecking
         } else {
             updateNoticeItem.isHidden = true
-            checkUpdatesItem.title = client.updateChecking ? "Checking for Updates…" : "Check for Updates…"
+            checkUpdatesItem.title = client.updateChecking ? "Checking for Updates…" : "Check for Updates… (v\(client.currentAppVersion))"
             checkUpdatesItem.isEnabled = !client.updateChecking
         }
     }
@@ -282,12 +316,13 @@ final class NoBordersAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     }
 
     @objc private func checkForUpdates() {
+        showMainWindow()
         Task { await client.checkForUpdates(userInitiated: true) }
     }
 
     @objc private func installUpdate() {
         showMainWindow()
-        Task { await client.installAvailableUpdate() }
+        client.openUpdatePrompt()
     }
 
     @objc private func quitApp() {

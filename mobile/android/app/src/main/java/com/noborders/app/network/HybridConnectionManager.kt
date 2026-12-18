@@ -1,5 +1,10 @@
 package com.noborders.app.network
 
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -21,10 +26,12 @@ import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Base64
 import android.util.LruCache
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.noborders.app.crypto.CryptoManager
 import com.noborders.app.storage.StorageRpcException
 import com.noborders.app.storage.StorageRpcHandler
+import com.noborders.app.ui.MainActivity
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -106,6 +113,8 @@ data class AppUpdateState(
     val downloading: Boolean = false,
     val progress: Float = 0f,
     val readyApkPath: String? = null,
+    val skippedVersion: String? = null,
+    val promptPending: Boolean = false,
     val statusMessage: String? = null,
     val errorMessage: String? = null
 )
@@ -138,6 +147,81 @@ class HybridConnectionManager private constructor(private val context: Context) 
             "https://api.github.com/repos/devshub37/NoBorders/releases/latest"
         private const val UPDATE_CACHE_DIR = "updates"
         private const val UPDATE_APK_FILENAME = "NoBorders-update.apk"
+        const val EXTRA_OPEN_UPDATE_PROMPT = "noborders_open_update_prompt"
+        private const val KEY_LAST_NOTIFIED_UPDATE_VER = "last_notified_update_version"
+        private const val KEY_DISMISSED_UPDATE_PROMPT_VER = "dismissed_update_prompt_version"
+        private const val KEY_SKIPPED_UPDATE_VER = "skipped_update_version"
+        private const val KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms"
+        private const val UPDATE_POLL_INTERVAL_MS = 15L * 60L * 1000L
+        private const val UPDATE_FOREGROUND_STALE_MS = 5L * 60L * 1000L
+        private const val UPDATE_CHANNEL_ID = "noborders_updates"
+        private const val UPDATE_NOTIFICATION_ID = 4202
+
+        internal fun parseSemverParts(raw: String): Pair<List<Int>, String> {
+            val cleaned = raw.trim().removePrefix("v").removePrefix("V").trim()
+            if (cleaned.isEmpty()) return listOf(0, 0, 0) to ""
+            val dashIdx = cleaned.indexOf('-')
+            val core = if (dashIdx >= 0) cleaned.substring(0, dashIdx) else cleaned
+            val pre = if (dashIdx >= 0) cleaned.substring(dashIdx + 1).trim().lowercase(Locale.ROOT) else ""
+            val numRegex = Regex("^(\\d+)")
+            val nums = core.split('.').map { seg ->
+                numRegex.find(seg.trim())?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            }.toMutableList()
+            while (nums.size < 3) nums.add(0)
+            return nums to pre
+        }
+
+        internal fun isNewerVersion(current: String, candidate: String): Boolean {
+            val cleanCand = candidate.trim().removePrefix("v").removePrefix("V").trim()
+            if (cleanCand.isEmpty()) return false
+            val (curNums, curPre) = parseSemverParts(current)
+            val (candNums, candPre) = parseSemverParts(cleanCand)
+            val count = maxOf(curNums.size, candNums.size)
+            for (i in 0 until count) {
+                val curPart = curNums.getOrElse(i) { 0 }
+                val candPart = candNums.getOrElse(i) { 0 }
+                if (candPart != curPart) {
+                    return candPart > curPart
+                }
+            }
+            if (curPre.isNotEmpty() && candPre.isEmpty()) return true
+            if (curPre.isEmpty() && candPre.isNotEmpty()) return false
+            return candPre > curPre
+        }
+
+        internal fun shouldNotifyUpdate(
+            latestVersion: String,
+            skippedVersion: String?,
+            lastNotifiedVersion: String?
+        ): Boolean {
+            val clean = latestVersion.trim()
+            if (clean.isEmpty()) return false
+            if (!skippedVersion.isNullOrBlank() && skippedVersion.trim().equals(clean, ignoreCase = true)) {
+                return false
+            }
+            if (!lastNotifiedVersion.isNullOrBlank() && lastNotifiedVersion.trim().equals(clean, ignoreCase = true)) {
+                return false
+            }
+            return true
+        }
+
+        internal fun shouldSurfaceUpdateDialog(
+            latestVersion: String,
+            force: Boolean,
+            skippedVersion: String?,
+            dismissedPromptVersion: String?
+        ): Boolean {
+            val clean = latestVersion.trim()
+            if (clean.isEmpty()) return false
+            if (force) return true
+            if (!skippedVersion.isNullOrBlank() && skippedVersion.trim().equals(clean, ignoreCase = true)) {
+                return false
+            }
+            if (!dismissedPromptVersion.isNullOrBlank() && dismissedPromptVersion.trim().equals(clean, ignoreCase = true)) {
+                return false
+            }
+            return true
+        }
 
         @Volatile private var instance: HybridConnectionManager? = null
         fun get(context: Context): HybridConnectionManager =
@@ -308,7 +392,10 @@ class HybridConnectionManager private constructor(private val context: Context) 
         _state.value = loadInitialState()
         scope.launch {
             delay(2000L)
-            runCatching { checkForAppUpdate(force = false) }
+            while (isActive) {
+                runCatching { checkForAppUpdate(force = false) }
+                delay(UPDATE_POLL_INTERVAL_MS)
+            }
         }
     }
 
@@ -2534,7 +2621,99 @@ class HybridConnectionManager private constructor(private val context: Context) 
 
     private fun createInitialUpdateState(): AppUpdateState {
         val (ver, code) = readCurrentAppVersion()
-        return AppUpdateState(currentVersion = ver, currentVersionCode = code)
+        val skipped = prefs.getString(KEY_SKIPPED_UPDATE_VER, null)?.trim()?.ifBlank { null }
+        return AppUpdateState(
+            currentVersion = ver,
+            currentVersionCode = code,
+            skippedVersion = skipped
+        )
+    }
+
+    fun checkForAppUpdateIfStale(minIntervalMs: Long = UPDATE_FOREGROUND_STALE_MS) {
+        val now = System.currentTimeMillis()
+        val lastMs = prefs.getLong(KEY_LAST_UPDATE_CHECK_MS, 0L)
+        if (now - lastMs < minIntervalMs) return
+        scope.launch {
+            runCatching { checkForAppUpdate(force = false) }
+        }
+    }
+
+    fun openUpdatePrompt() {
+        val cur = _updateState.value
+        if (cur.updateAvailable && !cur.latestVersion.isNullOrBlank()) {
+            _updateState.value = cur.copy(promptPending = true)
+        }
+    }
+
+    fun dismissUpdatePrompt(skipVersion: Boolean = false) {
+        val cur = _updateState.value
+        val latest = cur.latestVersion?.trim()?.ifBlank { null }
+        val ed = prefs.edit()
+        var nextSkipped = cur.skippedVersion
+        if (latest != null) {
+            ed.putString(KEY_DISMISSED_UPDATE_PROMPT_VER, latest)
+            if (skipVersion) {
+                ed.putString(KEY_SKIPPED_UPDATE_VER, latest)
+                nextSkipped = latest
+                cancelUpdateNotification()
+            }
+        }
+        ed.apply()
+        _updateState.value = cur.copy(
+            skippedVersion = nextSkipped,
+            promptPending = false
+        )
+    }
+
+    private fun cancelUpdateNotification() {
+        runCatching {
+            val nm = context.getSystemService(NotificationManager::class.java)
+            nm?.cancel(UPDATE_NOTIFICATION_ID)
+        }
+    }
+
+    private fun postUpdateAvailableNotification(latestVersion: String, currentVersion: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) return
+        }
+        val nm = context.getSystemService(NotificationManager::class.java) ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                UPDATE_CHANNEL_ID,
+                "App Updates",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Alerts when a new version of NoBorders is released"
+            }
+            nm.createNotificationChannel(channel)
+        }
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_UPDATE_PROMPT, true)
+        }
+        val openPi = PendingIntent.getActivity(
+            context,
+            UPDATE_NOTIFICATION_ID,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = Notification.Builder(context, UPDATE_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle("NoBorders v$latestVersion available")
+            .setContentText("Installed: v$currentVersion. Tap to choose whether to update.")
+            .setStyle(
+                Notification.BigTextStyle().bigText(
+                    "NoBorders v$latestVersion has been published (installed: v$currentVersion). Tap to update now or dismiss."
+                )
+            )
+            .setAutoCancel(true)
+            .setContentIntent(openPi)
+            .build()
+        nm.notify(UPDATE_NOTIFICATION_ID, notification)
     }
 
     private fun isLocalOrPrivateHost(host: String): Boolean {
@@ -2583,37 +2762,8 @@ class HybridConnectionManager private constructor(private val context: Context) 
         return false
     }
 
-    private fun parseSemverParts(raw: String): Pair<List<Int>, String> {
-        val cleaned = raw.trim().removePrefix("v").removePrefix("V").trim()
-        if (cleaned.isEmpty()) return listOf(0, 0, 0) to ""
-        val dashIdx = cleaned.indexOf('-')
-        val core = if (dashIdx >= 0) cleaned.substring(0, dashIdx) else cleaned
-        val pre = if (dashIdx >= 0) cleaned.substring(dashIdx + 1).trim().lowercase(Locale.ROOT) else ""
-        val numRegex = Regex("^(\\d+)")
-        val nums = core.split('.').map { seg ->
-            numRegex.find(seg.trim())?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        }.toMutableList()
-        while (nums.size < 3) nums.add(0)
-        return nums to pre
-    }
-
-    private fun isNewerVersion(current: String, candidate: String): Boolean {
-        val cleanCand = candidate.trim().removePrefix("v").removePrefix("V").trim()
-        if (cleanCand.isEmpty()) return false
-        val (curNums, curPre) = parseSemverParts(current)
-        val (candNums, candPre) = parseSemverParts(cleanCand)
-        val count = maxOf(curNums.size, candNums.size)
-        for (i in 0 until count) {
-            val curPart = curNums.getOrElse(i) { 0 }
-            val candPart = candNums.getOrElse(i) { 0 }
-            if (candPart != curPart) {
-                return candPart > curPart
-            }
-        }
-        if (curPre.isNotEmpty() && candPre.isEmpty()) return true
-        if (curPre.isEmpty() && candPre.isNotEmpty()) return false
-        return candPre > curPre
-    }
+    private fun isNewerVersion(current: String, candidate: String): Boolean =
+        Companion.isNewerVersion(current, candidate)
 
     private fun extractAssetFields(
         assetObj: JSONObject?,
@@ -2828,11 +2978,18 @@ class HybridConnectionManager private constructor(private val context: Context) 
                 return@withContext
             }
 
+            prefs.edit().putLong(KEY_LAST_UPDATE_CHECK_MS, System.currentTimeMillis()).apply()
+
             val versionCodeNewer = parsed.latestVersionCode != null && parsed.latestVersionCode > curCode
             val semverNewer = isNewerVersion(curVer, parsed.latestVersion)
             val versionIsNewer = versionCodeNewer || semverNewer
             val hasDownload = !parsed.downloadUrl.isNullOrBlank()
             val updateAvailable = versionIsNewer && hasDownload
+            val cleanLatest = parsed.latestVersion.trim()
+
+            var skippedVer = prefs.getString(KEY_SKIPPED_UPDATE_VER, null)?.trim()?.ifBlank { null }
+            var dismissedVer = prefs.getString(KEY_DISMISSED_UPDATE_PROMPT_VER, null)?.trim()?.ifBlank { null }
+            val lastNotifiedVer = prefs.getString(KEY_LAST_NOTIFIED_UPDATE_VER, null)?.trim()?.ifBlank { null }
 
             val updatesDir = File(context.cacheDir, UPDATE_CACHE_DIR)
             val cachedApk = File(updatesDir, UPDATE_APK_FILENAME)
@@ -2842,6 +2999,9 @@ class HybridConnectionManager private constructor(private val context: Context) 
                 runCatching {
                     cachedApk.delete()
                     File(updatesDir, "$UPDATE_APK_FILENAME.part").delete()
+                }
+                if (!versionIsNewer) {
+                    cancelUpdateNotification()
                 }
             } else {
                 val prev = _updateState.value
@@ -2856,7 +3016,30 @@ class HybridConnectionManager private constructor(private val context: Context) 
                         readyPath = cachedApk.absolutePath
                     }
                 }
+                if (force) {
+                    val ed = prefs.edit()
+                    if (skippedVer.equals(cleanLatest, ignoreCase = true)) {
+                        ed.remove(KEY_SKIPPED_UPDATE_VER)
+                        skippedVer = null
+                    }
+                    if (dismissedVer.equals(cleanLatest, ignoreCase = true)) {
+                        ed.remove(KEY_DISMISSED_UPDATE_PROMPT_VER)
+                        dismissedVer = null
+                    }
+                    ed.apply()
+                }
+                if (shouldNotifyUpdate(cleanLatest, skippedVer, lastNotifiedVer)) {
+                    postUpdateAvailableNotification(cleanLatest, curVer)
+                    prefs.edit().putString(KEY_LAST_NOTIFIED_UPDATE_VER, cleanLatest).apply()
+                }
             }
+
+            val shouldPrompt = updateAvailable && shouldSurfaceUpdateDialog(
+                latestVersion = cleanLatest,
+                force = force,
+                skippedVersion = skippedVer,
+                dismissedPromptVersion = dismissedVer
+            )
 
             val status = when {
                 readyPath != null -> "Update v${parsed.latestVersion} ready to install"
@@ -2879,6 +3062,8 @@ class HybridConnectionManager private constructor(private val context: Context) 
                 downloading = false,
                 progress = if (readyPath != null) 1f else 0f,
                 readyApkPath = readyPath,
+                skippedVersion = skippedVer,
+                promptPending = shouldPrompt,
                 statusMessage = status,
                 errorMessage = null
             )

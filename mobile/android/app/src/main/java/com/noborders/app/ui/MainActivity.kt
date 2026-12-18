@@ -239,6 +239,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var connectionManager: HybridConnectionManager
     private var pendingShareState by mutableStateOf<PendingShare?>(null)
     private var shareDismissed: Boolean = false
+    private var openUpdatePromptRequested by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -250,6 +251,9 @@ class MainActivity : ComponentActivity() {
         connectionManager.start()
         if (connectionManager.isPaired()) {
             startSyncServiceSafely()
+        }
+        if (intent?.getBooleanExtra(HybridConnectionManager.EXTRA_OPEN_UPDATE_PROMPT, false) == true) {
+            openUpdatePromptRequested = true
         }
 
         if (savedInstanceState != null) {
@@ -280,6 +284,8 @@ class MainActivity : ComponentActivity() {
                         pendingShareState = null
                         shareDismissed = true
                     },
+                    openUpdateRequested = openUpdatePromptRequested,
+                    onConsumeOpenUpdateRequest = { openUpdatePromptRequested = false },
                     hasAllFilesPermission = {
                         Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
                     },
@@ -324,6 +330,9 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (intent.getBooleanExtra(HybridConnectionManager.EXTRA_OPEN_UPDATE_PROMPT, false)) {
+            openUpdatePromptRequested = true
+        }
         val incoming = extractPendingShare(intent)
         if (incoming != null) {
             shareDismissed = false
@@ -444,6 +453,8 @@ fun NoBordersApp(
     manager: HybridConnectionManager,
     pendingShare: PendingShare?,
     onDismissPendingShare: () -> Unit,
+    openUpdateRequested: Boolean,
+    onConsumeOpenUpdateRequest: () -> Unit,
     hasAllFilesPermission: () -> Boolean,
     requestAllFilesPermission: () -> Unit,
     isBatteryOptimizationIgnored: () -> Boolean,
@@ -507,6 +518,7 @@ fun NoBordersApp(
                 batteryOk = isBatteryOptimizationIgnored()
                 if (manager.isPaired()) ensureServiceRunning()
                 manager.refreshInstallPermissionState()
+                manager.checkForAppUpdateIfStale()
                 syncClipFromSystem()
             }
         }
@@ -755,7 +767,100 @@ fun NoBordersApp(
         )
     }
 
-    val hasOverlayModal = editTarget != null || previewMedia != null || externalOpenTarget != null
+    LaunchedEffect(openUpdateRequested, updateState.updateAvailable) {
+        if (openUpdateRequested) {
+            onConsumeOpenUpdateRequest()
+            if (updateState.updateAvailable) {
+                manager.openUpdatePrompt()
+            } else {
+                manager.checkForAppUpdate(force = true)
+            }
+        }
+    }
+
+    val runManualUpdateCheck: () -> Unit = {
+        scope.launch {
+            Toast.makeText(ctx, "Checking for updates (installed v${updateState.currentVersion})…", Toast.LENGTH_SHORT).show()
+            manager.checkForAppUpdate(force = true)
+            val after = manager.updateState.value
+            if (!after.updateAvailable) {
+                val msg = after.errorMessage ?: after.statusMessage ?: "You're on the latest version (v${after.currentVersion})"
+                Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val showUpdateDialog = updateState.promptPending && updateState.updateAvailable && !updateState.downloading
+    if (showUpdateDialog) {
+        val nextVer = updateState.latestVersion ?: "new version"
+        AlertDialog(
+            onDismissRequest = { manager.dismissUpdatePrompt(skipVersion = false) },
+            containerColor = NbWhite,
+            titleContentColor = NbInk,
+            textContentColor = NbMuted,
+            title = {
+                Text("Update Available · v$nextVer", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Installed: v${updateState.currentVersion} (build ${updateState.currentVersionCode})",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = NbInk
+                    )
+                    Text(
+                        "A new release (v$nextVer) has been published. Would you like to download and install it now? You can also stay on your current version.",
+                        fontSize = 13.5.sp,
+                        color = NbMuted
+                    )
+                    val notesUrl = updateState.releaseNotesUrl?.takeIf { it.isNotBlank() }
+                    if (notesUrl != null) {
+                        TextButton(
+                            onClick = {
+                                runCatching {
+                                    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(notesUrl)))
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
+                            colors = ButtonDefaults.textButtonColors(contentColor = NbBrown)
+                        ) {
+                            Text("View Release Notes", fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        manager.dismissUpdatePrompt(skipVersion = false)
+                        if (updateState.readyApkPath != null) {
+                            manager.installDownloadedApk(ctx)
+                        } else {
+                            scope.launch { manager.downloadAndInstallUpdate(ctx) }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = NbBrown, contentColor = NbWhite)
+                ) {
+                    Text(if (updateState.readyApkPath != null) "Install Now" else "Update Now")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = { manager.dismissUpdatePrompt(skipVersion = true) },
+                        colors = ButtonDefaults.textButtonColors(contentColor = NbMuted)
+                    ) { Text("Skip v$nextVer") }
+                    TextButton(
+                        onClick = { manager.dismissUpdatePrompt(skipVersion = false) },
+                        colors = ButtonDefaults.textButtonColors(contentColor = NbMuted)
+                    ) { Text("Later") }
+                }
+            }
+        )
+    }
+
+    val hasOverlayModal = editTarget != null || previewMedia != null || externalOpenTarget != null || showUpdateDialog
     val focusScale by animateFloatAsState(
         targetValue = if (hasOverlayModal) 0.975f else 1f,
         animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
@@ -804,7 +909,32 @@ fun NoBordersApp(
                             )
                         }
                         Column {
-                            Text("NoBorders", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text("NoBorders", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                                Surface(
+                                    onClick = {
+                                        if (updateState.updateAvailable && !updateState.downloading) {
+                                            manager.openUpdatePrompt()
+                                        } else if (!updateState.checking && !updateState.downloading) {
+                                            runManualUpdateCheck()
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = NbCharcoal,
+                                    border = BorderStroke(1.dp, Color(0xFF3A3027))
+                                ) {
+                                    Text(
+                                        "v${updateState.currentVersion}",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = NbBrownLight,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -836,6 +966,22 @@ fun NoBordersApp(
                     }
                 },
                 actions = {
+                    if (updateState.updateAvailable && !updateState.downloading && updateState.latestVersion != null) {
+                        Surface(
+                            onClick = { manager.openUpdatePrompt() },
+                            shape = RoundedCornerShape(8.dp),
+                            color = NbBrown,
+                            modifier = Modifier.padding(end = 6.dp)
+                        ) {
+                            Text(
+                                "Update v${updateState.latestVersion}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = NbWhite,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
                     if (tab == 0 && connState.connected) {
                         TextButton(
                             onClick = { refreshTick++ },
@@ -1958,19 +2104,21 @@ fun NoBordersApp(
                                             color = NbInk
                                         )
                                         Text(
-                                            "NoBorders v${updateState.currentVersion}",
+                                            "Installed: v${updateState.currentVersion} (build ${updateState.currentVersionCode})",
                                             fontSize = 12.sp,
                                             color = NbMuted
                                         )
                                     }
                                     if (updateState.updateAvailable && latestVer != null) {
+                                        val isSkipped = updateState.skippedVersion.equals(latestVer, ignoreCase = true)
                                         Surface(
+                                            onClick = { manager.openUpdatePrompt() },
                                             shape = RoundedCornerShape(7.dp),
                                             color = NbBrownSoft,
                                             border = BorderStroke(1.dp, NbBorder)
                                         ) {
                                             Text(
-                                                "v$latestVer",
+                                                if (isSkipped) "v$latestVer (skipped)" else "v$latestVer",
                                                 fontSize = 11.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 color = NbBrown,
@@ -2072,28 +2220,29 @@ fun NoBordersApp(
                                             )
                                         }
                                     }
-                                    else -> {
-                                        OutlinedButton(
-                                            onClick = {
-                                                scope.launch { manager.checkForAppUpdate(force = true) }
-                                            },
-                                            enabled = !updateState.checking,
-                                            shape = RoundedCornerShape(9.dp),
-                                            border = BorderStroke(1.dp, NbBorder),
-                                            colors = ButtonDefaults.outlinedButtonColors(
-                                                containerColor = NbIvory,
-                                                contentColor = NbBrown,
-                                                disabledContainerColor = NbIvory,
-                                                disabledContentColor = NbMuted
-                                            ),
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            Text(
-                                                if (updateState.checking) "Checking for Updates…" else "Check for Updates",
-                                                fontWeight = FontWeight.Medium,
-                                                fontSize = 13.sp
-                                            )
-                                        }
+                                }
+
+                                if (!updateState.downloading) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            scope.launch { manager.checkForAppUpdate(force = true) }
+                                        },
+                                        enabled = !updateState.checking,
+                                        shape = RoundedCornerShape(9.dp),
+                                        border = BorderStroke(1.dp, NbBorder),
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            containerColor = NbIvory,
+                                            contentColor = NbBrown,
+                                            disabledContainerColor = NbIvory,
+                                            disabledContentColor = NbMuted
+                                        ),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            if (updateState.checking) "Checking for Updates…" else "Check for Updates",
+                                            fontWeight = FontWeight.Medium,
+                                            fontSize = 13.sp
+                                        )
                                     }
                                 }
                             }

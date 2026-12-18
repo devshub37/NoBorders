@@ -82,6 +82,44 @@ def is_newer_version(current: str, candidate: str) -> bool:
     return cand_pre > cur_pre
 
 
+def normalize_version_str(raw: str) -> str:
+    return (raw or "").strip().lstrip("vV").strip()
+
+
+def should_notify_update(
+    latest_version: str,
+    skipped_version: str = "",
+    last_notified_version: str = "",
+) -> bool:
+    clean = normalize_version_str(latest_version)
+    if not clean:
+        return False
+    if normalize_version_str(skipped_version).lower() == clean.lower():
+        return False
+    if normalize_version_str(last_notified_version).lower() == clean.lower():
+        return False
+    return True
+
+
+def should_prompt_update(
+    latest_version: str,
+    *,
+    force: bool = False,
+    skipped_version: str = "",
+    dismissed_version: str = "",
+) -> bool:
+    clean = normalize_version_str(latest_version)
+    if not clean:
+        return False
+    if force:
+        return True
+    if normalize_version_str(skipped_version).lower() == clean.lower():
+        return False
+    if normalize_version_str(dismissed_version).lower() == clean.lower():
+        return False
+    return True
+
+
 def android_version_code_for_version(version_str: str) -> int:
     nums, _ = parse_version_tuple(version_str)
     major = nums[0] if len(nums) > 0 else 0

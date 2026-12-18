@@ -17,7 +17,7 @@ def _read_version() -> tuple[str, tuple[int, int, int, int]]:
             if m:
                 raw = m.group(1).strip()
     if not raw:
-        raw = "0.3.2"
+        raw = "0.3.3"
     core = raw.split("-", 1)[0]
     nums: list[int] = []
     for part in core.split("."):

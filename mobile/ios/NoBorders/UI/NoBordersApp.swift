@@ -13,6 +13,7 @@ struct NoBordersApp: App {
                     if phase == .active {
                         Task {
                             await manager.syncClipboardIfChanged()
+                            await manager.checkForAppUpdateIfStale()
                         }
                     }
                 }

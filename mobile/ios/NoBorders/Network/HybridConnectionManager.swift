@@ -6,6 +6,7 @@ import Network
 import Security
 import UIKit
 import UniformTypeIdentifiers
+import UserNotifications
 
 struct SavedHost: Codable, Identifiable, Equatable {
     var id: String { macId }
@@ -257,6 +258,8 @@ final class HybridConnectionManager: ObservableObject {
     @Published var availableUpdate: AppUpdateInfo? = nil
     @Published var checkingUpdate: Bool = false
     @Published var updateStatusMessage: String? = nil
+    @Published var updatePromptPending: Bool = false
+    @Published var skippedUpdateVersion: String? = nil
 
     static let releaseManifestUrl = "https://github.com/devshub37/NoBorders/releases/latest/download/noborders-release.json"
     static let releasesApiUrl = "https://api.github.com/repos/devshub37/NoBorders/releases/latest"
@@ -279,12 +282,35 @@ final class HybridConnectionManager: ObservableObject {
     private var pinnedLanSession: URLSession?
     private var pinnedLanSha256: String = ""
     private var updateCheckUserInitiated: Bool = false
+    private var backgroundUpdateLoopTask: Task<Void, Never>?
+    private var updateNotificationDelegate: UpdateNotificationDelegate?
 
     private let savedHostsKey = "nb.saved_hosts"
     private let activeMacIdKey = "nb.active_mac_id"
+    private let lastUpdateCheckAtKey = "nb.last_update_check_at"
+    private let lastNotifiedUpdateKey = "nb.last_notified_update_ver"
+    private let dismissedUpdatePromptKey = "nb.dismissed_update_prompt_ver"
+    private let skippedUpdateVersionKey = "nb.skipped_update_ver"
+    private let autoUpdatePollIntervalSeconds: TimeInterval = 15 * 60
+    private let foregroundUpdateStaleSeconds: TimeInterval = 5 * 60
 
     init() {
         loadPairingState()
+        let savedSkipped = UserDefaults.standard.string(forKey: skippedUpdateVersionKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        skippedUpdateVersion = (savedSkipped?.isEmpty == false) ? savedSkipped : nil
+        let notifDel = UpdateNotificationDelegate { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                if self.availableUpdate != nil {
+                    self.openUpdatePrompt()
+                } else {
+                    await self.checkForAppUpdate(userInitiated: true)
+                }
+            }
+        }
+        updateNotificationDelegate = notifDel
+        UNUserNotificationCenter.current().delegate = notifDel
         monitor.pathUpdateHandler = { [weak self] _ in
             Task { @MainActor in
                 self?.reconnectNow()
@@ -300,12 +326,20 @@ final class HybridConnectionManager: ObservableObject {
                 await self?.syncClipboardIfChanged()
             }
         }
-        Task { @MainActor [weak self] in
-            await self?.checkForAppUpdate(userInitiated: false)
+        backgroundUpdateLoopTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.checkForAppUpdate(userInitiated: false)
+            let pollNs = UInt64(self.autoUpdatePollIntervalSeconds * 1_000_000_000)
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: pollNs)
+                if Task.isCancelled { break }
+                await self.checkForAppUpdate(userInitiated: false)
+            }
         }
     }
 
     deinit {
+        backgroundUpdateLoopTask?.cancel()
         if let obs = clipboardObserver {
             NotificationCenter.default.removeObserver(obs)
         }
@@ -1771,9 +1805,9 @@ final class HybridConnectionManager: ObservableObject {
     // MARK: - App Update Notifier
 
     var currentAppVersion: String {
-        let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.2")
+        let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.3")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return raw.isEmpty ? "0.3.2" : raw
+        return raw.isEmpty ? "0.3.3" : raw
     }
 
     private nonisolated static func stripLeadingV(_ raw: String) -> String {
@@ -1825,6 +1859,62 @@ final class HybridConnectionManager: ObservableObject {
         return cand.pre > cur.pre
     }
 
+    func checkForAppUpdateIfStale() async {
+        let last = UserDefaults.standard.double(forKey: lastUpdateCheckAtKey)
+        let now = Date().timeIntervalSince1970
+        if last > 0 && (now - last) < foregroundUpdateStaleSeconds {
+            return
+        }
+        await checkForAppUpdate(userInitiated: false)
+    }
+
+    func openUpdatePrompt() {
+        if availableUpdate != nil {
+            updatePromptPending = true
+        }
+    }
+
+    func dismissUpdatePrompt(skipVersion: Bool = false) {
+        updatePromptPending = false
+        if let latest = availableUpdate?.latestVersion.trimmingCharacters(in: .whitespacesAndNewlines), !latest.isEmpty {
+            UserDefaults.standard.set(latest, forKey: dismissedUpdatePromptKey)
+            if skipVersion {
+                UserDefaults.standard.set(latest, forKey: skippedUpdateVersionKey)
+                skippedUpdateVersion = latest
+                UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["noborders.update.\(latest)"])
+            }
+        }
+    }
+
+    private func postUpdateAvailableNotification(latestVersion: String) {
+        let center = UNUserNotificationCenter.current()
+        let content = UNMutableNotificationContent()
+        content.title = "NoBorders v\(latestVersion) Available"
+        content.body = "Installed: v\(currentAppVersion). Tap to choose whether to update."
+        content.sound = .default
+        content.userInfo = ["noborders_open_update_prompt": true]
+
+        let req = UNNotificationRequest(
+            identifier: "noborders.update.\(latestVersion)",
+            content: content,
+            trigger: nil
+        )
+        center.getNotificationSettings { settings in
+            switch settings.authorizationStatus {
+            case .authorized, .provisional, .ephemeral:
+                center.add(req, withCompletionHandler: nil)
+            case .notDetermined:
+                center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
+                    if granted {
+                        center.add(req, withCompletionHandler: nil)
+                    }
+                }
+            default:
+                break
+            }
+        }
+    }
+
     func checkForAppUpdate(userInitiated: Bool = false) async {
         if checkingUpdate {
             if userInitiated {
@@ -1837,6 +1927,7 @@ final class HybridConnectionManager: ObservableObject {
         if userInitiated {
             updateStatusMessage = nil
         }
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: lastUpdateCheckAtKey)
         defer {
             checkingUpdate = false
             updateCheckUserInitiated = false
@@ -1845,11 +1936,41 @@ final class HybridConnectionManager: ObservableObject {
         do {
             let info = try await Self.fetchLatestAppUpdateInfo(userAgent: "NoBorders-iOS/\(currentAppVersion)")
             let current = currentAppVersion
-            if Self.isNewerVersion(current: current, candidate: info.latestVersion) {
+            let cleanLatest = info.latestVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+            if Self.isNewerVersion(current: current, candidate: cleanLatest) {
                 availableUpdate = info
-                updateStatusMessage = updateCheckUserInitiated ? "Version \(info.latestVersion) is available." : nil
+                let defaults = UserDefaults.standard
+                var skipped = defaults.string(forKey: skippedUpdateVersionKey)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                var dismissed = defaults.string(forKey: dismissedUpdatePromptKey)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let lastNotified = defaults.string(forKey: lastNotifiedUpdateKey)?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+                if updateCheckUserInitiated {
+                    if skipped?.caseInsensitiveCompare(cleanLatest) == .orderedSame {
+                        defaults.removeObject(forKey: skippedUpdateVersionKey)
+                        skipped = nil
+                        skippedUpdateVersion = nil
+                    }
+                    if dismissed?.caseInsensitiveCompare(cleanLatest) == .orderedSame {
+                        defaults.removeObject(forKey: dismissedUpdatePromptKey)
+                        dismissed = nil
+                    }
+                    updateStatusMessage = "Version \(cleanLatest) is available."
+                    updatePromptPending = true
+                } else {
+                    let isSkipped = skipped?.caseInsensitiveCompare(cleanLatest) == .orderedSame
+                    let isDismissed = dismissed?.caseInsensitiveCompare(cleanLatest) == .orderedSame
+                    let isNotified = lastNotified?.caseInsensitiveCompare(cleanLatest) == .orderedSame
+                    if !isSkipped && !isNotified {
+                        postUpdateAvailableNotification(latestVersion: cleanLatest)
+                        defaults.set(cleanLatest, forKey: lastNotifiedUpdateKey)
+                    }
+                    if !isSkipped && !isDismissed {
+                        updatePromptPending = true
+                    }
+                }
             } else {
                 availableUpdate = nil
+                updatePromptPending = false
                 if updateCheckUserInitiated {
                     updateStatusMessage = "You're up to date (v\(current))."
                 }
@@ -1943,5 +2064,30 @@ final class HybridConnectionManager: ObservableObject {
             ipaUrl: ipaUrl,
             tag: tag
         )
+    }
+}
+
+private final class UpdateNotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
+    private let onOpenUpdatePrompt: @Sendable () -> Void
+
+    init(onOpenUpdatePrompt: @escaping @Sendable () -> Void) {
+        self.onOpenUpdatePrompt = onOpenUpdatePrompt
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner, .sound]
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse
+    ) async {
+        let userInfo = response.notification.request.content.userInfo
+        if (userInfo["noborders_open_update_prompt"] as? Bool) == true {
+            onOpenUpdatePrompt()
+        }
     }
 }
