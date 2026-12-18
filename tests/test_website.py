@@ -7,7 +7,6 @@ import contextlib
 import json
 import os
 import pathlib
-import re
 import shutil
 import subprocess
 import tempfile
@@ -728,10 +727,10 @@ async def test_website_r1_infinite_3d_fence_geometry(width: int, height: int, is
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("width,height,is_mobile", [(1440, 900, False), (390, 844, True)])
-async def test_website_r1_explosion_pixelate_blur_reveal_and_cancel(
+async def test_website_r1_collision_vanish_glitch_topview_submerge_and_cancel(
     width: int, height: int, is_mobile: bool
 ) -> None:
-    """R1: Scroll drives fence -> impact -> palette pixelate -> blur -> revealed, reverses cleanly, and wheel cancels button."""
+    """R1: Scroll drives icons collide & vanish -> surface glitch -> top-down POV -> submerge -> revealed cleanly without blur."""
     async with serve_website() as url:
         async with open_cdp_page(url, width, height, is_mobile=is_mobile) as page:
             hero_metrics = await page.eval(
@@ -752,8 +751,10 @@ async def test_website_r1_explosion_pixelate_blur_reveal_and_cancel(
 
             observed_phases: list[str] = []
             impact_checked = False
-            pixelate_checked = False
-            blur_checked = False
+            vanish_checked = False
+            glitch_checked = False
+            topview_checked = False
+            submerge_checked = False
 
             steps = 30
             for idx in range(steps + 1):
@@ -764,95 +765,95 @@ async def test_website_r1_explosion_pixelate_blur_reveal_and_cancel(
                         const hero = document.getElementById('hero');
                         const borderLayer = document.getElementById('borderLayer');
                         const stage = document.getElementById('hero-stage');
-                        const canvas = document.getElementById('transitionCanvas');
                         const shock = document.querySelector('.floor-shockwave');
                         const span = document.querySelector('.fence-span');
                         const splinter = document.querySelector('.splinter');
+                        const slotLeft = document.getElementById('slotFinder');
+                        const glitchEl = document.getElementById('surfaceGlitchCanvas');
+                        const floorEl = document.querySelector('.floor-3d');
                         const rootCs = getComputedStyle(document.documentElement);
-                        const canvasCs = canvas ? getComputedStyle(canvas) : null;
                         const stageCs = stage ? getComputedStyle(stage) : null;
+                        const borderCs = borderLayer ? getComputedStyle(borderLayer) : null;
                         const shockCs = shock ? getComputedStyle(shock) : null;
                         const spanR = span ? span.getBoundingClientRect() : null;
                         const splinterCs = splinter ? getComputedStyle(splinter) : null;
+                        const slotCs = slotLeft ? getComputedStyle(slotLeft) : null;
+                        const glitchCs = glitchEl ? getComputedStyle(glitchEl) : null;
+                        const floorCs = floorEl ? getComputedStyle(floorEl) : null;
                         return {
                             phase: hero?.getAttribute('data-hero-phase'),
                             cleared: borderLayer?.classList.contains('is-cleared'),
                             shatter: parseFloat(rootCs.getPropertyValue('--shatter') || '0'),
-                            canvasOpacity: canvasCs ? parseFloat(canvasCs.opacity || '0') : 0,
-                            canvasVisibility: canvasCs ? canvasCs.visibility : 'hidden',
-                            canvasFilter: canvasCs ? canvasCs.filter : 'none',
+                            vanish: parseFloat(rootCs.getPropertyValue('--vanish') || '0'),
+                            glitch: parseFloat(rootCs.getPropertyValue('--glitch') || '0'),
+                            povTop: parseFloat(rootCs.getPropertyValue('--pov-top') || '0'),
+                            submerge: parseFloat(rootCs.getPropertyValue('--submerge') || '0'),
                             stageOpacity: stageCs ? parseFloat(stageCs.opacity || '0') : 0,
                             stageFilter: stageCs ? stageCs.filter : 'none',
+                            borderFilter: borderCs ? borderCs.filter : 'none',
                             shockOpacity: shockCs ? parseFloat(shockCs.opacity || '0') : 0,
                             spanRect: spanR ? { left: spanR.left, top: spanR.top } : null,
                             splinterOpacity: splinterCs ? parseFloat(splinterCs.opacity || '0') : 0,
+                            slotOpacity: slotCs ? parseFloat(slotCs.opacity || '1') : 1,
+                            glitchOpacity: glitchCs ? parseFloat(glitchCs.opacity || '0') : 0,
+                            floorTransform: floorCs ? floorCs.transform : 'none',
+                            hasLegacyCanvas: document.getElementById('transitionCanvas') !== null,
+                            hasSurfaceGlitchPixels: (() => {
+                                if (!glitchEl || glitchEl.width === 0) return false;
+                                const ctx = glitchEl.getContext('2d');
+                                const mid = ctx.getImageData(Math.floor(glitchEl.width / 2), Math.floor(glitchEl.height / 2), 1, 1).data;
+                                return mid[3] > 20;
+                            })(),
                         };
                     })()"""
                 )
+                assert state["hasLegacyCanvas"] is False, "Removed #transitionCanvas still present in DOM"
+                assert state["stageFilter"] in ("none", ""), f"Unexpected blur/filter on #hero-stage: {state['stageFilter']}"
+                assert state["borderFilter"] in ("none", ""), f"Unexpected blur/filter on #borderLayer: {state['borderFilter']}"
+
                 phase = state["phase"]
                 if not observed_phases or observed_phases[-1] != phase:
                     observed_phases.append(phase)
 
-                if phase == "impact" and not impact_checked:
-                    assert state["shockOpacity"] > 0.05 or state["splinterOpacity"] > 0.05, (
-                        f"Expected active shockwave/splinters in impact phase: {state}"
-                    )
-                    if initial_span and state["spanRect"]:
-                        moved = (
-                            abs(state["spanRect"]["left"] - initial_span["left"]) > 0.5
-                            or abs(state["spanRect"]["top"] - initial_span["top"]) > 0.5
-                            or state["shatter"] > 0.01
+                if phase == "impact":
+                    if not impact_checked:
+                        assert state["shockOpacity"] > 0.05 or state["splinterOpacity"] > 0.05, (
+                            f"Expected active shockwave/splinters in impact phase: {state}"
                         )
-                        assert moved, f"Expected displaced fence/shatter in impact phase: {state}"
-                    impact_checked = True
+                        if initial_span and state["spanRect"]:
+                            moved = (
+                                abs(state["spanRect"]["left"] - initial_span["left"]) > 0.5
+                                or abs(state["spanRect"]["top"] - initial_span["top"]) > 0.5
+                                or state["shatter"] > 0.01
+                            )
+                            assert moved, f"Expected displaced fence/shatter in impact phase: {state}"
+                        impact_checked = True
+                    if state["vanish"] >= 0.99:
+                        assert state["slotOpacity"] <= 0.02, f"Expected colliding icons to vanish cleanly: {state}"
+                        vanish_checked = True
+                    if state["glitch"] >= 0.2:
+                        assert state["glitchOpacity"] >= 0.15 and state["hasSurfaceGlitchPixels"] is True, (
+                            f"Expected visible vertical-slit chromatic surface glitch on floor canvas: {state}"
+                        )
+                        glitch_checked = True
 
-                if phase == "pixelate" and not pixelate_checked and state["canvasOpacity"] >= 0.85:
-                    assert state["canvasVisibility"] != "hidden"
-                    sample = await page.eval(
-                        """(() => {
-                            const c = document.getElementById('transitionCanvas');
-                            if (!c || c.width === 0 || c.height === 0) return null;
-                            const ctx = c.getContext('2d');
-                            const cols = 32, rows = 20;
-                            const pixels = [];
-                            for (let gy = 0; gy < rows; gy++) {
-                                for (let gx = 0; gx < cols; gx++) {
-                                    const x = Math.min(c.width - 1, Math.floor(((gx + 0.5) / cols) * c.width));
-                                    const y = Math.min(c.height - 1, Math.floor(((gy + 0.5) / rows) * c.height));
-                                    const d = ctx.getImageData(x, y, 1, 1).data;
-                                    pixels.push([d[0], d[1], d[2], d[3]]);
-                                }
-                            }
-                            return { w: c.width, h: c.height, pixels };
-                        })()"""
-                    )
-                    assert sample is not None and sample["w"] > 0 and sample["h"] > 0
-                    opaque_pixels = [px for px in sample["pixels"] if px[3] >= 240]
-                    assert len(opaque_pixels) >= len(sample["pixels"]) * 0.5, (
-                        "Transition canvas appears mostly blank during pixelate phase"
-                    )
-                    unique_colors = {(px[0], px[1], px[2]) for px in opaque_pixels}
-                    assert len(unique_colors) >= 3, f"Expected multi-color palette pixelation, got {unique_colors}"
-                    bad_pixels = [
-                        px[:3] for px in opaque_pixels if not _is_palette_rgb(px[0], px[1], px[2], tol=6)
-                    ]
-                    assert not bad_pixels, f"Non-palette pixel colors sampled on #transitionCanvas: {bad_pixels[:5]}"
-                    pixelate_checked = True
+                if phase == "topview" and state["povTop"] >= 0.3:
+                    assert state["floorTransform"] != "none"
+                    topview_checked = True
 
-                if phase == "blur" and not blur_checked:
-                    m = re.search(r"blur\(\s*([0-9.]+)px\s*\)", state["canvasFilter"] or "")
-                    assert m and float(m.group(1)) > 0.5, (
-                        f"Expected positive blur() filter on #transitionCanvas during blur phase, got: {state['canvasFilter']}"
-                    )
-                    blur_checked = True
+                if phase == "submerge" and state["submerge"] >= 0.2:
+                    assert state["povTop"] >= 0.95, f"Expected overhead POV complete before submerge: {state}"
+                    submerge_checked = True
 
-            expected_order = ["fence", "impact", "pixelate", "blur", "revealed"]
+            expected_order = ["fence", "impact", "topview", "submerge", "revealed"]
             assert observed_phases == expected_order, (
                 f"Expected phase order {expected_order}, observed {observed_phases}"
             )
             assert impact_checked, "Never observed impact phase effects"
-            assert pixelate_checked, "Never observed full palette pixelate phase on #transitionCanvas"
-            assert blur_checked, "Never observed blur() filter on #transitionCanvas during blur phase"
+            assert vanish_checked, "Never observed colliding icons vanishing cleanly"
+            assert glitch_checked, "Never observed crisp surface glitch effect"
+            assert topview_checked, "Never observed top-down POV transition"
+            assert submerge_checked, "Never observed surface submerge into screen"
 
             # Final revealed state at p = 1.0
             revealed = await page.eval(
@@ -860,40 +861,37 @@ async def test_website_r1_explosion_pixelate_blur_reveal_and_cancel(
                     const hero = document.getElementById('hero');
                     const borderLayer = document.getElementById('borderLayer');
                     const stage = document.getElementById('hero-stage');
-                    const canvas = document.getElementById('transitionCanvas');
                     const stageCs = getComputedStyle(stage);
-                    const canvasCs = getComputedStyle(canvas);
                     return {
                         phase: hero.getAttribute('data-hero-phase'),
                         cleared: borderLayer.classList.contains('is-cleared'),
                         stageOpacity: parseFloat(stageCs.opacity || '0'),
-                        canvasOpacity: parseFloat(canvasCs.opacity || '0'),
-                        canvasVisibility: canvasCs.visibility,
+                        stageFilter: stageCs.filter,
                     };
                 })()"""
             )
             assert revealed["phase"] == "revealed"
             assert revealed["cleared"] is True
             assert revealed["stageOpacity"] >= 0.99
-            assert revealed["canvasOpacity"] <= 0.01 or revealed["canvasVisibility"] == "hidden"
+            assert revealed["stageFilter"] in ("none", "")
 
-            # Reverse scroll back to 0 must cleanly restore fence state.
+            # Reverse scroll back to 0 must cleanly restore fence state and visible icons.
             await page.scroll_to(0)
             restored = await page.eval(
                 """(() => {
                     const hero = document.getElementById('hero');
                     const borderLayer = document.getElementById('borderLayer');
-                    const canvas = document.getElementById('transitionCanvas');
+                    const slotLeft = document.getElementById('slotFinder');
                     return {
                         phase: hero.getAttribute('data-hero-phase'),
                         cleared: borderLayer.classList.contains('is-cleared'),
-                        canvasOpacity: parseFloat(getComputedStyle(canvas).opacity || '0'),
+                        slotOpacity: parseFloat(getComputedStyle(slotLeft).opacity || '0'),
                     };
                 })()"""
             )
             assert restored["phase"] == "fence"
             assert restored["cleared"] is False
-            assert restored["canvasOpacity"] <= 0.01
+            assert restored["slotOpacity"] >= 0.99
 
             # Clicking #scrollOpenBtn starts smooth transition, and wheel immediately cancels/yields.
             await page.click_center("#scrollOpenBtn")
@@ -1251,10 +1249,10 @@ async def test_website_r6_tutorial_video_and_chapters() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("width,height,is_mobile", [(1440, 900, False), (390, 844, True)])
-async def test_website_r7_spontaneous_blur_and_auto_scroll_past_break(
+async def test_website_r7_surface_submerge_and_auto_scroll_past_break(
     width: int, height: int, is_mobile: bool
 ) -> None:
-    """R7: Scrolling down to break the fence triggers spontaneous pixelate/blur and auto-scrolls past hero."""
+    """R7: Scrolling down to collide icons stays manual through glitch, then auto-scrolls top-view -> submerge past hero."""
     async with serve_website() as url:
         async with open_cdp_page(url, width, height, is_mobile=is_mobile) as page:
             hero_info = await page.eval(
@@ -1269,8 +1267,8 @@ async def test_website_r7_spontaneous_blur_and_auto_scroll_past_break(
             hero_top = hero_info["heroTop"]
             hero_travel = hero_info["heroTravel"]
 
-            # 1. First downward scroll brings icons into the fence impact zone (p ~ 0.30 < 0.44):
-            #    must remain strictly manual so the user breaks the fence themselves.
+            # 1. First downward scroll brings icons into collision/vanish zone (p ~ 0.30 < 0.42):
+            #    must remain strictly manual so the user drives the collision themselves.
             impact_delta = max(280, int(hero_travel * 0.30))
             await page.wheel(width / 2, height / 2, impact_delta)
             await asyncio.sleep(0.55)
@@ -1282,17 +1280,17 @@ async def test_website_r7_spontaneous_blur_and_auto_scroll_past_break(
                 }))()"""
             )
             assert mid_impact["phase"] == "impact", (
-                f"Expected user scroll to control fence-break impact phase manually: {mid_impact}"
+                f"Expected user scroll to control collision impact phase manually: {mid_impact}"
             )
-            assert mid_impact["scrollY"] < hero_top + hero_travel * 0.44, (
-                f"Auto-scroll triggered prematurely before fence shattered: {mid_impact}"
+            assert mid_impact["scrollY"] < hero_top + hero_travel * 0.42, (
+                f"Auto-scroll triggered prematurely before collision/glitch passed: {mid_impact}"
             )
 
-            # 2. Scrolling past the shattered fence (p >= 0.44) triggers automatic pixelate -> blur -> reveal
-            finish_break_delta = max(180, int(hero_travel * 0.20))
+            # 2. Scrolling past the collision/glitch handoff (p >= 0.42) triggers automatic top-view -> submerge -> reveal
+            finish_break_delta = max(180, int(hero_travel * 0.18))
             await page.wheel(width / 2, height / 2, finish_break_delta)
             await asyncio.sleep(1.85)
-            deadline = time.monotonic() + 1.8
+            deadline = time.monotonic() + 2.2
             settled: dict[str, Any] = {}
             while True:
                 settled = await page.eval(
@@ -1300,13 +1298,12 @@ async def test_website_r7_spontaneous_blur_and_auto_scroll_past_break(
                         const hero = document.getElementById('hero');
                         const borderLayer = document.getElementById('borderLayer');
                         const stage = document.getElementById('hero-stage');
-                        const canvas = document.getElementById('transitionCanvas');
                         return {
                             scrollY: window.scrollY,
                             phase: hero.getAttribute('data-hero-phase'),
                             cleared: borderLayer.classList.contains('is-cleared'),
                             stageOpacity: parseFloat(getComputedStyle(stage).opacity || '0'),
-                            canvasHidden: canvas.classList.contains('is-hidden'),
+                            stageFilter: getComputedStyle(stage).filter,
                         };
                     })()"""
                 )
@@ -1316,18 +1313,18 @@ async def test_website_r7_spontaneous_blur_and_auto_scroll_past_break(
                     break
                 await asyncio.sleep(0.1)
             assert settled["scrollY"] >= hero_top + hero_travel * 0.95, (
-                f"Expected wheel past fence break to auto-scroll cleanly to revealed hero end: {settled}, travel={hero_travel}"
+                f"Expected wheel past collision to auto-scroll cleanly to revealed hero end: {settled}, travel={hero_travel}"
             )
             assert settled["phase"] == "revealed", f"Expected phase='revealed' after auto-scroll: {settled}"
             assert settled["cleared"] is True
             assert settled["stageOpacity"] >= 0.99
-            assert settled["canvasHidden"] is True
+            assert settled["stageFilter"] in ("none", "")
 
             # Verify reversing to top restores unbroken fence and upward wheel cancels auto-reveal
             await page.scroll_to(0)
             reset_y = await page.eval("window.scrollY")
             assert reset_y < 50, f"Expected scroll_to(0) to reset without auto-scroll snapback: scrollY={reset_y}"
-            await page.wheel(width / 2, height / 2, int(hero_travel * 0.48))
+            await page.wheel(width / 2, height / 2, int(hero_travel * 0.46))
             await asyncio.sleep(0.06)
             await page.wheel(width / 2, height / 2, -160)
             await asyncio.sleep(0.5)

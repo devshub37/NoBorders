@@ -25,11 +25,13 @@
 
   /* 3D Fence-break scroll & cursor variables */
   --charge: 0;
+  --vanish: 0;
   --impact: 0;
   --shatter: 0;
-  --pixelate: 0;
-  --blur: 0;
-  --pixel-alpha: 0;
+  --glitch: 0;
+  --glitch-shift: 0px;
+  --pov-top: 0;
+  --submerge: 0;
   --border-alpha: 1;
   --stage-open: 0;
   --tilt-x: 0deg;
@@ -664,7 +666,7 @@ body.has-drawer .nav-pill {
   background: var(--espresso);
 }
 
-/* Revealed Open Stage (silky optical crossfade & soft de-blur) */
+/* Revealed Open Stage (crisp emerge after surface submerges — no blur) */
 .stage-revealed {
   position: relative;
   width: 100%;
@@ -674,26 +676,10 @@ body.has-drawer .nav-pill {
   justify-content: center;
   padding: 96px 28px 44px;
   color: var(--ivory);
-  transform: scale(calc(0.97 + 0.03 * var(--stage-open)));
+  transform: scale(calc(0.92 + 0.08 * var(--stage-open)));
   opacity: var(--stage-open);
-  filter: blur(calc((1 - var(--stage-open)) * 8px));
-  will-change: transform, opacity, filter;
-}
-
-.transition-pixel-canvas {
-  position: absolute;
-  inset: -32px;
-  width: calc(100% + 64px);
-  height: calc(100% + 64px);
-  z-index: 12;
-  pointer-events: none;
-  opacity: var(--pixel-alpha);
-  filter: blur(calc(var(--blur) * 22px)) saturate(0.94);
-  will-change: opacity, filter;
-}
-
-.transition-pixel-canvas.is-hidden {
-  visibility: hidden;
+  filter: none;
+  will-change: transform, opacity;
 }
 
 .stage-content {
@@ -907,8 +893,9 @@ body.has-drawer .nav-pill {
   --char-3d: clamp(104px, 10.6vw, 146px);
   --lane-x: clamp(210px, 21vw, 310px);
   opacity: var(--border-alpha);
-  filter: blur(calc((1 - var(--border-alpha)) * 6px));
-  will-change: opacity, filter;
+  transform: scale(calc(1 + var(--submerge) * 0.12));
+  filter: none;
+  will-change: opacity, transform;
 }
 
 .border-layer.is-cleared {
@@ -1060,7 +1047,7 @@ body.has-drawer .nav-pill {
   position: absolute;
   inset: 0;
   perspective: 780px;
-  perspective-origin: 59% 26%;
+  perspective-origin: calc(59% - 9% * var(--pov-top)) calc(26% + 24% * var(--pov-top));
   z-index: 4;
 }
 
@@ -1076,16 +1063,17 @@ body.has-drawer .nav-pill {
 
 .floor-3d {
   position: absolute;
-  left: 46%;
-  top: 54%;
+  left: calc(46% + 4% * var(--pov-top));
+  top: calc(54% - 4% * var(--pov-top));
   width: 2200px;
   height: 1400px;
   margin-left: -1100px;
   margin-top: -700px;
   transform-style: preserve-3d;
   transform:
-    translate3d(0, calc(120px + var(--shatter) * 260px), calc(-100px - var(--shatter) * 180px))
-    rotateX(78deg);
+    translate3d(0, calc(120px * (1 - var(--pov-top))), calc(-100px + var(--pov-top) * 140px + var(--submerge) * 700px))
+    rotateX(calc(78deg * (1 - var(--pov-top))))
+    scale(calc(1 + var(--submerge) * 1.15));
   will-change: transform;
 }
 
@@ -1123,7 +1111,23 @@ body.has-drawer .nav-pill {
 .floor-tile {
   position: absolute;
   transform: translateZ(-1px);
-  opacity: calc(0.85 * (1 - var(--shatter)));
+  opacity: calc(0.85 * (1 - var(--submerge) * 0.4));
+}
+
+/* Crisp vertical-column chromatic glitch directly on the 3D surface */
+.surface-glitch-canvas {
+  position: absolute;
+  left: 50%;
+  top: 600px;
+  width: 1060px;
+  height: 820px;
+  margin: -410px 0 0 -530px;
+  transform: translate3d(var(--glitch-shift), 0, 4px);
+  pointer-events: none;
+  opacity: var(--glitch);
+  -webkit-mask-image: radial-gradient(ellipse 50% 50% at 50% 50%, #000 58%, rgba(0, 0, 0, 0.45) 82%, transparent 100%);
+  mask-image: radial-gradient(ellipse 50% 50% at 50% 50%, #000 58%, rgba(0, 0, 0, 0.45) 82%, transparent 100%);
+  will-change: opacity, transform;
 }
 
 .tile-sky-a { left: 660px; top: 540px; width: 220px; height: 220px; background: #CBE8F8; border-radius: 4px; }
@@ -1153,10 +1157,10 @@ body.has-drawer .nav-pill {
   height: 240px;
   margin: -120px 0 0 -120px;
   border-radius: 50%;
-  border: 6px solid var(--coral);
-  background: radial-gradient(circle, rgba(236, 93, 79, 0.35), rgba(166, 255, 128, 0.2) 55%, transparent 72%);
-  opacity: calc(var(--impact) * (1 - var(--shatter) * 0.9));
-  transform: translateZ(4px) scale(calc(0.25 + var(--impact) * 1.5 + var(--shatter) * 1.1));
+  border: 3px solid var(--coral);
+  background: radial-gradient(circle, rgba(236, 93, 79, 0.22), rgba(166, 255, 128, 0.12) 55%, transparent 72%);
+  opacity: calc(var(--impact) * max(0, 1 - var(--shatter) * 2.2) * 0.72);
+  transform: translateZ(4px) scale(calc(0.25 + var(--impact) * 1.15 + var(--shatter) * 0.65));
   pointer-events: none;
 }
 
@@ -1356,26 +1360,22 @@ body.has-drawer .nav-pill {
   width: var(--char-3d);
   margin-left: calc(var(--char-3d) / -2);
   transform-style: preserve-3d;
-  opacity: calc(1 - max(0, var(--shatter) - 0.42) * 1.8);
+  opacity: calc(1 - var(--vanish));
 }
 
 .slot-z-front { top: 755px; }
 .slot-z-back { top: 455px; }
 
 .slot-left {
-  transform: translate3d(
-    calc(-1 * var(--lane-x) + var(--charge) * (var(--lane-x) - 64px) - var(--shatter) * 150px),
-    0,
-    calc(var(--shatter) * 80px)
-  );
+  transform:
+    translate3d(calc(-1 * var(--lane-x) * (1 - var(--charge))), 0, 0)
+    scale(calc(max(0, 1 - var(--vanish))));
 }
 
 .slot-right {
-  transform: translate3d(
-    calc(var(--lane-x) - var(--charge) * (var(--lane-x) - 64px) + var(--shatter) * 150px),
-    0,
-    calc(var(--shatter) * 80px)
-  );
+  transform:
+    translate3d(calc(var(--lane-x) * (1 - var(--charge))), 0, 0)
+    scale(calc(max(0, 1 - var(--vanish))));
 }
 
 .icon-floor-shadow {
@@ -3475,12 +3475,12 @@ body.has-drawer .nav-pill {
 
   .arena-3d {
     perspective: 620px;
-    perspective-origin: 59% 27%;
+    perspective-origin: calc(59% - 9% * var(--pov-top)) calc(27% + 23% * var(--pov-top));
   }
 
   .floor-3d {
-    left: 57%;
-    top: 55%;
+    left: calc(57% - 7% * var(--pov-top));
+    top: calc(55% - 5% * var(--pov-top));
   }
 
   .chrome-label {
@@ -3699,16 +3699,17 @@ body.has-drawer .nav-pill {
   }
   :root {
     --charge: 1;
+    --vanish: 1;
     --impact: 0;
     --shatter: 1;
-    --pixelate: 0;
-    --blur: 0;
-    --pixel-alpha: 0;
+    --glitch: 0;
+    --glitch-shift: 0px;
+    --pov-top: 1;
+    --submerge: 1;
     --border-alpha: 0;
     --stage-open: 1;
   }
-  .border-layer,
-  .transition-pixel-canvas {
+  .border-layer {
     display: none;
   }
   .chart-fill { width: var(--w); }

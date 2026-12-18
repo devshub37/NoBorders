@@ -10,27 +10,11 @@
 
   const heroSection = document.getElementById('hero');
   const borderLayer = document.getElementById('borderLayer');
-  const transitionCanvas = document.getElementById('transitionCanvas');
-  const transitionCtx = transitionCanvas ? transitionCanvas.getContext('2d') : null;
+  const surfaceGlitchCanvas = document.getElementById('surfaceGlitchCanvas');
+  const surfaceGlitchCtx = surfaceGlitchCanvas ? surfaceGlitchCanvas.getContext('2d') : null;
   const scrollOpenBtn = document.getElementById('scrollOpenBtn');
 
-  const TRANSITION_PALETTE = [
-    '#F7F5F2', // grid-paper
-    '#F8F5F0', // ivory
-    '#FFE1D9', // cream
-    '#221409', // espresso
-    '#110F0D', // obsidian
-    '#7D4E2D', // brown
-    '#EC5D4F', // coral
-    '#FDADCA', // pink
-    '#A6FF80', // lime
-    '#7EB5D6', // steel
-    '#F2BD78', // apricot
-    '#89B886', // sage
-    '#D87A4A', // terracotta
-  ];
-
-  let lastRenderedKey = '';
+  let lastGlitchFrameKey = '';
   let heroScrollRaf = null;
   let heroAutoExpectedY = null;
   let lastDownwardInputAt = 0;
@@ -150,98 +134,112 @@
     }
   });
 
-  function syncTransitionCanvasSize() {
-    if (!transitionCanvas) return;
-    const w = transitionCanvas.clientWidth;
-    const h = transitionCanvas.clientHeight;
-    if (w > 0 && h > 0 && (transitionCanvas.width !== w || transitionCanvas.height !== h)) {
-      transitionCanvas.width = w;
-      transitionCanvas.height = h;
-      lastRenderedKey = '';
-    }
+  function hash2d(a, b) {
+    const x = Math.sin(a * 127.1 + b * 311.7) * 43758.5453123;
+    return x - Math.floor(x);
   }
 
-  function hash2(gx, gy) {
-    const n = Math.sin(gx * 127.1 + gy * 311.7) * 43758.5453123;
-    return n - Math.floor(n);
-  }
-
-  function pickTransitionColor(u, v, hVal, darkShift) {
-    const dx = Math.abs(u - 0.54);
-    const dy = Math.abs(v - 0.56);
-    const inFenceCorridor = dx < 0.08 && v > 0.34;
-    const inIconZone = dx >= 0.08 && dx < 0.30 && v > 0.36 && v < 0.86;
-    const radial = Math.min(1, Math.hypot(dx * 1.35, dy * 1.2));
-
-    // Shift toward espresso/obsidian (#221409, #110F0D) as p approaches 0.68
-    const darkThreshold = darkShift * 0.88 + (1 - radial) * 0.34;
-    if (hVal < darkThreshold - 0.24) {
-      return hVal < 0.36 ? TRANSITION_PALETTE[4] : TRANSITION_PALETTE[3]; // obsidian / espresso
-    }
-
-    if (inFenceCorridor) {
-      if (hVal < 0.42 + darkShift * 0.36) return TRANSITION_PALETTE[3]; // espresso
-      if (hVal < 0.62 + darkShift * 0.22) return TRANSITION_PALETTE[4]; // obsidian
-      if (hVal < 0.78) return TRANSITION_PALETTE[5]; // brown
-      if (hVal < 0.90) return TRANSITION_PALETTE[6]; // coral
-      return TRANSITION_PALETTE[10]; // apricot
-    }
-
-    if (inIconZone) {
-      if (darkShift > 0.68 && hVal < darkShift * 0.78) {
-        return hVal < 0.4 ? TRANSITION_PALETTE[3] : TRANSITION_PALETTE[4];
-      }
-      if (u < 0.54) {
-        if (hVal < 0.46) return TRANSITION_PALETTE[9]; // steel (Mac/Win)
-        if (hVal < 0.68) return TRANSITION_PALETTE[3]; // espresso
-        if (hVal < 0.84) return TRANSITION_PALETTE[1]; // ivory
-        return TRANSITION_PALETTE[7]; // pink
-      }
-      if (hVal < 0.36) return TRANSITION_PALETTE[11]; // sage (Android/Apple)
-      if (hVal < 0.58) return TRANSITION_PALETTE[8]; // lime
-      if (hVal < 0.78) return TRANSITION_PALETTE[4]; // obsidian
-      return TRANSITION_PALETTE[12]; // terracotta
-    }
-
-    // Periphery & upper drafting area: light paper hues + occasional brand accents
-    if (darkShift > 0.55 && hVal < (darkShift - 0.35) * 1.15) {
-      return hVal < 0.28 ? TRANSITION_PALETTE[5] : TRANSITION_PALETTE[3];
-    }
-    if (hVal < 0.42) return TRANSITION_PALETTE[0]; // grid-paper
-    if (hVal < 0.68) return TRANSITION_PALETTE[1]; // ivory
-    if (hVal < 0.84) return TRANSITION_PALETTE[2]; // cream
-    if (hVal < 0.91) return TRANSITION_PALETTE[7]; // pink
-    if (hVal < 0.96) return TRANSITION_PALETTE[6]; // coral
-    return TRANSITION_PALETTE[9]; // steel
-  }
-
-  function renderPixelTransition(pixelate) {
-    if (!transitionCanvas || !transitionCtx) return;
-    syncTransitionCanvasSize();
-    const w = transitionCanvas.width;
-    const h = transitionCanvas.height;
+  // Crisp vertical-column chromatic gradient glitch rendered directly onto the 3D floor surface
+  function renderSurfaceGlitch(glitchIntensity, progress) {
+    if (!surfaceGlitchCanvas || !surfaceGlitchCtx) return;
+    const w = surfaceGlitchCanvas.width;
+    const h = surfaceGlitchCanvas.height;
     if (w <= 0 || h <= 0) return;
 
-    const cellSize = Math.round(8 + 30 * pixelate);
-    const quantStep = Math.round(pixelate * 24);
-    const renderKey = `${w}x${h}:${cellSize}:${quantStep}`;
-    if (renderKey === lastRenderedKey) return;
-    lastRenderedKey = renderKey;
+    const tick = Math.round(progress * 38);
+    const frameKey = `${tick}:${Math.round(glitchIntensity * 20)}`;
+    if (frameKey === lastGlitchFrameKey) return;
+    lastGlitchFrameKey = frameKey;
 
-    transitionCtx.fillStyle = pixelate > 0.52 ? TRANSITION_PALETTE[3] : TRANSITION_PALETTE[0];
-    transitionCtx.fillRect(0, 0, w, h);
+    surfaceGlitchCtx.clearRect(0, 0, w, h);
 
-    const cols = Math.ceil(w / cellSize);
-    const rows = Math.ceil(h / cellSize);
-    for (let gy = 0; gy < rows; gy += 1) {
-      const y = gy * cellSize;
-      const v = (y + cellSize * 0.5) / h;
-      for (let gx = 0; gx < cols; gx += 1) {
-        const x = gx * cellSize;
-        const u = (x + cellSize * 0.5) / w;
-        const hVal = hash2(gx + quantStep * 0.13, gy - quantStep * 0.07);
-        transitionCtx.fillStyle = pickTransitionColor(u, v, hVal, pixelate);
-        transitionCtx.fillRect(x, y, cellSize, cellSize);
+    // Subtle soft rose-blush surface wash matching the uploaded vertical-column refraction field
+    const bgGrad = surfaceGlitchCtx.createRadialGradient(w * 0.5, h * 0.5, 24, w * 0.5, h * 0.5, w * 0.49);
+    bgGrad.addColorStop(0, 'rgba(255, 224, 240, 0.96)');
+    bgGrad.addColorStop(0.68, 'rgba(255, 212, 234, 0.88)');
+    bgGrad.addColorStop(1, 'rgba(247, 245, 242, 0)');
+    surfaceGlitchCtx.fillStyle = bgGrad;
+    surfaceGlitchCtx.fillRect(0, 0, w, h);
+
+    const ringAccents = [
+      '#00C8EC', // electric cyan
+      '#0B58E8', // deep cobalt
+      '#FF1B8D', // vivid magenta
+      '#EC5D4F', // coral
+      '#111B33', // deep ink
+      '#00A896', // teal
+      '#7EB5D6', // steel blue
+      '#A6FF80', // lime spark
+    ];
+    const innerPastels = [
+      '#FFB8DE',
+      '#FFD4EB',
+      '#E5D2FF',
+      '#BEEBFF',
+      '#FFC2B4',
+      '#FFFFFF',
+      '#F29EC8',
+    ];
+
+    const colW = 14;
+    const cols = Math.ceil(w / colW);
+    const cx = w * 0.5;
+    const cy = h * 0.48;
+    const rxBase = w * 0.32;
+    const ryBase = h * 0.44;
+
+    for (let c = 0; c < cols; c += 1) {
+      const x = c * colW;
+      const colJitter = (hash2d(c, tick * 0.17) - 0.5) * 44;
+      let y = -Math.abs(hash2d(c + 11, tick * 0.13) * 40);
+
+      while (y < h) {
+        const segH = Math.round(38 + hash2d(c * 3.1, Math.floor(y * 0.05) + tick * 0.11) * 76);
+        const segMidY = y + segH * 0.5;
+        const nx = (x + colW * 0.5 - cx) / rxBase;
+        const ny = (segMidY + colJitter * 0.25 - cy) / ryBase;
+        const dist = Math.hypot(nx, ny);
+        const hVal = hash2d(c + tick * 0.07, y * 0.09);
+
+        let topColor = null;
+        let botColor = null;
+
+        if (dist >= 0.72 && dist <= 1.04) {
+          // Bold chromatic refraction ring columns (cyan / cobalt / magenta / dark ink)
+          if (hVal < 0.74) {
+            topColor = ringAccents[Math.floor(hash2d(c + 2, tick + y) * ringAccents.length)];
+            botColor = hVal < 0.35
+              ? innerPastels[Math.floor(hash2d(c + 5, y) * innerPastels.length)]
+              : ringAccents[Math.floor(hash2d(c + 9, tick + y * 0.3) * ringAccents.length)];
+          } else {
+            topColor = '#FFE3F1';
+            botColor = '#FFB5DB';
+          }
+        } else if (dist < 0.72) {
+          // Central shimmering glitch columns (pink / rose / cyan / cobalt / magenta streaks)
+          if (hVal < 0.35) {
+            topColor = ringAccents[Math.floor(hash2d(c + 7, tick * 0.2 + y) * ringAccents.length)];
+            botColor = '#FFD4EC';
+          } else if (hVal < 0.88) {
+            topColor = innerPastels[Math.floor(hash2d(c + 3, tick + y) * innerPastels.length)];
+            botColor = innerPastels[Math.floor(hash2d(c + 19, tick + y * 0.5) * innerPastels.length)];
+          }
+        } else if (dist <= 1.44 && hVal < 0.46) {
+          // Subtle soft blush vertical streaks fading cleanly beyond ring
+          topColor = 'rgba(255, 198, 226, 0.74)';
+          botColor = 'rgba(255, 226, 241, 0.24)';
+        }
+
+        if (topColor && botColor) {
+          const grad = surfaceGlitchCtx.createLinearGradient(x, y, x, y + segH);
+          grad.addColorStop(0, topColor);
+          grad.addColorStop(0.55, botColor);
+          grad.addColorStop(1, topColor === botColor ? botColor : 'rgba(255, 228, 242, 0.68)');
+          surfaceGlitchCtx.fillStyle = grad;
+          surfaceGlitchCtx.fillRect(x, y, colW, segH);
+        }
+
+        y += segH;
       }
     }
   }
@@ -555,7 +553,8 @@
     const scrollY = window.scrollY || window.pageYOffset;
     const vh = window.innerHeight || 900;
 
-    // 1. Border-Break Hero Physics (5-phase timeline: fence -> impact -> pixelate -> spontaneous blur -> revealed)
+    // 1. Border-Break Hero Physics:
+    //    fence (icons collide at center) -> impact (icons vanish + surface glitch) -> topview (POV shifts top-down) -> submerge (surface comes forward into screen) -> revealed
     if (heroSection) {
       const heroTop = heroSection.offsetTop;
       const heroTravel = Math.max(1, heroSection.offsetHeight - vh);
@@ -569,11 +568,11 @@
         heroAutoSuppressedUntilUp = false;
       }
 
-      // Let user manually drive icons into the fence and break it (0..0.44);
-      // once shattered (p >= 0.44), auto-run pixelate -> soft blur -> revealed stage.
+      // Let user manually drive icons together to collide & vanish (0..0.42);
+      // once past collision (p >= 0.42), auto-run top-view tilt -> surface submerge -> revealed stage.
       if (
         !reducedMotion &&
-        p >= 0.44 &&
+        p >= 0.42 &&
         p < 0.92 &&
         movingDown &&
         !heroAutoTriggered &&
@@ -584,22 +583,24 @@
       ) {
         heroAutoTriggered = true;
         const remainFrac = Math.max(0.45, 1 - p);
-        startHeroAutoScroll(heroTop + heroTravel, Math.max(1650, Math.round(remainFrac * 2850)), true);
+        startHeroAutoScroll(heroTop + heroTravel, Math.max(1550, Math.round(remainFrac * 2600)), true);
       }
 
       let phase = 'fence';
-      if (p >= 0.84) {
+      if (p >= 0.88) {
         phase = 'revealed';
-      } else if (p >= 0.64) {
-        phase = 'blur';
-      } else if (p >= 0.44) {
-        phase = 'pixelate';
+      } else if (p >= 0.66) {
+        phase = 'submerge';
+      } else if (p >= 0.40) {
+        phase = 'topview';
       } else if (p >= 0.24) {
         phase = 'impact';
       }
       heroSection.dataset.heroPhase = phase;
 
-      // Windup slightly backward [0..0.05], then rush inward to hit fence at p=0.24
+      const smooth = (u) => u * u * (3 - 2 * u);
+
+      // Icons wind up slightly backward [0..0.05], then collide directly at center at p=0.24
       let charge = 0;
       if (p < 0.05) {
         charge = -(p / 0.05) * 0.08;
@@ -608,70 +609,67 @@
         charge = -0.08 + 1.08 * (rush * rush);
       }
 
-      // Impact shockwaves peak [0.21..0.35], tapering out through 0.46
+      // Icons vanish immediately on collision [0.24..0.30]
+      const vanish = reducedMotion ? 1 : smooth(clamp01((p - 0.24) / 0.06));
+
+      // Impact shockwaves peak right at collision [0.21..0.31], tapering out through 0.44
       let impact = 0;
       if (p >= 0.21 && p <= 0.31) {
         impact = clamp01((p - 0.21) / 0.10);
-      } else if (p > 0.31 && p <= 0.46) {
-        impact = 1 - clamp01((p - 0.31) / 0.15);
+      } else if (p > 0.31 && p <= 0.44) {
+        impact = 1 - clamp01((p - 0.31) / 0.13);
       }
 
-      // Fence spans/posts & splinters shatter outward [0.24..0.48]
-      const shatter = clamp01((p - 0.24) / 0.24);
+      // Fence spans/posts clear out rapidly on impact [0.24..0.44]
+      const shatter = clamp01((p - 0.24) / 0.20);
 
-      // Palette pixelation dissolves [0.44..0.64] -> soft sinusoidal bokeh blur [0.52..0.82]
-      const smooth = (u) => u * u * (3 - 2 * u);
-      const pixelate = reducedMotion ? 0 : clamp01((p - 0.44) / 0.20);
-      let blur = 0;
-      if (!reducedMotion && p >= 0.52) {
-        if (p < 0.64) {
-          blur = smooth(clamp01((p - 0.52) / 0.12)) * 0.20;
-        } else {
-          blur = 0.20 + 0.80 * (0.5 - 0.5 * Math.cos(clamp01((p - 0.64) / 0.16) * Math.PI));
-        }
+      // Surface glitch directly on the 3D surface [0.24..0.82] so it shimmers through top-view tilt & forward submerge
+      let glitch = 0;
+      let glitchShift = 0;
+      if (!reducedMotion && p >= 0.24 && p <= 0.82) {
+        const glEnv = p < 0.31
+          ? smooth(clamp01((p - 0.24) / 0.07))
+          : p < 0.58
+            ? 1
+            : 1 - smooth(clamp01((p - 0.58) / 0.24));
+        glitch = clamp01(glEnv);
+        const stepWave = Math.round(Math.sin(p * 110) * 3) / 3;
+        glitchShift = stepWave * 16 * glitch;
       }
 
-      // Pixel canvas coverage: smoothstep in [0.44..0.50], holds [0.50..0.62], silky crossfade [0.62..0.84]
-      let pixelAlpha = 0;
-      if (!reducedMotion && p >= 0.44 && p < 0.84) {
-        if (p < 0.50) {
-          pixelAlpha = smooth(clamp01((p - 0.44) / 0.06));
-        } else if (p < 0.62) {
-          pixelAlpha = 1;
-        } else {
-          pixelAlpha = 0.5 + 0.5 * Math.cos(clamp01((p - 0.62) / 0.22) * Math.PI);
-        }
-      }
+      // POV gently shifts from 78deg low angle to 0deg overhead top view [0.38..0.66]
+      const povTop = reducedMotion ? 1 : smooth(clamp01((p - 0.38) / 0.28));
 
-      // Border layer stays opacity 1 until canvas covers it at p=0.50, then gently softens out [0.50..0.64]
+      // Top-down surface comes forward along +Z and submerges into screen [0.66..0.88]
+      const submerge = reducedMotion ? 1 : smooth(clamp01((p - 0.66) / 0.22));
+
+      // Crisp optical handoff as surface submerges into screen [0.72..0.83] -> stage opens cleanly [0.78..0.88]
       let borderAlpha = 1;
-      if (reducedMotion || p >= 0.64) {
+      if (reducedMotion || p >= 0.83) {
         borderAlpha = 0;
-      } else if (p > 0.50) {
-        borderAlpha = 1 - smooth(clamp01((p - 0.50) / 0.14));
+      } else if (p > 0.72) {
+        borderAlpha = 1 - smooth(clamp01((p - 0.72) / 0.11));
       }
 
-      // Revealed NoBorders open stage gently blooms into crisp sharp focus [0.62..0.84]
-      const stageOpen = reducedMotion ? 1 : smooth(clamp01((p - 0.62) / 0.22));
+      const stageOpen = reducedMotion ? 1 : smooth(clamp01((p - 0.78) / 0.10));
 
       root.style.setProperty('--charge', charge.toFixed(4));
+      root.style.setProperty('--vanish', vanish.toFixed(4));
       root.style.setProperty('--impact', impact.toFixed(4));
       root.style.setProperty('--shatter', shatter.toFixed(4));
-      root.style.setProperty('--pixelate', pixelate.toFixed(4));
-      root.style.setProperty('--blur', blur.toFixed(4));
-      root.style.setProperty('--pixel-alpha', pixelAlpha.toFixed(4));
+      root.style.setProperty('--glitch', glitch.toFixed(4));
+      root.style.setProperty('--glitch-shift', `${glitchShift.toFixed(1)}px`);
+      root.style.setProperty('--pov-top', povTop.toFixed(4));
+      root.style.setProperty('--submerge', submerge.toFixed(4));
       root.style.setProperty('--border-alpha', borderAlpha.toFixed(4));
       root.style.setProperty('--stage-open', stageOpen.toFixed(4));
 
-      if (borderLayer) {
-        borderLayer.classList.toggle('is-cleared', reducedMotion || p >= 0.84);
+      if (!reducedMotion && glitch > 0.01) {
+        renderSurfaceGlitch(glitch, p);
       }
-      if (transitionCanvas) {
-        const hideCanvas = reducedMotion || p >= 0.84 || p < 0.44;
-        transitionCanvas.classList.toggle('is-hidden', hideCanvas);
-        if (!hideCanvas && pixelAlpha > 0) {
-          renderPixelTransition(pixelate);
-        }
+
+      if (borderLayer) {
+        borderLayer.classList.toggle('is-cleared', reducedMotion || p >= 0.88);
       }
     }
 
@@ -735,7 +733,7 @@
   window.addEventListener(
     'resize',
     () => {
-      syncTransitionCanvasSize();
+      lastGlitchFrameKey = '';
       requestScrollUpdate();
     },
     { passive: true }
@@ -764,7 +762,6 @@
     );
   }
 
-  syncTransitionCanvasSize();
   updateOnScroll();
 
   // Animated Tutorial Video chapter selector + live active indicator
