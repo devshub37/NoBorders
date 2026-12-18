@@ -7,6 +7,7 @@
 <br />
 
 [![Live Site](https://img.shields.io/badge/WEBSITE-noborders--beta.vercel.app-FDADCA?style=for-the-badge&labelColor=221409&logo=vercel&logoColor=A6FF80)](https://noborders-beta.vercel.app)
+[![Firebase Hosting](https://img.shields.io/badge/FIREBASE-noboders.web.app-F2BD78?style=for-the-badge&labelColor=221409&logo=firebase&logoColor=FFCA28)](https://noboders.web.app)
 [![macOS](https://img.shields.io/badge/macOS-.zip%20(417%20KB)-FFE1D9?style=for-the-badge&labelColor=221409&logo=apple&logoColor=FFFFFF)](https://github.com/devshub37/NoBorders/releases/latest/download/NoBorders-macOS.zip)
 [![Windows](https://img.shields.io/badge/Windows-.zip%20(32.1%20MB)-EC5D4F?style=for-the-badge&labelColor=221409&logo=windows&logoColor=FFFFFF)](https://github.com/devshub37/NoBorders/releases/latest/download/NoBorders-Windows.zip)
 [![Android](https://img.shields.io/badge/Android-.apk%20(9.9%20MB)-A6FF80?style=for-the-badge&labelColor=221409&logo=android&logoColor=A6FF80)](https://github.com/devshub37/NoBorders/releases/latest/download/NoBorders.apk)
@@ -116,7 +117,8 @@ NOBORDERS_REQUIRE_BROWSER_TEST=1 .venv/bin/pytest -v
 - `noborders/web/` — Browser dual-pane & mobile web workspace
 - `noborders/relay/` & `deploy/` — Cross-network relay server, Dockerfile & Fly.io config
 - `mobile/android/` & `mobile/ios/` — Native Jetpack Compose Android app & SwiftUI iOS app
-- `website/` — Promotional website ([noborders-beta.vercel.app](https://noborders-beta.vercel.app))
+- `website/` — Promotional website ([noborders-beta.vercel.app](https://noborders-beta.vercel.app) · [noboders.web.app](https://noboders.web.app))
+- `firebase.json` & `.firebaserc` — Firebase Hosting deployment config (`noboders`)
 - `tests/` — Cryptography, LAN/relay E2E, WebDAV, TLS, Windows & headless Chromium website tests
 
 </details>
