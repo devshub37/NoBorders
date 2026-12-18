@@ -6,7 +6,16 @@
       "firebase.json",
       "**/.*",
       "**/node_modules/**",
-      "vercel.json"
+      "vercel.json",
+      "api/**",
+      "package.json"
+    ],
+    "redirects": [
+      {
+        "source": "/downloads/:file",
+        "destination": "https://noborders-beta.vercel.app/downloads/:file",
+        "type": 302
+      }
     ],
     "cleanUrls": true,
     "trailingSlash": false,
@@ -30,6 +39,28 @@
           {
             "key": "Cache-Control",
             "value": "public, max-age=31536000, immutable"
+          }
+        ]
+      },
+      {
+        "source": "/downloads/*.@(zip|apk|ipa)",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "public, max-age=300"
+          },
+          {
+            "key": "Content-Disposition",
+            "value": "attachment"
+          }
+        ]
+      },
+      {
+        "source": "/downloads/*.json",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "public, max-age=60"
           }
         ]
       }

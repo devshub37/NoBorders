@@ -764,6 +764,14 @@
 
   updateOnScroll();
 
+  // Immediate feedback when starting a direct site download
+  document.querySelectorAll('a[download]').forEach((link) => {
+    link.addEventListener('click', () => {
+      const filename = link.getAttribute('download') || 'file';
+      showToast(`Starting download: ${filename}…`);
+    });
+  });
+
   // Animated Tutorial Video chapter selector + live active indicator
   const tutVideo = document.getElementById('tutorialVideo');
   const chapterBtns = document.querySelectorAll('.chapter-card[data-seek]');

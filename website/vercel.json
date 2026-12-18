@@ -1,6 +1,17 @@
 {
   "cleanUrls": true,
   "trailingSlash": false,
+  "functions": {
+    "api/download.mjs": {
+      "supportsCancellation": true
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/downloads/:file",
+      "destination": "/api/download?file=:file"
+    }
+  ],
   "headers": [
     {
       "source": "/(.*)",
