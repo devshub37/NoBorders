@@ -207,6 +207,16 @@ class HybridConnectionManager private constructor(private val context: Context) 
             return true
         }
 
+        internal fun isSigningDigestCompatible(
+            installedDigests: Set<String>,
+            candidateDigests: Set<String>
+        ): Boolean {
+            if (installedDigests.isEmpty() || candidateDigests.isEmpty()) return true
+            val normInstalled = installedDigests.map { it.trim().replace(":", "").lowercase(Locale.ROOT) }.toSet()
+            val normCandidate = candidateDigests.map { it.trim().replace(":", "").lowercase(Locale.ROOT) }.toSet()
+            return normInstalled.intersect(normCandidate).isNotEmpty()
+        }
+
         internal fun shouldSurfaceUpdateDialog(
             latestVersion: String,
             force: Boolean,
@@ -3240,6 +3250,50 @@ class HybridConnectionManager private constructor(private val context: Context) 
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun extractCertDigests(pkgInfo: android.content.pm.PackageInfo?): Set<String> {
+        if (pkgInfo == null) return emptySet()
+        val sigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val info = pkgInfo.signingInfo ?: return emptySet()
+            if (info.hasMultipleSigners()) info.apkContentsSigners else info.signingCertificateHistory
+        } else {
+            pkgInfo.signatures
+        } ?: return emptySet()
+        return sigs.mapNotNull { sig ->
+            runCatching {
+                MessageDigest.getInstance("SHA-256")
+                    .digest(sig.toByteArray())
+                    .joinToString("") { "%02x".format(it) }
+            }.getOrNull()
+        }.toSet()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun hasCompatibleApkSignature(apkFile: File): Boolean {
+        return runCatching {
+            val pm = context.packageManager
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                PackageManager.GET_SIGNING_CERTIFICATES
+            } else {
+                PackageManager.GET_SIGNATURES
+            }
+            val installedInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(flags.toLong()))
+            } else {
+                pm.getPackageInfo(context.packageName, flags)
+            }
+            val archiveInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.PackageInfoFlags.of(flags.toLong()))
+            } else {
+                pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
+            }
+            isSigningDigestCompatible(
+                extractCertDigests(installedInfo),
+                extractCertDigests(archiveInfo)
+            )
+        }.getOrDefault(true)
+    }
+
     fun installDownloadedApk(context: Context) {
         val st = _updateState.value
         val apkFile = st.readyApkPath?.let(::File)?.takeIf { it.isFile && it.length() > 0L }
@@ -3279,6 +3333,16 @@ class HybridConnectionManager private constructor(private val context: Context) 
                     )
                 }
             }
+            return
+        }
+
+        if (!hasCompatibleApkSignature(apkFile)) {
+            val verLabel = st.latestVersion?.takeIf { it.isNotBlank() }?.let { "v$it" } ?: "the latest version"
+            _updateState.value = st.copy(
+                readyApkPath = null,
+                statusMessage = null,
+                errorMessage = "Installed app uses a different signing key. Uninstall NoBorders once, then install $verLabel from noborders-beta.vercel.app so future updates install smoothly."
+            )
             return
         }
 

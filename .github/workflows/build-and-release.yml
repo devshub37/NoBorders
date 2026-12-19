@@ -149,25 +149,43 @@ jobs:
       - name: Build Android APK
         working-directory: mobile/android
         env:
+          CI_REF: ${{ github.ref }}
           KEYSTORE_B64: ${{ secrets.NOBORDERS_KEYSTORE_BASE64 }}
           NOBORDERS_KEYSTORE_PASSWORD: ${{ secrets.NOBORDERS_KEYSTORE_PASSWORD }}
           NOBORDERS_KEY_ALIAS: ${{ secrets.NOBORDERS_KEY_ALIAS }}
           NOBORDERS_KEY_PASSWORD: ${{ secrets.NOBORDERS_KEY_PASSWORD }}
         run: |
-          if [ -n "${KEYSTORE_B64:-}" ]; then
+          if [ -n "${KEYSTORE_B64:-}" ] && [ -n "${NOBORDERS_KEYSTORE_PASSWORD:-}" ] && [ -n "${NOBORDERS_KEY_ALIAS:-}" ] && [ -n "${NOBORDERS_KEY_PASSWORD:-}" ]; then
             echo "$KEYSTORE_B64" | base64 -d > release.keystore
+            trap 'rm -f release.keystore' EXIT
             export NOBORDERS_KEYSTORE_PATH="$PWD/release.keystore"
             gradle assembleRelease --no-daemon
+          elif [[ "${CI_REF:-}" == refs/tags/v* ]]; then
+            echo "::error::Missing Android signing secrets for release tag ${CI_REF}. Refusing to publish an inconsistently signed APK."
+            exit 1
           else
             gradle assembleDebug --no-daemon
           fi
-      - name: Stage APK artifact
+      - name: Stage and verify APK artifact
+        env:
+          CI_REF: ${{ github.ref }}
+          HAS_SIGNING: ${{ secrets.NOBORDERS_KEYSTORE_BASE64 != '' }}
         run: |
           mkdir -p dist
           if [ -f mobile/android/app/build/outputs/apk/release/app-release.apk ]; then
             cp mobile/android/app/build/outputs/apk/release/app-release.apk dist/NoBorders.apk
           else
             cp mobile/android/app/build/outputs/apk/debug/app-debug.apk dist/NoBorders.apk
+          fi
+          APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -name apksigner 2>/dev/null | sort | tail -n 1 || true)"
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs dist/NoBorders.apk
+            ACTUAL_SHA="$("$APKSIGNER" verify --print-certs dist/NoBorders.apk | awk '/SHA-256 digest:/ {print tolower($NF); exit}')"
+            EXPECTED_SHA="fcbe42b0ce6a9f619af44e957084ecb7e1ddf5fe5b70ca002ef61759817ed4c6"
+            if [ "${HAS_SIGNING}" = "true" ] && [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+              echo "::error::Signed APK SHA-256 ($ACTUAL_SHA) does not match expected persistent key ($EXPECTED_SHA)"
+              exit 1
+            fi
           fi
       - uses: actions/upload-artifact@v4
         with:

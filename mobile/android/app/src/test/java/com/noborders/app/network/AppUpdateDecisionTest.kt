@@ -95,4 +95,16 @@ class AppUpdateDecisionTest {
             )
         )
     }
+
+    @Test
+    fun isSigningDigestCompatibleChecksNormalizedSha256Sets() {
+        val persistent = "FC:BE:42:B0:CE:6A:9F:61:9A:F4:4E:95:70:84:EC:B7:E1:DD:F5:FE:5B:70:CA:00:2E:F6:17:59:81:7E:D4:C6"
+        val persistentLower = "fcbe42b0ce6a9f619af44e957084ecb7e1ddf5fe5b70ca002ef61759817ed4c6"
+        val randomOld = "6a132f54973435b9307c531fb279791c804a10b597eb905a2c90447e312ab10c"
+
+        assertTrue(HybridConnectionManager.isSigningDigestCompatible(setOf(persistent), setOf(persistentLower)))
+        assertFalse(HybridConnectionManager.isSigningDigestCompatible(setOf(randomOld), setOf(persistentLower)))
+        assertTrue(HybridConnectionManager.isSigningDigestCompatible(emptySet(), setOf(persistentLower)))
+        assertTrue(HybridConnectionManager.isSigningDigestCompatible(setOf(persistentLower), emptySet()))
+    }
 }
