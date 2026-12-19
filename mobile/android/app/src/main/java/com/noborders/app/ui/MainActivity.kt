@@ -81,6 +81,7 @@ import com.noborders.app.R
 import com.noborders.app.network.HybridConnectionManager
 import com.noborders.app.service.NoBordersForegroundService
 import com.noborders.app.storage.NoBordersDocumentsProvider
+import com.noborders.app.ui.player.VlcPlayerActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -495,7 +496,6 @@ fun NoBordersApp(
     var tab by remember { mutableIntStateOf(0) }
     var tabSwitchCount by remember { mutableIntStateOf(0) }
     var shareBusy by remember { mutableStateOf(false) }
-    var activeMedia by remember { mutableStateOf<PickedMediaItem?>(null) }
 
     val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
@@ -574,7 +574,7 @@ fun NoBordersApp(
             runCatching {
                 ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            activeMedia = resolvePickedMedia(ctx, uri)
+            ctx.startActivity(VlcPlayerActivity.createIntent(ctx, uri))
         }
     }
 
@@ -582,13 +582,6 @@ fun NoBordersApp(
         if (connState.paired) {
             ensureServiceRunning()
         }
-    }
-
-    if (activeMedia != null) {
-        VlcPlayerDialog(
-            item = activeMedia!!,
-            onDismiss = { activeMedia = null }
-        )
     }
 
     LaunchedEffect(openUpdateRequested, updateState.updateAvailable) {
@@ -684,7 +677,7 @@ fun NoBordersApp(
         )
     }
 
-    val hasOverlayModal = activeMedia != null || showUpdateDialog
+    val hasOverlayModal = showUpdateDialog
     val focusScale by animateFloatAsState(
         targetValue = if (hasOverlayModal) 0.975f else 1f,
         animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),

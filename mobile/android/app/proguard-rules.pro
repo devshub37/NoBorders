@@ -4,6 +4,7 @@
 
 -keep class com.noborders.app.ui.MainActivity { *; }
 -keep class com.noborders.app.ui.PortraitCaptureActivity { *; }
+-keep class com.noborders.app.ui.player.** { *; }
 -keep class com.noborders.app.service.** { *; }
 -keep class com.noborders.app.storage.NoBordersDocumentsProvider { *; }
 
