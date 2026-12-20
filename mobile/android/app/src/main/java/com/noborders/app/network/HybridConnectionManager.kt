@@ -56,6 +56,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.io.RandomAccessFile
 import java.lang.ref.WeakReference
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -144,9 +145,11 @@ class HybridConnectionManager private constructor(private val context: Context) 
         private const val KEY_SAVED_HOSTS = "saved_hosts_json"
         private const val KEY_ACTIVE_MAC_ID = "active_mac_id"
         private const val KEY_DEVICE_ID = "device_id"
-        private const val CHUNK_SIZE = 1_048_576
-        private const val SLIDING_CONCURRENCY = 4
-        private const val CHUNK_RPC_CONCURRENCY = 4
+        private const val CHUNK_SIZE = 524_288
+        private const val SLIDING_CONCURRENCY = 2
+        private const val CHUNK_RPC_CONCURRENCY = 2
+        private const val STREAM_PUSH_CONCURRENCY = 4
+        private const val STREAM_BUFFER_BYTES = 262_144
         private const val WS_MAX_BUFFERED_BYTES = 4L * 1024L * 1024L
         private const val WS_BACKPRESSURE_TIMEOUT_MS = 60_000L
         private const val RPC_TIMEOUT_MS = 60_000L
@@ -259,14 +262,16 @@ class HybridConnectionManager private constructor(private val context: Context) 
     private val client = OkHttpClient.Builder()
         .connectTimeout(4, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.SECONDS)
-        .writeTimeout(60, TimeUnit.SECONDS)
-        .pingInterval(30, TimeUnit.SECONDS)
+        .writeTimeout(45, TimeUnit.SECONDS)
+        .pingInterval(20, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 
     private val transferClient = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
+        .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
         .writeTimeout(120, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 
     private val updateCheckClient = OkHttpClient.Builder()
@@ -282,6 +287,7 @@ class HybridConnectionManager private constructor(private val context: Context) 
     private val pendingRpc = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
     private val wsSendMutex = Mutex()
     private val chunkRpcSemaphore = Semaphore(CHUNK_RPC_CONCURRENCY)
+    private val streamPushSemaphore = Semaphore(STREAM_PUSH_CONCURRENCY)
     private val thumbCache = LruCache<String, Bitmap>(96)
     private val clipImageCache = LruCache<String, Bitmap>(24)
     private val mediaStreamManager by lazy {
@@ -1393,7 +1399,13 @@ class HybridConnectionManager private constructor(private val context: Context) 
                     .put("type", "peer_auth")
                     .put("token", host.authToken)
                     .put("e2ee", sharedKey != null)
-                    .put("device_info", JSONObject().put("platform", "android").put("roots", storageHandler.listRootsEntries()))
+                    .put(
+                        "device_info",
+                        JSONObject()
+                            .put("platform", "android")
+                            .put("binary_stream", true)
+                            .put("roots", storageHandler.listRootsEntries())
+                    )
                 webSocket.send(auth.toString())
             }
 
@@ -1461,7 +1473,11 @@ class HybridConnectionManager private constructor(private val context: Context) 
                             val isChunkMethod = method == "fs.read_chunk" || method == "fs.write_chunk"
                             val dispatch: suspend () -> Unit = {
                                 val resp = try {
-                                    val res = storageHandler.handle(method, params)
+                                    val res = if (method == "fs.stream_push") {
+                                        handleStreamPush(params)
+                                    } else {
+                                        storageHandler.handle(method, params)
+                                    }
                                     JSONObject().put("type", "res").put("id", id).put("result", res)
                                 } catch (e: StorageRpcException) {
                                     JSONObject().put("type", "res").put("id", id).put(
@@ -1674,6 +1690,99 @@ class HybridConnectionManager private constructor(private val context: Context) 
         return header.substring(slash + 1).trim().toLongOrNull()
     }
 
+    private fun handleStreamPush(params: JSONObject): JSONObject {
+        val streamId = params.optString("stream_id", "").trim()
+        val vpath = params.optString("path", "").trim()
+        val start = params.optLong("start", -1L)
+        val end = params.optLong("end", -1L)
+        if (streamId.isEmpty() || vpath.isEmpty() || start < 0L || end < start) {
+            throw StorageRpcException("bad_request", 400, "Invalid stream_push params")
+        }
+        val lanBase = activeLanHttpBase?.trimEnd('/')
+        val token = activeHost()?.authToken
+        if (lanBase.isNullOrBlank() || token.isNullOrBlank()) {
+            return JSONObject().put("ok", false).put("reason", "lan_unavailable")
+        }
+        val file = storageHandler.resolveReadableFile(vpath)
+        val fileLen = file.length()
+        if (start >= fileLen) {
+            throw StorageRpcException("bad_request", 400, "Start offset past EOF")
+        }
+        val safeEnd = minOf(end, fileLen - 1L)
+        val totalBytes = safeEnd - start + 1L
+        val httpClient = pinnedClientForCurrentHost()
+        scope.launch(Dispatchers.IO) {
+            streamPushSemaphore.withPermit {
+                runCatching {
+                    val body = object : RequestBody() {
+                        override fun contentType() = "application/octet-stream".toMediaType()
+                        override fun contentLength(): Long = totalBytes
+                        override fun isOneShot(): Boolean = true
+                        override fun writeTo(sink: BufferedSink) {
+                            val buf = ByteArray(STREAM_BUFFER_BYTES)
+                            RandomAccessFile(file, "r").use { raf ->
+                                raf.seek(start)
+                                var remaining = totalBytes
+                                while (remaining > 0L) {
+                                    val want = minOf(buf.size.toLong(), remaining).toInt()
+                                    val n = raf.read(buf, 0, want)
+                                    if (n <= 0) break
+                                    sink.write(buf, 0, n)
+                                    remaining -= n.toLong()
+                                }
+                            }
+                        }
+                    }
+                    val req = Request.Builder()
+                        .url("$lanBase/api/stream/${Uri.encode(streamId)}")
+                        .header("Authorization", "Bearer $token")
+                        .post(body)
+                        .build()
+                    httpClient.newCall(req).execute().use { /* consume response & return conn to pool */ }
+                }
+            }
+        }
+        return JSONObject().put("ok", true).put("bytes", totalBytes)
+    }
+
+    private suspend fun waitForLanBase(timeoutMs: Long = 20_000L): String? {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (true) {
+            val base = activeLanHttpBase?.trimEnd('/')
+            if (!base.isNullOrBlank() && !activeHost()?.authToken.isNullOrBlank()) {
+                return base
+            }
+            if (System.currentTimeMillis() >= deadline) return null
+            delay(300L)
+        }
+    }
+
+    private fun queryResumableUploadOffset(
+        httpClient: OkHttpClient,
+        lanBase: String,
+        token: String,
+        destFolder: String,
+        rel: String,
+        knownSize: Long
+    ): Long {
+        if (knownSize < 0L) return 0L
+        return try {
+            val url = "$lanBase/api/mac/fs/upload/status?dir=${Uri.encode(destFolder)}&name=${Uri.encode(rel)}&size=$knownSize"
+            val req = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $token")
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return 0L
+                val j = JSONObject(resp.body?.string() ?: "{}")
+                j.optLong("offset", 0L).coerceIn(0L, knownSize)
+            }
+        } catch (_: Exception) {
+            0L
+        }
+    }
+
     private suspend fun downloadMacFileToPart(
         vpath: String,
         partFile: File,
@@ -1681,74 +1790,76 @@ class HybridConnectionManager private constructor(private val context: Context) 
         onProgress: (Long, Long) -> Unit = { _, _ -> }
     ) {
         partFile.parentFile?.mkdirs()
-        val lanBase = activeLanHttpBase
-        val token = activeHost()?.authToken
-
-        if (!lanBase.isNullOrBlank() && !token.isNullOrBlank()) {
+        var attempt = 0
+        val maxLanAttempts = 8
+        while (attempt < maxLanAttempts) {
+            val lanBase = waitForLanBase(if (attempt == 0) 2_000L else 15_000L) ?: break
+            val token = activeHost()?.authToken ?: break
+            attempt++
             try {
                 val httpClient = pinnedClientForCurrentHost()
-                var attempt = 0
-                while (attempt < 2) {
-                    attempt++
-                    val existingLen = if (partFile.exists()) partFile.length() else 0L
-                    val reqBuilder = Request.Builder()
-                        .url("${lanBase.trimEnd('/')}/api/mac/fs/download?path=${Uri.encode(vpath)}")
-                        .header("Authorization", "Bearer $token")
-                    if (existingLen > 0L) {
-                        reqBuilder.header("Range", "bytes=$existingLen-")
-                    }
-                    var shouldRetryFresh = false
-                    httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                        if (resp.code == 416) {
-                            val rangeTotal = parseTotalFromContentRange(resp.header("Content-Range"))
-                                ?: runCatching {
-                                    callMac("fs.stat", JSONObject().put("path", vpath)).optLong("size", -1L)
-                                }.getOrNull()?.takeIf { it >= 0L }
-                            if (rangeTotal != null && existingLen == rangeTotal) {
-                                onProgress(rangeTotal, rangeTotal)
-                                return
-                            }
-                            partFile.delete()
-                            shouldRetryFresh = true
-                            return@use
-                        }
-                        if (resp.isSuccessful) {
-                            val body = resp.body ?: throw IllegalStateException("Empty body")
-                            val append = resp.code == 206 && existingLen > 0L
-                            val startOffset = if (append) existingLen else 0L
-                            val total = if (resp.code == 206) {
-                                parseTotalFromContentRange(resp.header("Content-Range"))
-                                    ?: body.contentLength().takeIf { it > 0 }?.let { startOffset + it }
-                                    ?: expectedSize.coerceAtLeast(0L)
-                            } else {
-                                body.contentLength().takeIf { it > 0 } ?: expectedSize.coerceAtLeast(0L)
-                            }
-                            FileOutputStream(partFile, append).use { fos ->
-                                val buf = ByteArray(262144)
-                                var copied = startOffset
-                                body.byteStream().use { ins ->
-                                    while (true) {
-                                        currentCoroutineContext().ensureActive()
-                                        val n = ins.read(buf)
-                                        if (n <= 0) break
-                                        fos.write(buf, 0, n)
-                                        copied += n
-                                        onProgress(copied, total)
-                                    }
-                                }
-                                fos.flush()
-                            }
+                val existingLen = if (partFile.exists()) partFile.length() else 0L
+                val reqBuilder = Request.Builder()
+                    .url("$lanBase/api/mac/fs/download?path=${Uri.encode(vpath)}")
+                    .header("Authorization", "Bearer $token")
+                if (existingLen > 0L) {
+                    reqBuilder.header("Range", "bytes=$existingLen-")
+                }
+                var shouldRetryFresh = false
+                httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                    if (resp.code == 416) {
+                        val rangeTotal = parseTotalFromContentRange(resp.header("Content-Range"))
+                            ?: runCatching {
+                                callMac("fs.stat", JSONObject().put("path", vpath)).optLong("size", -1L)
+                            }.getOrNull()?.takeIf { it >= 0L }
+                        if (rangeTotal != null && existingLen == rangeTotal) {
+                            onProgress(rangeTotal, rangeTotal)
                             return
                         }
+                        partFile.delete()
+                        shouldRetryFresh = true
+                        return@use
                     }
-                    if (!shouldRetryFresh) {
-                        break
+                    if (resp.isSuccessful) {
+                        val body = resp.body ?: throw IllegalStateException("Empty body")
+                        val append = resp.code == 206 && existingLen > 0L
+                        val startOffset = if (append) existingLen else 0L
+                        val total = if (resp.code == 206) {
+                            parseTotalFromContentRange(resp.header("Content-Range"))
+                                ?: body.contentLength().takeIf { it > 0 }?.let { startOffset + it }
+                                ?: expectedSize.coerceAtLeast(0L)
+                        } else {
+                            body.contentLength().takeIf { it > 0 } ?: expectedSize.coerceAtLeast(0L)
+                        }
+                        FileOutputStream(partFile, append).use { fos ->
+                            val buf = ByteArray(STREAM_BUFFER_BYTES)
+                            var copied = startOffset
+                            body.byteStream().use { ins ->
+                                while (true) {
+                                    currentCoroutineContext().ensureActive()
+                                    val n = ins.read(buf)
+                                    if (n <= 0) break
+                                    fos.write(buf, 0, n)
+                                    copied += n
+                                    onProgress(copied, total)
+                                }
+                            }
+                            fos.flush()
+                        }
+                        if (total <= 0L || partFile.length() >= total) {
+                            return
+                        }
+                        throw IOException("Incomplete download (${partFile.length()} / $total)")
                     }
+                }
+                if (!shouldRetryFresh) {
+                    delay(minOf(3_000L, 400L * attempt))
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                // Fall through to resumable E2EE WebSocket RPC sliding-window fallback
+                if (attempt >= maxLanAttempts) break
+                delay(minOf(3_000L, 400L * attempt))
             }
         }
 
@@ -2153,16 +2264,31 @@ class HybridConnectionManager private constructor(private val context: Context) 
         val rel = if (cleanParts.isEmpty()) safeBaseName else cleanParts.joinToString("/")
         val destFolder = resolveUploadTargetDir(targetMacDir)
 
-        val lanBase = activeLanHttpBase
-        val token = activeHost()?.authToken
-        if (!lanBase.isNullOrBlank() && !token.isNullOrBlank()) {
+        val maxLanAttempts = 8
+        var lanAttempt = 0
+        while (lanAttempt < maxLanAttempts) {
+            val lanBase = waitForLanBase(if (lanAttempt == 0) 2_000L else 15_000L) ?: break
+            val token = activeHost()?.authToken ?: break
+            lanAttempt++
             try {
+                val httpClient = pinnedClientForCurrentHost()
+                val startOffset = if (knownSize >= 0L) {
+                    queryResumableUploadOffset(httpClient, lanBase, token, destFolder, rel, knownSize)
+                } else {
+                    0L
+                }
+                val expectedBodyLen = if (knownSize >= 0L) (knownSize - startOffset).coerceAtLeast(0L) else -1L
                 val streamingBody = object : RequestBody() {
                     override fun contentType() = "application/octet-stream".toMediaType()
-                    override fun contentLength(): Long = knownSize
+                    override fun contentLength(): Long = expectedBodyLen
+                    override fun isOneShot(): Boolean = true
                     override fun writeTo(sink: BufferedSink) {
-                        val buf = ByteArray(262144)
+                        if (expectedBodyLen == 0L) return
+                        val buf = ByteArray(STREAM_BUFFER_BYTES)
                         context.contentResolver.openInputStream(uri)?.use { ins ->
+                            if (startOffset > 0L) {
+                                skipFully(ins, startOffset)
+                            }
                             while (true) {
                                 val n = ins.read(buf)
                                 if (n <= 0) break
@@ -2176,12 +2302,18 @@ class HybridConnectionManager private constructor(private val context: Context) 
                     multipartBuilder.addFormDataPart("relpath", rel)
                 }
                 multipartBuilder.addFormDataPart("file", safeBaseName, streamingBody)
+                val resumableQuery = if (knownSize >= 0L) {
+                    "&resumable=1&start_offset=$startOffset&total_size=$knownSize"
+                } else {
+                    ""
+                }
                 val req = Request.Builder()
-                    .url("${lanBase.trimEnd('/')}/api/mac/fs/upload?dir=${Uri.encode(destFolder)}")
+                    .url("$lanBase/api/mac/fs/upload?dir=${Uri.encode(destFolder)}$resumableQuery")
                     .header("Authorization", "Bearer $token")
                     .post(multipartBuilder.build())
                     .build()
-                pinnedClientForCurrentHost().newCall(req).execute().use { resp ->
+                var retryAfterConflict = false
+                httpClient.newCall(req).execute().use { resp ->
                     if (resp.isSuccessful) {
                         return rel
                     }
@@ -2191,6 +2323,12 @@ class HybridConnectionManager private constructor(private val context: Context) 
                         }.getOrNull()?.takeIf { it.isNotBlank() } ?: "Upload forbidden (view-only)"
                         throw IllegalStateException(errMsg)
                     }
+                    if (resp.code == 409) {
+                        retryAfterConflict = true
+                    }
+                }
+                if (!retryAfterConflict) {
+                    delay(minOf(3_000L, 400L * lanAttempt))
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -2200,9 +2338,11 @@ class HybridConnectionManager private constructor(private val context: Context) 
                 ) {
                     throw e
                 }
-                // Fall through to resumable WS RPC chunked upload
+                if (lanAttempt >= maxLanAttempts) break
+                delay(minOf(3_000L, 400L * lanAttempt))
             } catch (_: Exception) {
-                // Fall through to resumable WS RPC chunked upload
+                if (lanAttempt >= maxLanAttempts) break
+                delay(minOf(3_000L, 400L * lanAttempt))
             }
         }
 
@@ -2361,18 +2501,18 @@ class HybridConnectionManager private constructor(private val context: Context) 
         file: File,
         fileName: String,
         targetMacDir: String
-    ): Result<String> = withContext(Dispatchers.IO) {
+    ): Result<String> = scope.async(Dispatchers.IO) {
         runCatching {
             val size = if (file.exists()) file.length() else -1L
             uploadSingleFile(Uri.fromFile(file), fileName, size, targetMacDir, null)
         }
-    }
+    }.await()
 
     suspend fun uploadUriToMac(
         uri: Uri,
         targetMacDir: String,
         relativePath: String? = null
-    ): Result<String> = withContext(Dispatchers.IO) {
+    ): Result<String> = scope.async(Dispatchers.IO) {
         runCatching {
             var fileName = "upload_${System.currentTimeMillis()}"
             var knownSize = -1L
@@ -2388,7 +2528,7 @@ class HybridConnectionManager private constructor(private val context: Context) 
             }
             uploadSingleFile(uri, fileName, knownSize, targetMacDir, relativePath)
         }
-    }
+    }.await()
 
     suspend fun uploadFolderToMac(
         treeUri: Uri,

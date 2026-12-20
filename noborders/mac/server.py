@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import io
 import json
 import mimetypes
@@ -65,6 +66,16 @@ PRINCIPAL_KEY: web.RequestKey[dict[str, Any]] = web.RequestKey("principal", dict
 
 
 @dataclass
+class _PendingStream:
+    peer_id: str
+    queue: asyncio.Queue[bytes | BaseException | None]
+    expected_bytes: int
+    received_bytes: int = 0
+    started: bool = False
+    aborted: bool = False
+
+
+@dataclass
 class ConnectedPhonePeer:
     peer_id: str
     name: str
@@ -119,12 +130,16 @@ class MacHubServer:
         self._finder_unmount_tasks: dict[str, asyncio.Task[None]] = {}
         self._last_mount_errors: dict[str, str] = {}
         self._finder_mount_lock = asyncio.Lock()
+        self._mount_status_cache: tuple[float, dict[str, str]] = (0.0, {})
+        self._pending_streams: dict[str, _PendingStream] = {}
         self.tls_cert_sha256: Optional[str] = None
 
         self.webdav_bridge = WebDAVBridge(
             mac_storage=self.storage,
             get_peer=lambda pid: self.connected_peers.get(pid),
             list_peers=lambda: list(self.connected_peers.values()),
+            stream_peer_range=self.stream_peer_file_range,
+            wait_for_peer=self._wait_for_peer,
         )
 
         self.app = self._build_app()
@@ -301,6 +316,8 @@ class MacHubServer:
         app.router.add_get("/api/mac/fs/text", self.handle_mac_read_text)
         app.router.add_put("/api/mac/fs/text", self.handle_mac_write_text)
         app.router.add_post("/api/mac/fs/upload", self.handle_mac_upload)
+        app.router.add_get("/api/mac/fs/upload/status", self.handle_mac_upload_status)
+        app.router.add_post("/api/stream/{stream_id}", self.handle_peer_stream_upload)
         app.router.add_post("/api/mac/fs/mkdir", self.handle_mac_mkdir)
         app.router.add_post("/api/mac/fs/rename", self.handle_mac_rename)
         app.router.add_post("/api/mac/fs/move", self.handle_mac_move)
@@ -1283,6 +1300,36 @@ class MacHubServer:
             dest_vpath = f"{target_dir}/{rel_name}"
             yield dest_vpath, part
 
+    def _resumable_part_path(self, real_path: Path, vpath: str, total_size: int) -> Path:
+        key = hashlib.sha256(f"{vpath}|{total_size}".encode("utf-8")).hexdigest()[:12]
+        return real_path.parent / f".{real_path.name}.noborders.part.{key}"
+
+    async def handle_mac_upload_status(self, request: web.Request) -> web.Response:
+        target_dir = normalize_vpath(request.query.get("dir", ""))
+        raw_name = request.query.get("name", "")
+        if not target_dir or not raw_name:
+            return web.json_response({"offset": 0})
+        try:
+            total_size = int(request.query.get("size", "-1"))
+        except ValueError:
+            return web.json_response({"error": "bad_request", "message": "Invalid size"}, status=400)
+        if total_size < 0:
+            return web.json_response({"offset": 0})
+        rel_name = normalize_vpath(raw_name)
+        if not rel_name:
+            return web.json_response({"offset": 0})
+        dest_vpath = f"{target_dir}/{rel_name}"
+        res = await asyncio.to_thread(self.storage.resolve, dest_vpath, require_writable=True)
+        part_path = self._resumable_part_path(res.real_path, res.vpath, total_size)
+        offset = 0
+        if part_path.is_file():
+            sz = part_path.stat().st_size
+            if 0 < sz <= total_size:
+                offset = sz
+            elif sz > total_size:
+                part_path.unlink(missing_ok=True)
+        return web.json_response({"offset": offset, "total_size": total_size})
+
     async def handle_mac_upload(self, request: web.Request) -> web.Response:
         target_dir = normalize_vpath(request.query.get("dir", ""))
         if not target_dir:
@@ -1291,6 +1338,11 @@ class MacHubServer:
             initial_start_offset = max(0, int(request.query.get("start_offset", "0")))
         except ValueError:
             return web.json_response({"error": "bad_request", "message": "Invalid start_offset"}, status=400)
+        resumable = request.query.get("resumable", "0") in {"1", "true"}
+        try:
+            expected_total = int(request.query.get("total_size", "-1"))
+        except ValueError:
+            return web.json_response({"error": "bad_request", "message": "Invalid total_size"}, status=400)
 
         uploaded: list[dict[str, Any]] = []
         part_idx = 0
@@ -1303,15 +1355,35 @@ class MacHubServer:
             if res.real_path.exists() and res.real_path.is_dir():
                 return web.json_response({"error": "conflict", "message": "Target path is a directory"}, status=409)
             await asyncio.to_thread(res.real_path.parent.mkdir, parents=True, exist_ok=True)
-            use_atomic_tmp = offset == 0
-            write_path = (
-                res.real_path.parent / f".{res.real_path.name}.noborders.part.{uuid.uuid4().hex[:8]}"
-                if use_atomic_tmp
-                else res.real_path
-            )
-            mode = "wb" if (use_atomic_tmp or not write_path.exists()) else "r+b"
+            use_resumable_part = resumable and expected_total >= 0 and part_idx == 1
+            use_atomic_tmp = (offset == 0) and not use_resumable_part
+            if use_resumable_part:
+                write_path = self._resumable_part_path(res.real_path, res.vpath, expected_total)
+                if offset == 0:
+                    mode = "wb"
+                elif write_path.exists():
+                    cur_sz = write_path.stat().st_size
+                    if offset > cur_sz:
+                        return web.json_response(
+                            {"error": "range_mismatch", "message": f"Expected offset <= {cur_sz}", "offset": cur_sz},
+                            status=409,
+                        )
+                    mode = "r+b"
+                else:
+                    return web.json_response(
+                        {"error": "part_missing", "message": "Upload staging file missing", "offset": 0},
+                        status=409,
+                    )
+            elif use_atomic_tmp:
+                write_path = res.real_path.parent / f".{res.real_path.name}.noborders.part.{uuid.uuid4().hex[:8]}"
+                mode = "wb"
+            else:
+                write_path = res.real_path
+                mode = "wb" if not write_path.exists() else "r+b"
+
             fh = await asyncio.to_thread(write_path.open, mode)
             completed = False
+            written_end = offset
             try:
                 if offset > 0:
                     await asyncio.to_thread(fh.seek, offset)
@@ -1320,10 +1392,21 @@ class MacHubServer:
                     if not chunk:
                         break
                     await asyncio.to_thread(fh.write, chunk)
+                    written_end += len(chunk)
                 await asyncio.to_thread(fh.flush)
                 await asyncio.to_thread(fh.close)
                 fh = None
-                if use_atomic_tmp:
+                if use_resumable_part:
+                    if expected_total >= 0 and written_end < expected_total:
+                        raise ConnectionError(f"Incomplete upload ({written_end}/{expected_total})")
+                    if expected_total >= 0 and written_end > expected_total:
+                        write_path.unlink(missing_ok=True)
+                        return web.json_response(
+                            {"error": "size_mismatch", "message": "Uploaded bytes exceeded expected size"},
+                            status=400,
+                        )
+                    await asyncio.to_thread(os.replace, write_path, res.real_path)
+                elif use_atomic_tmp:
                     await asyncio.to_thread(os.replace, write_path, res.real_path)
                 completed = True
             finally:
@@ -1423,6 +1506,197 @@ class MacHubServer:
             raise RpcError("peer_offline", f"Phone '{peer_id}' is not connected", status=404)
         return peer
 
+    def _cached_webdav_mounts(self) -> dict[str, str]:
+        now = time.monotonic()
+        ts, mounts = self._mount_status_cache
+        if now - ts < 2.0:
+            return mounts
+        mounts = self._parse_webdav_mounts()
+        self._mount_status_cache = (now, mounts)
+        return mounts
+
+    def _is_mount_active_cached(self, mount_point: Path) -> bool:
+        if sys.platform not in {"darwin", "win32"}:
+            return False
+        mounts = self._cached_webdav_mounts()
+        if sys.platform == "win32":
+            raw = str(mount_point).rstrip("\\").lower()
+            return any(drv.rstrip("\\").lower() == raw or remote.rstrip("\\").lower() == raw for drv, remote in mounts.items())
+        target_str = str(mount_point)
+        try:
+            resolved_str = str(mount_point.resolve())
+        except OSError:
+            resolved_str = target_str
+        return resolved_str in mounts or target_str in mounts
+
+    async def _wait_for_peer(self, peer_id: str, timeout: float = 25.0) -> Optional[ConnectedPhonePeer]:
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
+            peer = self.connected_peers.get(peer_id)
+            if peer is not None:
+                return peer
+            if time.monotonic() >= deadline:
+                return None
+            await asyncio.sleep(0.25)
+
+    async def handle_peer_stream_upload(self, request: web.Request) -> web.Response:
+        principal = request.get(PRINCIPAL_KEY) or {}
+        stream_id = request.match_info["stream_id"]
+        stream = self._pending_streams.get(stream_id)
+        if stream is None:
+            return web.json_response({"error": "stream_not_found"}, status=404)
+        if principal.get("role") != "peer" or not secrets.compare_digest(principal.get("id", ""), stream.peer_id):
+            return web.json_response({"error": "forbidden"}, status=403)
+        if stream.started:
+            return web.json_response({"error": "stream_already_started"}, status=409)
+        stream.started = True
+
+        completed = False
+        try:
+            async for chunk in request.content.iter_chunked(262144):
+                if stream.aborted:
+                    return web.Response(status=499)
+                if not chunk:
+                    continue
+                while not stream.aborted:
+                    try:
+                        await asyncio.wait_for(stream.queue.put(chunk), timeout=2.0)
+                        break
+                    except asyncio.TimeoutError:
+                        continue
+                stream.received_bytes += len(chunk)
+            if stream.expected_bytes >= 0 and stream.received_bytes < stream.expected_bytes:
+                raise ConnectionError(
+                    f"Short binary stream ({stream.received_bytes}/{stream.expected_bytes})"
+                )
+            completed = True
+            return web.json_response({"ok": True, "bytes": stream.received_bytes})
+        except (ClientConnectionResetError, ConnectionResetError, BrokenPipeError, ConnectionError) as exc:
+            if not stream.aborted:
+                try:
+                    stream.queue.put_nowait(ConnectionError(str(exc) or "Binary stream interrupted"))
+                except asyncio.QueueFull:
+                    pass
+            return web.json_response({"error": "stream_interrupted"}, status=499)
+        except Exception as exc:
+            if not stream.aborted:
+                try:
+                    stream.queue.put_nowait(ConnectionError(str(exc)))
+                except asyncio.QueueFull:
+                    pass
+            return web.json_response({"error": "stream_failed", "message": str(exc)}, status=500)
+        finally:
+            if completed and not stream.aborted:
+                while not stream.aborted:
+                    try:
+                        await asyncio.wait_for(stream.queue.put(None), timeout=2.0)
+                        break
+                    except asyncio.TimeoutError:
+                        continue
+
+    async def stream_peer_file_range(
+        self,
+        peer_id: str,
+        vpath: str,
+        start: int,
+        end: int,
+        *,
+        use_binary_threshold: int = 262144,
+        reconnect_timeout: float = 25.0,
+        max_stalled_retries: int = 8,
+    ):
+        """Stream bytes from a peer using direct binary LAN HTTPS push when available, with auto-resume."""
+        if end < start:
+            return
+        pos = start
+        stalled_retries = 0
+        binary_disabled = False
+
+        while pos <= end:
+            peer = await self._wait_for_peer(peer_id, timeout=reconnect_timeout)
+            if peer is None:
+                raise ConnectionError(f"Phone '{peer_id}' disconnected")
+
+            remaining = end - pos + 1
+            use_binary = (
+                not binary_disabled
+                and peer.transport == "lan"
+                and bool(peer.device_info.get("binary_stream"))
+                and remaining > use_binary_threshold
+            )
+
+            progressed = False
+            try:
+                if use_binary:
+                    stream_id = secrets.token_urlsafe(16)
+                    stream = _PendingStream(
+                        peer_id=peer_id,
+                        queue=asyncio.Queue(maxsize=16),
+                        expected_bytes=remaining,
+                    )
+                    self._pending_streams[stream_id] = stream
+                    try:
+                        ack = await peer.rpc.call(
+                            "fs.stream_push",
+                            {"stream_id": stream_id, "path": vpath, "start": pos, "end": end},
+                            timeout=15.0,
+                        )
+                        if not isinstance(ack, dict) or not ack.get("ok"):
+                            binary_disabled = True
+                            continue
+                        while pos <= end:
+                            item = await asyncio.wait_for(stream.queue.get(), timeout=60.0)
+                            if item is None:
+                                break
+                            if isinstance(item, BaseException):
+                                raise item
+                            need = end - pos + 1
+                            data = item if len(item) <= need else item[:need]
+                            if data:
+                                pos += len(data)
+                                progressed = True
+                                stalled_retries = 0
+                                yield data
+                        if pos <= end:
+                            raise ConnectionError(f"Stream ended early at {pos}/{end + 1}")
+                        return
+                    except RpcError as exc:
+                        if exc.code == "method_not_found" or exc.status == 404 and "stream_push" in exc.message:
+                            binary_disabled = True
+                            continue
+                        raise
+                    finally:
+                        stream.aborted = True
+                        self._pending_streams.pop(stream_id, None)
+                        while not stream.queue.empty():
+                            try:
+                                stream.queue.get_nowait()
+                            except asyncio.QueueEmpty:
+                                break
+                else:
+                    async for chunk in stream_remote_file_range(
+                        peer.rpc, vpath, pos, end, chunk_size=DEFAULT_CHUNK_SIZE
+                    ):
+                        if not chunk:
+                            continue
+                        pos += len(chunk)
+                        progressed = True
+                        stalled_retries = 0
+                        yield chunk
+                    if pos <= end:
+                        raise ConnectionError(f"RPC stream ended early at {pos}/{end + 1}")
+                    return
+            except RpcError:
+                raise
+            except (ConnectionError, TimeoutError, asyncio.TimeoutError):
+                if pos > end:
+                    return
+                if not progressed:
+                    stalled_retries += 1
+                    if stalled_retries > max_stalled_retries:
+                        raise
+                await asyncio.sleep(min(2.5, 0.4 * max(1, stalled_retries)))
+
     def _peers_payload(self) -> list[dict[str, Any]]:
         live = self.connected_peers
         out: list[dict[str, Any]] = []
@@ -1435,8 +1709,15 @@ class MacHubServer:
             item["transport"] = conn.transport if conn else p.last_transport
             item["device_info"] = conn.device_info if conn else {}
             mnt_path = self._mounted_finder_paths.get(p.peer_id)
-            item["finder_mounted"] = bool(conn is not None and mnt_path is not None)
-            item["mounted_path"] = str(mnt_path) if (conn is not None and mnt_path is not None) else None
+            actually_mounted = bool(
+                conn is not None
+                and mnt_path is not None
+                and self._is_mount_active_cached(mnt_path)
+            )
+            if conn is not None and mnt_path is not None and not actually_mounted:
+                self._mounted_finder_paths.pop(p.peer_id, None)
+            item["finder_mounted"] = actually_mounted
+            item["mounted_path"] = str(mnt_path) if actually_mounted else None
             item["mount_error"] = self._last_mount_errors.get(p.peer_id) if conn is not None else None
             out.append(item)
         return out
@@ -1569,9 +1850,7 @@ class MacHubServer:
 
         try:
             if total > 0:
-                async for chunk in stream_remote_file_range(
-                    peer.rpc, vpath, start, end, chunk_size=DEFAULT_CHUNK_SIZE
-                ):
+                async for chunk in self.stream_peer_file_range(peer.peer_id, vpath, start, end):
                     await resp.write(chunk)
             await resp.write_eof()
         except (ClientConnectionResetError, ConnectionResetError, BrokenPipeError, ConnectionError):
@@ -1732,9 +2011,7 @@ class MacHubServer:
                     off += len(chunk)
                     yield chunk
             else:
-                async for chunk in stream_remote_file_range(
-                    src_peer.rpc, src_path, 0, total - 1, chunk_size=chunk_size
-                ):
+                async for chunk in self.stream_peer_file_range(src_peer.peer_id, src_path, 0, total - 1):
                     yield chunk
 
         if dst_peer is None:
@@ -2049,9 +2326,11 @@ class MacHubServer:
                 if msg.type == web.WSMsgType.TEXT:
                     await rpc.handle_raw(msg.data)
                 elif msg.type in (web.WSMsgType.CLOSE, web.WSMsgType.ERROR):
+                    print(f"[ws] peer {peer_obj.peer_id} ended: type={msg.type} data={msg.data!r} close_code={ws.close_code}", flush=True)
                     break
-        except Exception:
-            pass
+        except Exception as exc:
+            pid_label = peer_obj.peer_id if peer_obj is not None else "unknown"
+            print(f"[ws] peer {pid_label} exception: {exc!r}", flush=True)
         finally:
             if rpc is not None:
                 rpc.close()

@@ -357,8 +357,8 @@ def register_storage_handlers(
     rpc.on_request("fs.thumbnail", fs_thumbnail)
 
 
-DEFAULT_CHUNK_SIZE = 1048576
-PIPELINE_CONCURRENCY = 4
+DEFAULT_CHUNK_SIZE = 524288
+PIPELINE_CONCURRENCY = 2
 CHUNK_RPC_TIMEOUT = 60.0
 
 

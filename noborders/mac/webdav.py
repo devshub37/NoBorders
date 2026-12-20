@@ -92,11 +92,15 @@ class WebDAVBridge:
         get_peer: Callable[[str], Optional[Any]],
         list_peers: Callable[[], list[Any]],
         prefix: str = "/webdav",
+        stream_peer_range: Optional[Callable[..., Any]] = None,
+        wait_for_peer: Optional[Callable[[str, float], Any]] = None,
     ) -> None:
         self.mac_storage = mac_storage
         self.get_peer = get_peer
         self.list_peers = list_peers
         self.prefix = prefix.rstrip("/")
+        self.stream_peer_range = stream_peer_range
+        self.wait_for_peer = wait_for_peer
         self._locks: dict[str, _LockEntry] = {}
         self._meta_files: dict[str, bytes] = {}
         self._meta_mtimes: dict[str, float] = {}
@@ -169,22 +173,40 @@ class WebDAVBridge:
                 )
             raise web.HTTPMethodNotAllowed(method, ["GET", "PUT", "PROPFIND"])
 
-        peer = self.get_peer(device_id)
-        if peer is None:
-            raise web.HTTPNotFound(text=f"Device '{device_id}' is not connected")
-        rpc: RpcPeer = peer.rpc
-        try:
-            return await rpc.call(method, params, timeout=45.0)
-        except RpcError as exc:
-            if exc.status == 404:
-                raise web.HTTPNotFound(text=exc.message)
-            if exc.status == 403:
-                raise web.HTTPForbidden(text=exc.message)
-            if exc.status == 409:
-                raise web.HTTPConflict(text=exc.message)
-            raise web.HTTPBadRequest(text=exc.message)
-        except TimeoutError:
-            raise web.HTTPGatewayTimeout(text="Device timed out")
+        for attempt in range(2):
+            peer = self.get_peer(device_id)
+            if peer is None and self.wait_for_peer is not None:
+                peer = await self.wait_for_peer(device_id, 4.0)
+            if peer is None:
+                raise web.HTTPServiceUnavailable(
+                    text=f"Device '{device_id}' is temporarily reconnecting",
+                    headers={"Retry-After": "1"},
+                )
+            rpc: RpcPeer = peer.rpc
+            try:
+                return await rpc.call(method, params, timeout=45.0)
+            except RpcError as exc:
+                if exc.status == 404:
+                    raise web.HTTPNotFound(text=exc.message)
+                if exc.status == 403:
+                    raise web.HTTPForbidden(text=exc.message)
+                if exc.status == 409:
+                    raise web.HTTPConflict(text=exc.message)
+                raise web.HTTPBadRequest(text=exc.message)
+            except ConnectionError:
+                if attempt == 0 and self.wait_for_peer is not None:
+                    await asyncio.sleep(0.3)
+                    continue
+                raise web.HTTPServiceUnavailable(
+                    text="Device temporarily reconnecting",
+                    headers={"Retry-After": "1"},
+                )
+            except TimeoutError:
+                raise web.HTTPGatewayTimeout(text="Device timed out")
+        raise web.HTTPServiceUnavailable(
+            text="Device temporarily reconnecting",
+            headers={"Retry-After": "1"},
+        )
 
     async def _read_file_range(self, device_id: str, vpath: str, start: int, end: int) -> bytes:
         if end < start:
@@ -223,6 +245,15 @@ class WebDAVBridge:
             finally:
                 it.close()
             return
+        if self.stream_peer_range is not None:
+            try:
+                async for chunk in self.stream_peer_range(device_id, vpath, start, end):
+                    yield chunk
+                return
+            except RpcError as exc:
+                if exc.status == 404:
+                    raise web.HTTPNotFound(text=exc.message)
+                raise web.HTTPBadRequest(text=exc.message)
         peer = self.get_peer(device_id)
         if peer is None:
             raise web.HTTPNotFound(text=f"Device '{device_id}' is not connected")

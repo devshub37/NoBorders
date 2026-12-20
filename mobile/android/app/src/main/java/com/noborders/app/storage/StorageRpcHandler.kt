@@ -66,6 +66,14 @@ class StorageRpcHandler(private val context: Context) {
         return norm to candCanon
     }
 
+    fun resolveReadableFile(vpath: String): File {
+        val (_, f) = resolve(vpath)
+        if (!f.exists() || f.isDirectory) {
+            throw StorageRpcException("not_found", 404, "File not found")
+        }
+        return f
+    }
+
     private fun guessMime(file: File): String {
         if (file.isDirectory) return "inode/directory"
         val ext = file.extension.lowercase(Locale.ROOT)
