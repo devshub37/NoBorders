@@ -25,7 +25,9 @@
 
   /* 3D Fence-break scroll & cursor variables */
   --charge: 0;
+  --rush-tilt: 0;
   --vanish: 0;
+  --slot-opacity: 1;
   --impact: 0;
   --shatter: 0;
   --glitch: 0;
@@ -893,9 +895,10 @@ body.has-drawer .nav-pill {
   pointer-events: auto;
   background: var(--border-bg, #F2ECE3);
   --char-3d: clamp(98px, 9.2vw, 128px);
-  --lane-x: clamp(230px, 21vw, 300px);
-  --lane-y: 190px;
-  --lane-y-back: 285px;
+  --icon-lift: 14px;
+  --lane-x: clamp(220px, 19vw, 270px);
+  --lane-y: 315px;
+  --lane-y-back: 230px;
   opacity: var(--border-alpha);
   transform: scale(calc(1 + var(--submerge) * 0.12));
   filter: none;
@@ -1520,82 +1523,115 @@ body.has-drawer .nav-pill {
 .icon-slot {
   position: absolute;
   left: 50%;
-  top: 600px;
+  bottom: 800px; /* exact y = 600px inside the 1400px-tall .floor-3d (meets fp-center & cross fence) */
   width: var(--char-3d);
+  height: var(--char-3d);
   margin-left: calc(var(--char-3d) / -2);
   transform-style: preserve-3d;
-  opacity: calc(1 - var(--vanish));
+  opacity: var(--slot-opacity, 1); /* keep 1 while fading so preserve-3d is not flattened */
   transform:
     translate3d(
       calc(var(--ox, 0px) * (1 - var(--charge))),
       calc(var(--oy, 0px) * (1 - var(--charge))),
       0
-    )
-    scale(calc(max(0, 1 - var(--vanish))));
+    );
 }
 
 .slot-q-fl { --ox: calc(-1 * var(--lane-x)); --oy: var(--lane-y); }
-.slot-q-bl { --ox: calc(-1 * var(--lane-x) * 0.92); --oy: calc(-1 * var(--lane-y-back)); }
+.slot-q-bl { --ox: calc(-1 * var(--lane-x)); --oy: calc(-1 * var(--lane-y-back)); }
 .slot-q-fr { --ox: var(--lane-x); --oy: var(--lane-y); }
-.slot-q-br { --ox: calc(var(--lane-x) * 0.92); --oy: calc(-1 * var(--lane-y-back)); }
+.slot-q-br { --ox: var(--lane-x); --oy: calc(-1 * var(--lane-y-back)); }
 
 .icon-floor-shadow {
   position: absolute;
-  left: 10%;
-  right: 10%;
-  bottom: -10px;
+  left: 8%;
+  right: 8%;
+  bottom: -16px;
   height: 36px;
   border-radius: 50%;
   background: radial-gradient(ellipse at center, rgba(16, 16, 18, 0.34) 0%, transparent 72%);
-  transform: translateZ(1px);
+  transform: translateZ(1px) scale(calc(max(0, 1 - var(--vanish) * 0.85)));
 }
 
 .icon-stand {
-  position: relative;
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
+  position: absolute;
+  inset: 0;
   transform-origin: center bottom;
   transform-style: preserve-3d;
+  opacity: calc(1 - var(--vanish));
 }
 
 .icon-stand-fl {
   transform:
     rotateX(-78deg)
-    rotateY(calc(28deg - var(--charge) * 18deg - var(--shatter) * 26deg))
-    rotateZ(calc(var(--charge) * 8deg - var(--shatter) * 12deg));
+    translateY(calc(-1 * var(--icon-lift, 14px) - var(--char-3d) / 2))
+    scale3d(
+      calc(max(0, 1 - var(--vanish))),
+      calc(max(0, 1 - var(--vanish))),
+      calc(max(0, 1 - var(--vanish)))
+    )
+    translateY(calc(var(--char-3d) / 2))
+    rotateY(calc(26deg * max(0, 1 - var(--charge)) - var(--shatter) * 18deg))
+    rotateZ(calc(var(--rush-tilt, 0) * 9deg));
 }
 
 .icon-stand-bl {
-  flex-direction: column-reverse;
   transform:
     rotateX(-78deg)
-    rotateY(calc(18deg - var(--charge) * 12deg - var(--shatter) * 24deg))
-    rotateZ(calc(var(--charge) * 6deg - var(--shatter) * 10deg));
+    translateY(calc(-1 * var(--icon-lift, 14px) - var(--char-3d) / 2))
+    scale3d(
+      calc(max(0, 1 - var(--vanish))),
+      calc(max(0, 1 - var(--vanish))),
+      calc(max(0, 1 - var(--vanish)))
+    )
+    translateY(calc(var(--char-3d) / 2))
+    rotateY(calc(18deg * max(0, 1 - var(--charge)) - var(--shatter) * 16deg))
+    rotateZ(calc(var(--rush-tilt, 0) * 6deg));
 }
 
 .icon-stand-fr {
   transform:
     rotateX(-78deg)
-    rotateY(calc(-28deg + var(--charge) * 18deg + var(--shatter) * 26deg))
-    rotateZ(calc(var(--charge) * -8deg + var(--shatter) * 12deg));
+    translateY(calc(-1 * var(--icon-lift, 14px) - var(--char-3d) / 2))
+    scale3d(
+      calc(max(0, 1 - var(--vanish))),
+      calc(max(0, 1 - var(--vanish))),
+      calc(max(0, 1 - var(--vanish)))
+    )
+    translateY(calc(var(--char-3d) / 2))
+    rotateY(calc(-26deg * max(0, 1 - var(--charge)) + var(--shatter) * 18deg))
+    rotateZ(calc(var(--rush-tilt, 0) * -9deg));
 }
 
 .icon-stand-br {
-  flex-direction: column-reverse;
   transform:
     rotateX(-78deg)
-    rotateY(calc(-18deg + var(--charge) * 12deg + var(--shatter) * 24deg))
-    rotateZ(calc(var(--charge) * -6deg + var(--shatter) * 10deg));
+    translateY(calc(-1 * var(--icon-lift, 14px) - var(--char-3d) / 2))
+    scale3d(
+      calc(max(0, 1 - var(--vanish))),
+      calc(max(0, 1 - var(--vanish))),
+      calc(max(0, 1 - var(--vanish)))
+    )
+    translateY(calc(var(--char-3d) / 2))
+    rotateY(calc(-18deg * max(0, 1 - var(--charge)) + var(--shatter) * 16deg))
+    rotateZ(calc(var(--rush-tilt, 0) * -6deg));
 }
 
-/* Extruded multi-layer 3D depth slabs */
+/* Extruded multi-layer 3D depth slabs (symmetrically centered around z = 0) */
 .extrude-3d {
   position: relative;
   width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   transform-style: preserve-3d;
+}
+
+.border-layer.is-charging .extrude-3d {
+  animation: none;
+  transform: none;
+  transition: transform 0.14s ease-out;
 }
 
 .extrude-3d .ext-slab {
@@ -1603,22 +1639,30 @@ body.has-drawer .nav-pill {
   inset: 0;
   width: 100%;
   height: 100%;
+  background: rgba(0, 0, 0, 0.004); /* forces full Skia 3D layer quad (prevents SVG right-edge clip) */
   pointer-events: none;
+  backface-visibility: hidden;
 }
-
-.extrude-3d .d1 { transform: translateZ(-5px); }
-.extrude-3d .d2 { transform: translateZ(-10px); }
-.extrude-3d .d3 { transform: translateZ(-15px); }
-.extrude-3d .d4 { transform: translateZ(-20px); }
 
 .extrude-3d .ext-front {
   position: relative;
   width: 100%;
   height: auto;
-  transform: translateZ(0px);
+  max-height: 100%;
+  background: rgba(0, 0, 0, 0.004); /* forces full Skia 3D layer quad (prevents SVG right-edge clip) */
+  pointer-events: none;
+  backface-visibility: hidden;
 }
 
+.extrude-3d .ext-front { transform: translateZ(0px); }
+.extrude-3d .d1 { transform: translateZ(-5px); }
+.extrude-3d .d2 { transform: translateZ(-10px); }
+.extrude-3d .d3 { transform: translateZ(-15px); }
+.extrude-3d .d4 { transform: translateZ(-20px); }
+
 .tag-3d {
+  position: absolute;
+  left: 50%;
   font-family: var(--font-mono);
   font-size: 10.5px;
   font-weight: 800;
@@ -1628,7 +1672,16 @@ body.has-drawer .nav-pill {
   border-radius: 999px;
   white-space: nowrap;
   border: 1.5px solid var(--obsidian);
-  transform: translateZ(4px);
+  transform: translateX(-50%) translateZ(2px);
+  opacity: calc(max(0, 1 - var(--charge) * 1.45));
+  pointer-events: none;
+}
+
+.icon-stand-fl .tag-3d,
+.icon-stand-fr .tag-3d,
+.icon-stand-bl .tag-3d,
+.icon-stand-br .tag-3d {
+  bottom: calc(100% + 10px);
 }
 
 .tag-finder {
@@ -1641,14 +1694,15 @@ body.has-drawer .nav-pill {
   color: #103A1B;
 }
 
-/* 3D Broken Planks & Splinters exploding along X/Y/Z on Fence Break */
+/* 3D Broken Planks & Splinters exploding outward from exact fence hub (0, 600, 72px) */
 .debris-3d {
   position: absolute;
   left: 50%;
-  top: 58%;
+  top: 600px;
   width: 0;
   height: 0;
   transform-style: preserve-3d;
+  transform: translateZ(72px);
   z-index: 6;
   pointer-events: none;
 }
@@ -3647,9 +3701,10 @@ body.has-drawer .nav-pill {
 
   .border-layer {
     --char-3d: clamp(58px, 15.5vw, 72px);
-    --lane-x: 112px;
-    --lane-y: 175px;
-    --lane-y-back: 265px;
+    --icon-lift: 26px;
+    --lane-x: 110px;
+    --lane-y: 165px;
+    --lane-y-back: 165px;
   }
 
   .surface-under {
@@ -3725,9 +3780,9 @@ body.has-drawer .nav-pill {
   }
 
   .slot-q-fl { --ox: calc(-1 * var(--lane-x)); --oy: var(--lane-y); }
-  .slot-q-bl { --ox: calc(-1 * var(--lane-x) * 0.88); --oy: calc(-1 * var(--lane-y-back)); }
+  .slot-q-bl { --ox: calc(-1 * var(--lane-x)); --oy: calc(-1 * var(--lane-y-back)); }
   .slot-q-fr { --ox: var(--lane-x); --oy: var(--lane-y); }
-  .slot-q-br { --ox: calc(var(--lane-x) * 0.88); --oy: calc(-1 * var(--lane-y-back)); }
+  .slot-q-br { --ox: var(--lane-x); --oy: calc(-1 * var(--lane-y-back)); }
 
   .tag-3d {
     font-size: 8.5px;

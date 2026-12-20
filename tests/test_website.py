@@ -883,6 +883,49 @@ async def test_website_r1_collision_vanish_glitch_topview_submerge_and_cancel(
             assert revealed["stageOpacity"] >= 0.99
             assert revealed["stageFilter"] in ("none", "")
 
+            # Verify all 4 icons converge accurately at the center fence post (fp-center)
+            # and stay upright in 3D (not flattened onto the floor) while shrinking & fading.
+            await page.scroll_to(hero_top + hero_travel * 0.239)
+            collide_metrics = await page.eval(
+                """(() => {
+                    const c = (sel) => {
+                        const r = document.querySelector(sel).getBoundingClientRect();
+                        return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height };
+                    };
+                    return {
+                        fp: c('.fp-center'),
+                        icons: [
+                            c('#slotFinder .extrude-3d'),
+                            c('#slotWindows .extrude-3d'),
+                            c('#slotApple .extrude-3d'),
+                            c('#slotAndroid .extrude-3d'),
+                        ],
+                    };
+                })()"""
+            )
+            fp = collide_metrics["fp"]
+            for idx, ic in enumerate(collide_metrics["icons"]):
+                assert abs(ic["x"] - fp["x"]) <= 8.0, (
+                    f"Icon {idx} missed fence center X at {width}x{height}: icon={ic}, fp={fp}"
+                )
+                assert abs(ic["y"] - fp["y"]) <= (30.0 if is_mobile else 16.0), (
+                    f"Icon {idx} missed fence center Y at {width}x{height}: icon={ic}, fp={fp}"
+                )
+                assert ic["h"] >= ic["w"] * 0.85, (
+                    f"Icon {idx} collapsed vertically at collision: icon={ic}"
+                )
+
+            await page.scroll_to(hero_top + hero_travel * 0.26)
+            fade_metrics = await page.eval(
+                """(() => {
+                    const r = document.querySelector('#slotFinder .extrude-3d').getBoundingClientRect();
+                    return { w: r.width, h: r.height };
+                })()"""
+            )
+            assert fade_metrics["h"] >= fade_metrics["w"] * 0.85, (
+                f"Icon flattened during 3D vanish fade at {width}x{height}: {fade_metrics}"
+            )
+
             # Reverse scroll back to 0 must cleanly restore fence state and visible icons.
             await page.scroll_to(0)
             restored = await page.eval(

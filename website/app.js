@@ -903,11 +903,13 @@
 
       // Icons wind up slightly backward [0..0.05], then collide directly at center at p=0.24
       let charge = 0;
+      let rushTilt = 0;
       if (p < 0.05) {
         charge = -(p / 0.05) * 0.08;
       } else {
         const rush = clamp01((p - 0.05) / 0.19);
         charge = -0.08 + 1.08 * (0.42 * rush + 0.58 * rush * rush);
+        rushTilt = Math.sin(rush * Math.PI);
       }
 
       // Icons vanish immediately on collision [0.24..0.30]
@@ -959,7 +961,9 @@
       const borderBg = rgbaLerp(DRAFT_BG_RGB, STAGE_BG_RGB, themeBlend, 1).replace('rgba(', 'rgb(').replace(/, 1\.000\)$/, ')');
 
       root.style.setProperty('--charge', charge.toFixed(4));
+      root.style.setProperty('--rush-tilt', rushTilt.toFixed(4));
       root.style.setProperty('--vanish', vanish.toFixed(4));
+      root.style.setProperty('--slot-opacity', vanish >= 0.99 ? '0' : '1');
       root.style.setProperty('--impact', impact.toFixed(4));
       root.style.setProperty('--shatter', shatter.toFixed(4));
       root.style.setProperty('--glitch', glitch.toFixed(4));
@@ -979,6 +983,7 @@
       const wasCleared = Boolean(borderLayer && borderLayer.classList.contains('is-cleared'));
       if (borderLayer) {
         borderLayer.classList.toggle('is-cleared', isCleared);
+        borderLayer.classList.toggle('is-charging', !reducedMotion && p > 0.02);
       }
       if (wasCleared && !isCleared) {
         // Force a fresh canvas repaint whenever scrolling back into the hero.
