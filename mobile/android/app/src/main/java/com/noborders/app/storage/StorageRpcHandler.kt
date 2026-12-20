@@ -165,26 +165,44 @@ class StorageRpcHandler(private val context: Context) {
                 val (norm, f) = resolve(params.getString("path"))
                 if (!f.exists() || f.isDirectory) throw StorageRpcException("not_found", 404, "File not found")
                 val offset = params.optLong("offset", 0L)
+                if (offset < 0L) throw StorageRpcException("bad_request", 400, "Offset must be non-negative")
                 val length = params.optInt("length", 262144).coerceIn(1, 2 * 1024 * 1024)
                 val total = f.length()
-                val buf = ByteArray(length)
-                val readCount = RandomAccessFile(f, "r").use { raf ->
-                    raf.seek(offset)
-                    raf.read(buf).coerceAtLeast(0)
+                if (offset >= total) {
+                    JSONObject()
+                        .put("path", norm)
+                        .put("offset", offset)
+                        .put("length", 0)
+                        .put("total_size", total)
+                        .put("eof", true)
+                        .put("data_b64", "")
+                } else {
+                    val toRead = minOf(length.toLong(), total - offset).toInt()
+                    val buf = ByteArray(toRead)
+                    var readCount = 0
+                    RandomAccessFile(f, "r").use { raf ->
+                        raf.seek(offset)
+                        while (readCount < toRead) {
+                            val n = raf.read(buf, readCount, toRead - readCount)
+                            if (n <= 0) break
+                            readCount += n
+                        }
+                    }
+                    val slice = if (readCount == buf.size) buf else buf.copyOf(readCount)
+                    JSONObject()
+                        .put("path", norm)
+                        .put("offset", offset)
+                        .put("length", readCount)
+                        .put("total_size", total)
+                        .put("eof", offset + readCount >= total)
+                        .put("data_b64", Base64.encodeToString(slice, Base64.NO_WRAP))
                 }
-                val slice = if (readCount == buf.size) buf else buf.copyOf(readCount)
-                JSONObject()
-                    .put("path", norm)
-                    .put("offset", offset)
-                    .put("length", readCount)
-                    .put("total_size", total)
-                    .put("eof", offset + readCount >= total)
-                    .put("data_b64", Base64.encodeToString(slice, Base64.NO_WRAP))
             }
 
             "fs.write_chunk" -> {
                 val (norm, f) = resolve(params.getString("path"))
                 val offset = params.optLong("offset", 0L)
+                if (offset < 0L) throw StorageRpcException("bad_request", 400, "Offset must be non-negative")
                 val truncate = params.optBoolean("truncate", false)
                 val bytes = Base64.decode(params.getString("data_b64"), Base64.DEFAULT)
                 f.parentFile?.mkdirs()

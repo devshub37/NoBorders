@@ -761,3 +761,42 @@ class LocalStorageProvider:
                     break
                 remaining -= len(data)
                 yield data
+
+
+def parse_http_byte_range(
+    range_hdr: Optional[str],
+    total: int,
+) -> tuple[int, int, int, Optional[str]]:
+    """Parse an HTTP Range header into (status, start, end, content_range).
+
+    Supports bytes=start-end, bytes=start-, and suffix bytes=-N.
+    Raises ValueError when the requested range is unsatisfiable (HTTP 416).
+    """
+    if total <= 0:
+        return 200, 0, -1, None
+    if not range_hdr or not range_hdr.startswith("bytes="):
+        return 200, 0, total - 1, None
+    spec = range_hdr[6:].split(",", 1)[0].strip()
+    if "-" not in spec:
+        return 200, 0, total - 1, None
+    s_str, e_str = spec.split("-", 1)
+    s_str = s_str.strip()
+    e_str = e_str.strip()
+    if not s_str and not e_str:
+        raise ValueError("Empty byte range")
+    try:
+        if not s_str:
+            suffix_len = int(e_str)
+            if suffix_len <= 0:
+                raise ValueError("Invalid suffix byte range")
+            start = max(0, total - suffix_len)
+            end = total - 1
+        else:
+            start = int(s_str)
+            end = int(e_str) if e_str else total - 1
+    except ValueError as exc:
+        raise ValueError("Invalid byte range") from exc
+    if start < 0 or start >= total or end < start:
+        raise ValueError("Range not satisfiable")
+    end = min(end, total - 1)
+    return 206, start, end, f"bytes {start}-{end}/{total}"

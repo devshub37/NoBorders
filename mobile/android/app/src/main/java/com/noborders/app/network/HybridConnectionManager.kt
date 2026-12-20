@@ -39,7 +39,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -51,6 +53,7 @@ import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.lang.ref.WeakReference
@@ -142,7 +145,11 @@ class HybridConnectionManager private constructor(private val context: Context) 
         private const val KEY_ACTIVE_MAC_ID = "active_mac_id"
         private const val KEY_DEVICE_ID = "device_id"
         private const val CHUNK_SIZE = 1_048_576
-        private const val SLIDING_CONCURRENCY = 6
+        private const val SLIDING_CONCURRENCY = 4
+        private const val CHUNK_RPC_CONCURRENCY = 4
+        private const val WS_MAX_BUFFERED_BYTES = 4L * 1024L * 1024L
+        private const val WS_BACKPRESSURE_TIMEOUT_MS = 60_000L
+        private const val RPC_TIMEOUT_MS = 60_000L
         private const val UPDATE_MANIFEST_URL =
             "https://github.com/devshub37/NoBorders/releases/latest/download/noborders-release.json"
         private const val UPDATE_RELEASES_API_URL =
@@ -252,14 +259,14 @@ class HybridConnectionManager private constructor(private val context: Context) 
     private val client = OkHttpClient.Builder()
         .connectTimeout(4, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
-        .pingInterval(12, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .pingInterval(30, TimeUnit.SECONDS)
         .build()
 
     private val transferClient = OkHttpClient.Builder()
         .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .writeTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .writeTimeout(120, TimeUnit.SECONDS)
         .build()
 
     private val updateCheckClient = OkHttpClient.Builder()
@@ -273,6 +280,8 @@ class HybridConnectionManager private constructor(private val context: Context) 
     @Volatile private var cachedPinnedWs: Pair<String, OkHttpClient>? = null
 
     private val pendingRpc = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
+    private val wsSendMutex = Mutex()
+    private val chunkRpcSemaphore = Semaphore(CHUNK_RPC_CONCURRENCY)
     private val thumbCache = LruCache<String, Bitmap>(96)
     private val clipImageCache = LruCache<String, Bitmap>(24)
     private val mediaStreamManager by lazy {
@@ -1449,21 +1458,29 @@ class HybridConnectionManager private constructor(private val context: Context) 
                             val id = msg.getString("id")
                             val method = msg.getString("method")
                             val params = msg.optJSONObject("params") ?: JSONObject()
-                            val resp = try {
-                                val res = storageHandler.handle(method, params)
-                                JSONObject().put("type", "res").put("id", id).put("result", res)
-                            } catch (e: StorageRpcException) {
-                                JSONObject().put("type", "res").put("id", id).put(
-                                    "error",
-                                    JSONObject().put("code", e.code).put("status", e.status).put("message", e.message)
-                                )
-                            } catch (e: Exception) {
-                                JSONObject().put("type", "res").put("id", id).put(
-                                    "error",
-                                    JSONObject().put("code", "internal_error").put("status", 500).put("message", e.message ?: "Error")
-                                )
+                            val isChunkMethod = method == "fs.read_chunk" || method == "fs.write_chunk"
+                            val dispatch: suspend () -> Unit = {
+                                val resp = try {
+                                    val res = storageHandler.handle(method, params)
+                                    JSONObject().put("type", "res").put("id", id).put("result", res)
+                                } catch (e: StorageRpcException) {
+                                    JSONObject().put("type", "res").put("id", id).put(
+                                        "error",
+                                        JSONObject().put("code", e.code).put("status", e.status).put("message", e.message)
+                                    )
+                                } catch (e: Exception) {
+                                    JSONObject().put("type", "res").put("id", id).put(
+                                        "error",
+                                        JSONObject().put("code", "internal_error").put("status", 500).put("message", e.message ?: "Error")
+                                    )
+                                }
+                                runCatching { sendRpcFrame(webSocket, resp) }
                             }
-                            sendRpcFrame(webSocket, resp)
+                            if (isChunkMethod) {
+                                chunkRpcSemaphore.withPermit { dispatch() }
+                            } else {
+                                dispatch()
+                            }
                         }
                         "notify" -> {
                             when (msg.optString("method")) {
@@ -1556,9 +1573,30 @@ class HybridConnectionManager private constructor(private val context: Context) 
         }
     }
 
-    private fun sendRpcFrame(socket: WebSocket, payload: JSONObject) {
+    private suspend fun sendRpcFrame(socket: WebSocket, payload: JSONObject) {
         val wire = sharedKey?.let { CryptoManager.encryptEnvelope(it, payload) } ?: payload
-        socket.send(wire.toString())
+        val serialized = wire.toString()
+        if (serialized.length > 65_536) {
+            val deadline = System.currentTimeMillis() + WS_BACKPRESSURE_TIMEOUT_MS
+            while (socket.queueSize() > WS_MAX_BUFFERED_BYTES) {
+                currentCoroutineContext().ensureActive()
+                if (ws !== socket) {
+                    throw IOException("WebSocket closed")
+                }
+                if (System.currentTimeMillis() >= deadline) {
+                    throw IOException("WebSocket send queue stalled")
+                }
+                delay(10L)
+            }
+        }
+        wsSendMutex.withLock {
+            if (ws !== socket) {
+                throw IOException("WebSocket closed")
+            }
+            if (!socket.send(serialized)) {
+                throw IOException("WebSocket send rejected")
+            }
+        }
     }
 
     suspend fun callMac(method: String, params: JSONObject = JSONObject()): JSONObject {
@@ -1566,8 +1604,12 @@ class HybridConnectionManager private constructor(private val context: Context) 
         val id = UUID.randomUUID().toString().take(12)
         val def = CompletableDeferred<JSONObject>()
         pendingRpc[id] = def
-        sendRpcFrame(socket, JSONObject().put("type", "req").put("id", id).put("method", method).put("params", params))
-        val res = withTimeout(30_000) { def.await() }
+        val res = try {
+            sendRpcFrame(socket, JSONObject().put("type", "req").put("id", id).put("method", method).put("params", params))
+            withTimeout(RPC_TIMEOUT_MS) { def.await() }
+        } finally {
+            pendingRpc.remove(id)
+        }
         if (res.has("error")) {
             throw IllegalStateException(res.getJSONObject("error").optString("message", "RPC error"))
         }

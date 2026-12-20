@@ -40,6 +40,7 @@ class RpcPeer:
         self._pending: dict[str, asyncio.Future[Any]] = {}
         self._request_handlers: dict[str, RequestHandler] = {}
         self._notify_handlers: dict[str, list[NotifyHandler]] = {}
+        self._send_lock = asyncio.Lock()
         self._closed = False
 
     def on_request(self, method: str, handler: RequestHandler) -> None:
@@ -55,7 +56,11 @@ class RpcPeer:
             wire = encrypt_envelope(self.e2ee_key, payload)
         else:
             wire = payload
-        await self._send_raw(json.dumps(wire, separators=(",", ":"), ensure_ascii=False))
+        serialized = json.dumps(wire, separators=(",", ":"), ensure_ascii=False)
+        async with self._send_lock:
+            if self._closed:
+                raise ConnectionError("RPC channel is closed")
+            await self._send_raw(serialized)
 
     def _decode_msg(self, raw_text: str) -> dict[str, Any]:
         msg = json.loads(raw_text)
@@ -124,14 +129,16 @@ class RpcPeer:
             req_id = msg.get("id")
             method = msg.get("method", "")
             params = msg.get("params") or {}
-            asyncio.create_task(self._dispatch_request(req_id, method, params))
+            task = asyncio.create_task(self._dispatch_request(req_id, method, params))
+            task.add_done_callback(_swallow_task_exception)
             return
 
         if mtype == "notify":
             method = msg.get("method", "")
             params = msg.get("params") or {}
             for handler in self._notify_handlers.get(method, []):
-                asyncio.create_task(handler(params))
+                task = asyncio.create_task(handler(params))
+                task.add_done_callback(_swallow_task_exception)
 
     async def _dispatch_request(
         self,
@@ -141,57 +148,71 @@ class RpcPeer:
     ) -> None:
         handler = self._request_handlers.get(method)
         if handler is None:
-            await self._send_msg(
-                {
-                    "type": "res",
-                    "id": req_id,
-                    "error": {
-                        "code": "method_not_found",
-                        "message": f"Unknown RPC method: {method}",
-                        "status": 404,
-                    },
-                }
-            )
+            try:
+                await self._send_msg(
+                    {
+                        "type": "res",
+                        "id": req_id,
+                        "error": {
+                            "code": "method_not_found",
+                            "message": f"Unknown RPC method: {method}",
+                            "status": 404,
+                        },
+                    }
+                )
+            except (ConnectionError, OSError):
+                pass
             return
         try:
             result = await handler(params)
             await self._send_msg({"type": "res", "id": req_id, "result": result})
         except StorageError as exc:
-            await self._send_msg(
-                {
-                    "type": "res",
-                    "id": req_id,
-                    "error": {
-                        "code": exc.code,
-                        "message": str(exc),
-                        "status": exc.status,
-                    },
-                }
-            )
+            try:
+                await self._send_msg(
+                    {
+                        "type": "res",
+                        "id": req_id,
+                        "error": {
+                            "code": exc.code,
+                            "message": str(exc),
+                            "status": exc.status,
+                        },
+                    }
+                )
+            except (ConnectionError, OSError):
+                pass
         except RpcError as exc:
-            await self._send_msg(
-                {
-                    "type": "res",
-                    "id": req_id,
-                    "error": {
-                        "code": exc.code,
-                        "message": exc.message,
-                        "status": exc.status,
-                    },
-                }
-            )
+            try:
+                await self._send_msg(
+                    {
+                        "type": "res",
+                        "id": req_id,
+                        "error": {
+                            "code": exc.code,
+                            "message": exc.message,
+                            "status": exc.status,
+                        },
+                    }
+                )
+            except (ConnectionError, OSError):
+                pass
+        except (ConnectionError, OSError):
+            pass
         except Exception as exc:
-            await self._send_msg(
-                {
-                    "type": "res",
-                    "id": req_id,
-                    "error": {
-                        "code": "internal_error",
-                        "message": str(exc),
-                        "status": 500,
-                    },
-                }
-            )
+            try:
+                await self._send_msg(
+                    {
+                        "type": "res",
+                        "id": req_id,
+                        "error": {
+                            "code": "internal_error",
+                            "message": str(exc),
+                            "status": 500,
+                        },
+                    }
+                )
+            except (ConnectionError, OSError):
+                pass
 
     def close(self) -> None:
         self._closed = True
@@ -337,7 +358,27 @@ def register_storage_handlers(
 
 
 DEFAULT_CHUNK_SIZE = 1048576
-PIPELINE_CONCURRENCY = 6
+PIPELINE_CONCURRENCY = 4
+CHUNK_RPC_TIMEOUT = 60.0
+
+
+def _swallow_task_exception(task: asyncio.Task[Any]) -> None:
+    if task.cancelled():
+        return
+    try:
+        task.exception()
+    except Exception:
+        pass
+
+
+async def _cancel_and_drain(tasks: list[asyncio.Task[Any]]) -> None:
+    if not tasks:
+        return
+    for task in tasks:
+        task.add_done_callback(_swallow_task_exception)
+        if not task.done():
+            task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def stream_remote_file_range(
@@ -355,7 +396,11 @@ async def stream_remote_file_range(
 
     offset = start
     if end is None:
-        first = await rpc.call("fs.read_chunk", {"path": vpath, "offset": offset, "length": chunk_size})
+        first = await rpc.call(
+            "fs.read_chunk",
+            {"path": vpath, "offset": offset, "length": chunk_size},
+            timeout=CHUNK_RPC_TIMEOUT,
+        )
         chunk0 = base64.b64decode(first["data_b64"].encode("ascii"))
         if chunk0:
             yield chunk0
@@ -380,34 +425,55 @@ async def stream_remote_file_range(
         remaining -= req_len
 
     window = max(1, concurrency)
-    in_flight: deque[asyncio.Task[dict[str, Any]]] = deque()
+    in_flight: deque[tuple[int, int, asyncio.Task[dict[str, Any]]]] = deque()
     try:
         while offsets and len(in_flight) < window:
             off, ln = offsets.popleft()
-            in_flight.append(
-                asyncio.create_task(
-                    rpc.call("fs.read_chunk", {"path": vpath, "offset": off, "length": ln})
+            task = asyncio.create_task(
+                rpc.call(
+                    "fs.read_chunk",
+                    {"path": vpath, "offset": off, "length": ln},
+                    timeout=CHUNK_RPC_TIMEOUT,
                 )
             )
+            task.add_done_callback(_swallow_task_exception)
+            in_flight.append((off, ln, task))
         while in_flight:
-            head_task = in_flight.popleft()
+            off, ln, head_task = in_flight.popleft()
             res = await head_task
             while offsets and len(in_flight) < window:
-                off, ln = offsets.popleft()
-                in_flight.append(
-                    asyncio.create_task(
-                        rpc.call("fs.read_chunk", {"path": vpath, "offset": off, "length": ln})
+                noff, nln = offsets.popleft()
+                task = asyncio.create_task(
+                    rpc.call(
+                        "fs.read_chunk",
+                        {"path": vpath, "offset": noff, "length": nln},
+                        timeout=CHUNK_RPC_TIMEOUT,
                     )
                 )
+                task.add_done_callback(_swallow_task_exception)
+                in_flight.append((noff, nln, task))
             chunk = base64.b64decode(res["data_b64"].encode("ascii"))
             if chunk:
                 yield chunk
-            if res.get("eof") or not chunk:
+            got = len(chunk)
+            eof = bool(res.get("eof"))
+            while got < ln and not eof and got > 0:
+                tail_res = await rpc.call(
+                    "fs.read_chunk",
+                    {"path": vpath, "offset": off + got, "length": ln - got},
+                    timeout=CHUNK_RPC_TIMEOUT,
+                )
+                tail_chunk = base64.b64decode(tail_res["data_b64"].encode("ascii"))
+                if not tail_chunk:
+                    eof = True
+                    break
+                yield tail_chunk
+                got += len(tail_chunk)
+                eof = bool(tail_res.get("eof"))
+            if eof or not chunk:
                 break
     finally:
-        for task in in_flight:
-            if not task.done():
-                task.cancel()
+        await _cancel_and_drain([t for _, _, t in in_flight])
 
 
 async def read_remote_file_bytes(
@@ -466,6 +532,7 @@ async def write_remote_file_bytes(
             "total_size": total_size,
             "data_b64": base64.b64encode(first_part).decode("ascii"),
         },
+        timeout=CHUNK_RPC_TIMEOUT,
     )
 
     window = max(1, concurrency)
@@ -473,8 +540,27 @@ async def write_remote_file_bytes(
     try:
         while slices and len(in_flight) < window:
             off, part, is_eof = slices.popleft()
-            in_flight.append(
-                asyncio.create_task(
+            task = asyncio.create_task(
+                rpc.call(
+                    "fs.write_chunk",
+                    {
+                        "path": vpath,
+                        "offset": off,
+                        "truncate": False,
+                        "eof": is_eof,
+                        "total_size": total_size,
+                        "data_b64": base64.b64encode(part).decode("ascii"),
+                    },
+                    timeout=CHUNK_RPC_TIMEOUT,
+                )
+            )
+            task.add_done_callback(_swallow_task_exception)
+            in_flight.append(task)
+        while in_flight:
+            last_stat = await in_flight.popleft()
+            while slices and len(in_flight) < window:
+                off, part, is_eof = slices.popleft()
+                task = asyncio.create_task(
                     rpc.call(
                         "fs.write_chunk",
                         {
@@ -485,32 +571,13 @@ async def write_remote_file_bytes(
                             "total_size": total_size,
                             "data_b64": base64.b64encode(part).decode("ascii"),
                         },
+                        timeout=CHUNK_RPC_TIMEOUT,
                     )
                 )
-            )
-        while in_flight:
-            last_stat = await in_flight.popleft()
-            while slices and len(in_flight) < window:
-                off, part, is_eof = slices.popleft()
-                in_flight.append(
-                    asyncio.create_task(
-                        rpc.call(
-                            "fs.write_chunk",
-                            {
-                                "path": vpath,
-                                "offset": off,
-                                "truncate": False,
-                                "eof": is_eof,
-                                "total_size": total_size,
-                                "data_b64": base64.b64encode(part).decode("ascii"),
-                            },
-                        )
-                    )
-                )
+                task.add_done_callback(_swallow_task_exception)
+                in_flight.append(task)
     finally:
-        for task in in_flight:
-            if not task.done():
-                task.cancel()
+        await _cancel_and_drain(list(in_flight))
     return last_stat
 
 
@@ -577,7 +644,7 @@ async def write_remote_file_stream(
     }
     if first_eof:
         first_params["total_size"] = len(cur)
-    last_stat = await rpc.call("fs.write_chunk", first_params)
+    last_stat = await rpc.call("fs.write_chunk", first_params, timeout=CHUNK_RPC_TIMEOUT)
     offset += len(cur)
     if on_progress is not None:
         await on_progress(offset, len(cur) if first_eof else (known_total or offset), first_eof)
@@ -614,7 +681,8 @@ async def write_remote_file_stream(
             }
             if is_eof:
                 params["total_size"] = offset
-            task = asyncio.create_task(rpc.call("fs.write_chunk", params))
+            task = asyncio.create_task(rpc.call("fs.write_chunk", params, timeout=CHUNK_RPC_TIMEOUT))
+            task.add_done_callback(_swallow_task_exception)
             in_flight.append((offset, is_eof, task))
             if len(in_flight) >= window:
                 await _flush_one()
@@ -623,7 +691,5 @@ async def write_remote_file_stream(
         while in_flight:
             await _flush_one()
     finally:
-        for _, _, t in in_flight:
-            if not t.done():
-                t.cancel()
+        await _cancel_and_drain([t for _, _, t in in_flight])
     return last_stat

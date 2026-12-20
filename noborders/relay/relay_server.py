@@ -53,7 +53,7 @@ class RelayServer:
         self.bound_port: int = self.config.port
 
     def _build_app(self) -> web.Application:
-        app = web.Application(client_max_size=1024 * 1024 * 1024)
+        app = web.Application(client_max_size=0)
         app.router.add_get("/", self.handle_root)
         app.router.add_get("/api/relay/health", self.handle_health)
         app.router.add_get("/api/relay/mac/{mac_id}/online", self.handle_mac_online)

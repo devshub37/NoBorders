@@ -24,7 +24,7 @@ from typing import Any, Callable, Optional
 
 import qrcode
 import qrcode.image.svg
-from aiohttp import web
+from aiohttp import ClientConnectionResetError, web
 
 from .. import __version__
 from ..core.config import MacConfig
@@ -39,7 +39,12 @@ from ..core.rpc import (
     stream_remote_file_range,
     write_remote_file_stream,
 )
-from ..core.storage import LocalStorageProvider, StorageError, normalize_vpath
+from ..core.storage import (
+    LocalStorageProvider,
+    StorageError,
+    normalize_vpath,
+    parse_http_byte_range,
+)
 from ..core.updater import (
     current_platform_key,
     download_verified_asset,
@@ -263,14 +268,14 @@ class MacHubServer:
         return fallback
 
     def _build_webdav_app(self) -> web.Application:
-        app = web.Application(client_max_size=1024 * 1024 * 1024)
+        app = web.Application(client_max_size=0)
         app.router.add_route("*", "/{tail:.*}", self.webdav_bridge.handle)
         return app
 
     def _build_app(self) -> web.Application:
         app = web.Application(
             middlewares=[self._auth_middleware],
-            client_max_size=1024 * 1024 * 1024,
+            client_max_size=0,
         )
         app.router.add_get("/api/health", self.handle_health)
         app.router.add_get("/api/app/version", self.handle_app_version)
@@ -1200,25 +1205,18 @@ class MacHubServer:
         disp = "attachment" if as_download else "inline"
         filename_q = urllib.parse.quote(res.real_path.name)
 
-        start = 0
-        end = total - 1 if total > 0 else 0
-        status = 200
         headers = {
             "Accept-Ranges": "bytes",
             "Content-Disposition": f"{disp}; filename*=UTF-8''{filename_q}",
         }
 
         range_hdr = request.headers.get("Range")
-        if range_hdr and range_hdr.startswith("bytes=") and total > 0:
-            spec = range_hdr[6:].split(",")[0].strip()
-            s_str, e_str = spec.split("-", 1)
-            start = int(s_str) if s_str else 0
-            end = int(e_str) if e_str else total - 1
-            if start >= total or start < 0 or end < start:
-                return web.Response(status=416, headers={"Content-Range": f"bytes */{total}"})
-            end = min(end, total - 1)
-            status = 206
-            headers["Content-Range"] = f"bytes {start}-{end}/{total}"
+        try:
+            status, start, end, content_range = parse_http_byte_range(range_hdr, total)
+        except ValueError:
+            return web.Response(status=416, headers={"Content-Range": f"bytes */{total}"})
+        if content_range:
+            headers["Content-Range"] = content_range
 
         content_len = (end - start + 1) if total > 0 else 0
         headers["Content-Length"] = str(content_len)
@@ -1226,10 +1224,21 @@ class MacHubServer:
         resp.content_type = mime
         await resp.prepare(request)
 
-        if total > 0:
-            for chunk in self.storage.iter_file_range(vpath, start, end, chunk_size=DEFAULT_CHUNK_SIZE):
-                await resp.write(chunk)
-        await resp.write_eof()
+        it = None
+        try:
+            if total > 0:
+                it = self.storage.iter_file_range(vpath, start, end, chunk_size=DEFAULT_CHUNK_SIZE)
+                while True:
+                    chunk = await asyncio.to_thread(next, it, None)
+                    if chunk is None:
+                        break
+                    await resp.write(chunk)
+            await resp.write_eof()
+        except (ClientConnectionResetError, ConnectionResetError, BrokenPipeError):
+            pass
+        finally:
+            if it is not None:
+                it.close()
         return resp
 
     async def handle_mac_thumbnail(self, request: web.Request) -> web.Response:
@@ -1288,27 +1297,41 @@ class MacHubServer:
         async for dest_vpath, part in self._iter_multipart_parts(request, target_dir):
             offset = initial_start_offset if part_idx == 0 else 0
             part_idx += 1
-            wrote_any = False
-            buf = bytearray()
-            meta: Optional[dict[str, Any]] = None
-            while True:
-                chunk = await part.read_chunk(DEFAULT_CHUNK_SIZE)
-                if chunk:
-                    buf.extend(chunk)
-                if len(buf) >= DEFAULT_CHUNK_SIZE or (not chunk and buf):
-                    data_out = bytes(buf)
-                    buf.clear()
-                    meta = await asyncio.to_thread(
-                        self.storage.write_chunk, dest_vpath, data_out, offset, offset == 0, True
-                    )
-                    offset += len(data_out)
-                    wrote_any = True
-                if not chunk:
-                    if not wrote_any and offset == 0:
-                        meta = await asyncio.to_thread(self.storage.write_chunk, dest_vpath, b"", 0, True, True)
-                    break
-            if meta is None:
-                meta = await asyncio.to_thread(self.storage.stat, dest_vpath)
+            res = await asyncio.to_thread(self.storage.resolve, dest_vpath, require_writable=True)
+            if not res.rel_parts:
+                return web.json_response({"error": "bad_request", "message": "Cannot overwrite a root directory"}, status=400)
+            if res.real_path.exists() and res.real_path.is_dir():
+                return web.json_response({"error": "conflict", "message": "Target path is a directory"}, status=409)
+            await asyncio.to_thread(res.real_path.parent.mkdir, parents=True, exist_ok=True)
+            use_atomic_tmp = offset == 0
+            write_path = (
+                res.real_path.parent / f".{res.real_path.name}.noborders.part.{uuid.uuid4().hex[:8]}"
+                if use_atomic_tmp
+                else res.real_path
+            )
+            mode = "wb" if (use_atomic_tmp or not write_path.exists()) else "r+b"
+            fh = await asyncio.to_thread(write_path.open, mode)
+            completed = False
+            try:
+                if offset > 0:
+                    await asyncio.to_thread(fh.seek, offset)
+                while True:
+                    chunk = await part.read_chunk(DEFAULT_CHUNK_SIZE)
+                    if not chunk:
+                        break
+                    await asyncio.to_thread(fh.write, chunk)
+                await asyncio.to_thread(fh.flush)
+                await asyncio.to_thread(fh.close)
+                fh = None
+                if use_atomic_tmp:
+                    await asyncio.to_thread(os.replace, write_path, res.real_path)
+                completed = True
+            finally:
+                if fh is not None:
+                    await asyncio.to_thread(fh.close)
+                if use_atomic_tmp and not completed:
+                    write_path.unlink(missing_ok=True)
+            meta = await asyncio.to_thread(self.storage.stat, res.vpath)
             uploaded.append(meta)
         return web.json_response({"uploaded": uploaded})
 
@@ -1527,36 +1550,32 @@ class MacHubServer:
         disp = "attachment" if as_download else "inline"
         filename_q = urllib.parse.quote(meta.get("name", "file"))
 
-        start = 0
-        end = total - 1 if total > 0 else 0
-        status = 200
         headers = {
             "Accept-Ranges": "bytes",
             "Content-Disposition": f"{disp}; filename*=UTF-8''{filename_q}",
         }
         range_hdr = request.headers.get("Range")
-        if range_hdr and range_hdr.startswith("bytes=") and total > 0:
-            spec = range_hdr[6:].split(",")[0].strip()
-            s_str, e_str = spec.split("-", 1)
-            start = int(s_str) if s_str else 0
-            end = int(e_str) if e_str else total - 1
-            if start >= total or start < 0 or end < start:
-                return web.Response(status=416, headers={"Content-Range": f"bytes */{total}"})
-            end = min(end, total - 1)
-            status = 206
-            headers["Content-Range"] = f"bytes {start}-{end}/{total}"
+        try:
+            status, start, end, content_range = parse_http_byte_range(range_hdr, total)
+        except ValueError:
+            return web.Response(status=416, headers={"Content-Range": f"bytes */{total}"})
+        if content_range:
+            headers["Content-Range"] = content_range
 
         headers["Content-Length"] = str((end - start + 1) if total > 0 else 0)
         resp = web.StreamResponse(status=status, headers=headers)
         resp.content_type = mime
         await resp.prepare(request)
 
-        if total > 0:
-            async for chunk in stream_remote_file_range(
-                peer.rpc, vpath, start, end, chunk_size=DEFAULT_CHUNK_SIZE
-            ):
-                await resp.write(chunk)
-        await resp.write_eof()
+        try:
+            if total > 0:
+                async for chunk in stream_remote_file_range(
+                    peer.rpc, vpath, start, end, chunk_size=DEFAULT_CHUNK_SIZE
+                ):
+                    await resp.write(chunk)
+            await resp.write_eof()
+        except (ClientConnectionResetError, ConnectionResetError, BrokenPipeError, ConnectionError):
+            pass
         return resp
 
     async def handle_peer_fs_thumbnail(self, request: web.Request) -> web.Response:
@@ -1719,13 +1738,35 @@ class MacHubServer:
                     yield chunk
 
         if dst_peer is None:
+            res = await asyncio.to_thread(self.storage.resolve, dst_path, require_writable=True)
+            if not res.rel_parts:
+                raise StorageError("bad_request", "Cannot overwrite a root directory", status=400)
+            if res.real_path.exists() and res.real_path.is_dir():
+                raise StorageError("conflict", "Target path is a directory", status=409)
+            await asyncio.to_thread(res.real_path.parent.mkdir, parents=True, exist_ok=True)
+            tmp_path = res.real_path.parent / f".{res.real_path.name}.noborders.part.{uuid.uuid4().hex[:8]}"
+            fh = await asyncio.to_thread(tmp_path.open, "wb")
             offset = 0
-            async for chunk in _iter_src():
-                await asyncio.to_thread(
-                    self.storage.write_chunk, dst_path, chunk, offset, offset == 0, True
-                )
-                offset += len(chunk)
-                await _emit_progress(offset, total, offset >= total)
+            last_progress_at = 0.0
+            completed = False
+            try:
+                async for chunk in _iter_src():
+                    await asyncio.to_thread(fh.write, chunk)
+                    offset += len(chunk)
+                    now = time.monotonic()
+                    if offset >= total or (now - last_progress_at) >= 0.2:
+                        last_progress_at = now
+                        await _emit_progress(offset, total, offset >= total)
+                await asyncio.to_thread(fh.flush)
+                await asyncio.to_thread(fh.close)
+                fh = None
+                await asyncio.to_thread(os.replace, tmp_path, res.real_path)
+                completed = True
+            finally:
+                if fh is not None:
+                    await asyncio.to_thread(fh.close)
+                if not completed:
+                    tmp_path.unlink(missing_ok=True)
         else:
             await write_remote_file_stream(
                 dst_peer.rpc,
@@ -1955,7 +1996,7 @@ class MacHubServer:
         return conn
 
     async def handle_ws_peer(self, request: web.Request) -> web.WebSocketResponse:
-        ws = web.WebSocketResponse(max_msg_size=16 * 1024 * 1024, heartbeat=25.0)
+        ws = web.WebSocketResponse(max_msg_size=16 * 1024 * 1024, heartbeat=60.0)
         await ws.prepare(request)
 
         peer_obj: Optional[PairedPeer] = None

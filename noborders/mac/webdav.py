@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import email.utils
 import hashlib
+import os
 import posixpath
 import time
 import urllib.parse
@@ -13,7 +14,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
-from aiohttp import web
+from aiohttp import ClientConnectionResetError, web
 
 from ..core.rpc import (
     DEFAULT_CHUNK_SIZE,
@@ -24,7 +25,12 @@ from ..core.rpc import (
     write_remote_file_bytes,
     write_remote_file_stream,
 )
-from ..core.storage import LocalStorageProvider, StorageError, normalize_vpath
+from ..core.storage import (
+    LocalStorageProvider,
+    StorageError,
+    normalize_vpath,
+    parse_http_byte_range,
+)
 
 DAV_METHODS = (
     "OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, MKCOL, COPY, MOVE, LOCK, UNLOCK"
@@ -207,8 +213,15 @@ class WebDAVBridge:
         if end < start:
             return
         if device_id == "mac":
-            for chunk in self.mac_storage.iter_file_range(vpath, start, end, chunk_size=DEFAULT_CHUNK_SIZE):
-                yield chunk
+            it = self.mac_storage.iter_file_range(vpath, start, end, chunk_size=DEFAULT_CHUNK_SIZE)
+            try:
+                while True:
+                    chunk = await asyncio.to_thread(next, it, None)
+                    if chunk is None:
+                        break
+                    yield chunk
+            finally:
+                it.close()
             return
         peer = self.get_peer(device_id)
         if peer is None:
@@ -521,30 +534,26 @@ class WebDAVBridge:
             headers["Content-Length"] = str(size)
             return web.Response(status=200, headers=headers, content_type=mime)
 
-        start = 0
-        end = size - 1 if size > 0 else -1
-        status = 200
         range_hdr = request.headers.get("Range")
-        if range_hdr and range_hdr.startswith("bytes=") and size > 0:
-            spec = range_hdr[6:].split(",")[0].strip()
-            s_str, e_str = spec.split("-", 1)
-            start = int(s_str) if s_str else 0
-            end = int(e_str) if e_str else size - 1
-            if start >= size or start < 0 or end < start:
-                return web.Response(status=416, headers={"Content-Range": f"bytes */{size}"})
-            end = max(start, min(end, size - 1))
-            status = 206
-            headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+        try:
+            status, start, end, content_range = parse_http_byte_range(range_hdr, size)
+        except ValueError:
+            return web.Response(status=416, headers={"Content-Range": f"bytes */{size}"})
+        if content_range:
+            headers["Content-Range"] = content_range
 
         content_len = (end - start + 1) if (size > 0 and end >= start) else 0
         headers["Content-Length"] = str(content_len)
         resp = web.StreamResponse(status=status, headers=headers)
         resp.content_type = mime
         await resp.prepare(request)
-        if content_len > 0:
-            async for chunk in self._stream_file_range(device_id, vpath, start, end):
-                await resp.write(chunk)
-        await resp.write_eof()
+        try:
+            if content_len > 0:
+                async for chunk in self._stream_file_range(device_id, vpath, start, end):
+                    await resp.write(chunk)
+            await resp.write_eof()
+        except (ClientConnectionResetError, ConnectionResetError, BrokenPipeError, ConnectionError):
+            pass
         return resp
 
     async def _handle_put(
@@ -561,25 +570,39 @@ class WebDAVBridge:
             existed = True
         except web.HTTPNotFound:
             existed = False
+        except StorageError as exc:
+            if exc.status != 404:
+                raise
+            existed = False
         if device_id == "mac":
-            offset = 0
-            buf = bytearray()
-            wrote_any = False
-            async for piece in request.content.iter_chunked(DEFAULT_CHUNK_SIZE):
-                if piece:
-                    buf.extend(piece)
-                if len(buf) >= DEFAULT_CHUNK_SIZE:
-                    block = bytes(buf)
-                    buf.clear()
-                    await asyncio.to_thread(
-                        self.mac_storage.write_chunk, vpath, block, offset, offset == 0, True
-                    )
-                    offset += len(block)
-                    wrote_any = True
-            if buf or not wrote_any:
-                await asyncio.to_thread(
-                    self.mac_storage.write_chunk, vpath, bytes(buf), offset, offset == 0, True
-                )
+            try:
+                res = await asyncio.to_thread(self.mac_storage.resolve, vpath, require_writable=True)
+            except StorageError as exc:
+                if exc.status == 403:
+                    raise web.HTTPForbidden(text=str(exc))
+                raise web.HTTPBadRequest(text=str(exc))
+            if not res.rel_parts:
+                raise web.HTTPForbidden()
+            if res.real_path.exists() and res.real_path.is_dir():
+                raise web.HTTPConflict(text="Target path is a directory")
+            res.real_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = res.real_path.parent / f".{res.real_path.name}.noborders.part.{uuid.uuid4().hex[:8]}"
+            fh = await asyncio.to_thread(tmp_path.open, "wb")
+            completed = False
+            try:
+                async for piece in request.content.iter_chunked(DEFAULT_CHUNK_SIZE):
+                    if piece:
+                        await asyncio.to_thread(fh.write, piece)
+                await asyncio.to_thread(fh.flush)
+                await asyncio.to_thread(fh.close)
+                fh = None
+                await asyncio.to_thread(os.replace, tmp_path, res.real_path)
+                completed = True
+            finally:
+                if fh is not None:
+                    await asyncio.to_thread(fh.close)
+                if not completed:
+                    tmp_path.unlink(missing_ok=True)
             return web.Response(status=204 if existed else 201)
 
         peer = self.get_peer(device_id)
@@ -617,6 +640,10 @@ class WebDAVBridge:
             await self._fs_call(device_id, "fs.stat", {"path": dst_vpath})
             existed = True
         except web.HTTPNotFound:
+            existed = False
+        except StorageError as exc:
+            if exc.status != 404:
+                raise
             existed = False
 
         if existed and not overwrite:
