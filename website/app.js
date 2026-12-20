@@ -15,6 +15,9 @@
   const scrollOpenBtn = document.getElementById('scrollOpenBtn');
 
   let lastGlitchFrameKey = '';
+  let asciiWallRaf = null;
+  let lastHeroProgress = 0;
+  let lastGlitchIntensity = 0;
   let heroScrollRaf = null;
   let heroAutoExpectedY = null;
   let lastDownwardInputAt = 0;
@@ -139,110 +142,327 @@
     return x - Math.floor(x);
   }
 
-  // Crisp vertical-column chromatic gradient glitch rendered directly onto the 3D floor surface
-  function renderSurfaceGlitch(glitchIntensity, progress) {
+  // Ultra-text inspired ASCII wall shifting/glitching animation rendered directly on the plaster surface beneath
+  const ASCII_COLS = 112;
+  const ASCII_ROWS = 42;
+  const ASCII_GLYPHS_5X7 = {
+    ' ': ['00000', '00000', '00000', '00000', '00000', '00000', '00000'],
+    '-': ['00000', '00000', '00000', '11111', '00000', '00000', '00000'],
+    'A': ['01110', '10001', '10001', '11111', '10001', '10001', '10001'],
+    'B': ['11110', '10001', '10001', '11110', '10001', '10001', '11110'],
+    'C': ['01111', '10000', '10000', '10000', '10000', '10000', '01111'],
+    'D': ['11110', '10001', '10001', '10001', '10001', '10001', '11110'],
+    'E': ['11111', '10000', '10000', '11110', '10000', '10000', '11111'],
+    'F': ['11111', '10000', '10000', '11110', '10000', '10000', '10000'],
+    'I': ['11111', '00100', '00100', '00100', '00100', '00100', '11111'],
+    'K': ['10001', '10010', '10100', '11000', '10100', '10010', '10001'],
+    'L': ['10000', '10000', '10000', '10000', '10000', '10000', '11111'],
+    'N': ['10001', '11001', '10101', '10011', '10001', '10001', '10001'],
+    'O': ['01110', '10001', '10001', '10001', '10001', '10001', '01110'],
+    'R': ['11110', '10001', '10001', '11110', '10100', '10010', '10001'],
+    'S': ['01111', '10000', '10000', '01110', '00001', '00001', '11110'],
+    'W': ['10001', '10001', '10001', '10101', '10101', '11011', '10001'],
+    'Z': ['11111', '00001', '00010', '00100', '01000', '10000', '11111'],
+  };
+  const SCRAMBLE_LEAD = 'AGMZ/\\[]$%#@&10*=+';
+  const SCRAMBLE_BODY = '=-{}|MKGB?#/\\ %0o$';
+  const SHIMMER_SET = '0o%$#';
+  const STAR_SET = '*+.\'';
+
+  function buildAsciiScene(word, rowTop) {
+    const grid = Array.from({ length: ASCII_ROWS }, () => Array(ASCII_COLS).fill(' '));
+    const scaleX = 2;
+    const scaleY = 2;
+    const gap = word.length > 10 ? 0 : 1;
+    const charW = 5 * scaleX;
+    const totalW = word.length * charW + Math.max(0, word.length - 1) * gap;
+    const startCol = Math.max(2, Math.floor((ASCII_COLS - totalW) / 2));
+
+    // Rasterize filled bitmap mask for crisp extruded ASCII block letters
+    const solid = Array.from({ length: ASCII_ROWS }, () => Array(ASCII_COLS).fill(false));
+    for (let i = 0; i < word.length; i += 1) {
+      const ch = word[i];
+      const glyph = ASCII_GLYPHS_5X7[ch] || ASCII_GLYPHS_5X7[' '];
+      const baseC = startCol + i * (charW + gap);
+      for (let gy = 0; gy < 7; gy += 1) {
+        for (let gx = 0; gx < 5; gx += 1) {
+          if (glyph[gy][gx] !== '1') continue;
+          for (let sy = 0; sy < scaleY; sy += 1) {
+            for (let sx = 0; sx < scaleX; sx += 1) {
+              const r = rowTop + gy * scaleY + sy;
+              const c = baseC + gx * scaleX + sx;
+              if (r >= 0 && r < ASCII_ROWS && c >= 0 && c < ASCII_COLS) {
+                solid[r][c] = true;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Add 1-cell diagonal 3D extrusion shadow + bevel strokes matching ultra-text.makio.io
+    for (let r = 0; r < ASCII_ROWS; r += 1) {
+      for (let c = 0; c < ASCII_COLS; c += 1) {
+        if (solid[r][c]) {
+          const up = r > 0 && solid[r - 1][c];
+          const down = r + 1 < ASCII_ROWS && solid[r + 1][c];
+          const left = c > 0 && solid[r][c - 1];
+          const right = c + 1 < ASCII_COLS && solid[r][c + 1];
+          if (!up) grid[r][c] = '=';
+          else if (!down) grid[r][c] = '-';
+          else if (!left || !right) grid[r][c] = '|';
+          else grid[r][c] = (r + c) % 3 === 0 ? '0' : (c % 2 === 0 ? '=' : '%');
+        } else if (
+          (r > 0 && c > 0 && solid[r - 1][c - 1]) ||
+          (r > 1 && c > 0 && solid[r - 2][c - 1])
+        ) {
+          grid[r][c] = (r + c) % 2 === 0 ? '#' : '\\';
+        }
+      }
+    }
+    return grid;
+  }
+
+  const ASCII_SCENES = [
+    buildAsciiScene('NO BORDERS', 7),
+    buildAsciiScene('ZERO CABLES', 7),
+    buildAsciiScene('WI-FI LINK', 7),
+  ];
+
+  // Static ASCII perspective grid on the lower half of the gallery wall
+  const ASCII_PERSP_GRID = (() => {
+    const rows = [];
+    for (let r = 26; r <= 37; r += 1) {
+      const line = Array(ASCII_COLS).fill(' ');
+      const depth = (r - 26) / 11;
+      const halfSpan = Math.round(28 + depth * 26);
+      const cx = Math.floor(ASCII_COLS / 2);
+      const isMajor = (r - 26) % 2 === 0;
+      for (let c = cx - halfSpan; c <= cx + halfSpan; c += 1) {
+        if (c < 2 || c >= ASCII_COLS - 2) continue;
+        if (isMajor) line[c] = '-';
+      }
+      const rayCount = 8;
+      for (let k = -rayCount; k <= rayCount; k += 1) {
+        const xOff = Math.round(k * (3.2 + depth * 2.8));
+        const col = cx + xOff;
+        if (col >= 2 && col < ASCII_COLS - 2) {
+          if (isMajor) line[col] = '+';
+          else line[col] = k < 0 ? '/' : k > 0 ? '\\' : '|';
+        }
+      }
+      rows.push({ r, line });
+    }
+    return rows;
+  })();
+
+  let cachedPlasterCanvas = null;
+  function getPlasterBackdrop(w, h) {
+    if (cachedPlasterCanvas && cachedPlasterCanvas.width === w && cachedPlasterCanvas.height === h) {
+      return cachedPlasterCanvas;
+    }
+    const off = document.createElement('canvas');
+    off.width = w;
+    off.height = h;
+    const octx = off.getContext('2d');
+    const bg = octx.createRadialGradient(w * 0.5, h * 0.44, 40, w * 0.5, h * 0.5, w * 0.62);
+    bg.addColorStop(0, '#F3E7D4');
+    bg.addColorStop(0.54, '#E7D4B8');
+    bg.addColorStop(1, '#CEB696');
+    octx.fillStyle = bg;
+    octx.fillRect(0, 0, w, h);
+
+    // Soft downward gallery spotlight pool above the text
+    const spot = octx.createRadialGradient(w * 0.5, h * 0.3, 18, w * 0.5, h * 0.4, w * 0.38);
+    spot.addColorStop(0, 'rgba(255, 250, 240, 0.42)');
+    spot.addColorStop(1, 'rgba(255, 250, 240, 0)');
+    octx.fillStyle = spot;
+    octx.fillRect(0, 0, w, h);
+
+    // Subtle matte hairline architectural border inset
+    octx.strokeStyle = 'rgba(16, 16, 18, 0.14)';
+    octx.lineWidth = 1.5;
+    octx.strokeRect(18, 18, w - 36, h - 36);
+
+    cachedPlasterCanvas = off;
+    return off;
+  }
+
+  function renderSurfaceGlitch(glitchIntensity, progress, timeMs = performance.now()) {
     if (!surfaceGlitchCanvas || !surfaceGlitchCtx) return;
     const w = surfaceGlitchCanvas.width;
     const h = surfaceGlitchCanvas.height;
     if (w <= 0 || h <= 0) return;
 
-    const tick = Math.round(progress * 38);
-    const frameKey = `${tick}:${Math.round(glitchIntensity * 20)}`;
+    const animSec = reducedMotion ? 0 : timeMs * 0.001;
+    const tick = Math.floor(animSec * 15 + progress * 28);
+    const frameKey = `${tick}:${Math.round(glitchIntensity * 25)}`;
     if (frameKey === lastGlitchFrameKey) return;
     lastGlitchFrameKey = frameKey;
 
     surfaceGlitchCtx.clearRect(0, 0, w, h);
+    surfaceGlitchCtx.drawImage(getPlasterBackdrop(w, h), 0, 0);
 
-    // Subtle soft rose-blush surface wash matching the uploaded vertical-column refraction field
-    const bgGrad = surfaceGlitchCtx.createRadialGradient(w * 0.5, h * 0.5, 24, w * 0.5, h * 0.5, w * 0.49);
-    bgGrad.addColorStop(0, 'rgba(255, 224, 240, 0.96)');
-    bgGrad.addColorStop(0.68, 'rgba(255, 212, 234, 0.88)');
-    bgGrad.addColorStop(1, 'rgba(247, 245, 242, 0)');
-    surfaceGlitchCtx.fillStyle = bgGrad;
-    surfaceGlitchCtx.fillRect(0, 0, w, h);
+    const cellW = w / ASCII_COLS;
+    const cellH = h / ASCII_ROWS;
+    surfaceGlitchCtx.font = `700 ${Math.round(cellH * 0.92)}px "JetBrains Mono", ui-monospace, Menlo, monospace`;
+    surfaceGlitchCtx.textBaseline = 'middle';
+    surfaceGlitchCtx.textAlign = 'center';
 
-    const ringAccents = [
-      '#00C8EC', // electric cyan
-      '#0B58E8', // deep cobalt
-      '#FF1B8D', // vivid magenta
-      '#EC5D4F', // coral
-      '#111B33', // deep ink
-      '#00A896', // teal
-      '#7EB5D6', // steel blue
-      '#A6FF80', // lime spark
-    ];
-    const innerPastels = [
-      '#FFB8DE',
-      '#FFD4EB',
-      '#E5D2FF',
-      '#BEEBFF',
-      '#FFC2B4',
-      '#FFFFFF',
-      '#F29EC8',
-    ];
-
-    const colW = 14;
-    const cols = Math.ceil(w / colW);
-    const cx = w * 0.5;
-    const cy = h * 0.48;
-    const rxBase = w * 0.32;
-    const ryBase = h * 0.44;
-
-    for (let c = 0; c < cols; c += 1) {
-      const x = c * colW;
-      const colJitter = (hash2d(c, tick * 0.17) - 0.5) * 44;
-      let y = -Math.abs(hash2d(c + 11, tick * 0.13) * 40);
-
-      while (y < h) {
-        const segH = Math.round(38 + hash2d(c * 3.1, Math.floor(y * 0.05) + tick * 0.11) * 76);
-        const segMidY = y + segH * 0.5;
-        const nx = (x + colW * 0.5 - cx) / rxBase;
-        const ny = (segMidY + colJitter * 0.25 - cy) / ryBase;
-        const dist = Math.hypot(nx, ny);
-        const hVal = hash2d(c + tick * 0.07, y * 0.09);
-
-        let topColor = null;
-        let botColor = null;
-
-        if (dist >= 0.72 && dist <= 1.04) {
-          // Bold chromatic refraction ring columns (cyan / cobalt / magenta / dark ink)
-          if (hVal < 0.74) {
-            topColor = ringAccents[Math.floor(hash2d(c + 2, tick + y) * ringAccents.length)];
-            botColor = hVal < 0.35
-              ? innerPastels[Math.floor(hash2d(c + 5, y) * innerPastels.length)]
-              : ringAccents[Math.floor(hash2d(c + 9, tick + y * 0.3) * ringAccents.length)];
-          } else {
-            topColor = '#FFE3F1';
-            botColor = '#FFB5DB';
-          }
-        } else if (dist < 0.72) {
-          // Central shimmering glitch columns (pink / rose / cyan / cobalt / magenta streaks)
-          if (hVal < 0.35) {
-            topColor = ringAccents[Math.floor(hash2d(c + 7, tick * 0.2 + y) * ringAccents.length)];
-            botColor = '#FFD4EC';
-          } else if (hVal < 0.88) {
-            topColor = innerPastels[Math.floor(hash2d(c + 3, tick + y) * innerPastels.length)];
-            botColor = innerPastels[Math.floor(hash2d(c + 19, tick + y * 0.5) * innerPastels.length)];
-          }
-        } else if (dist <= 1.44 && hVal < 0.46) {
-          // Subtle soft blush vertical streaks fading cleanly beyond ring
-          topColor = 'rgba(255, 198, 226, 0.74)';
-          botColor = 'rgba(255, 226, 241, 0.24)';
+    // Always draw grounded ASCII perspective floor grid on the plaster surface beneath
+    const gridAlpha = 0.24 + glitchIntensity * 0.26;
+    surfaceGlitchCtx.fillStyle = `rgba(74, 72, 70, ${gridAlpha.toFixed(3)})`;
+    for (let i = 0; i < ASCII_PERSP_GRID.length; i += 1) {
+      const { r, line } = ASCII_PERSP_GRID[i];
+      const py = (r + 0.5) * cellH;
+      for (let c = 0; c < ASCII_COLS; c += 1) {
+        const ch = line[c];
+        if (ch !== ' ') {
+          surfaceGlitchCtx.fillText(ch, (c + 0.5) * cellW, py);
         }
-
-        if (topColor && botColor) {
-          const grad = surfaceGlitchCtx.createLinearGradient(x, y, x, y + segH);
-          grad.addColorStop(0, topColor);
-          grad.addColorStop(0.55, botColor);
-          grad.addColorStop(1, topColor === botColor ? botColor : 'rgba(255, 228, 242, 0.68)');
-          surfaceGlitchCtx.fillStyle = grad;
-          surfaceGlitchCtx.fillRect(x, y, colW, segH);
-        }
-
-        y += segH;
       }
     }
+
+    // Subtle top ambient stars & vertical 0/1 specks
+    for (let s = 0; s < 26; s += 1) {
+      const sc = Math.floor(hash2d(s + 1, 7) * (ASCII_COLS - 6)) + 3;
+      const sr = Math.floor(hash2d(s + 3, 19) * 5) + 1;
+      const twinkle = hash2d(s, Math.floor(animSec * 2.5 + s));
+      if (twinkle < 0.24) continue;
+      const ch = STAR_SET[Math.floor(hash2d(s + 5, tick * 0.1) * STAR_SET.length)];
+      surfaceGlitchCtx.fillStyle = twinkle > 0.88 && glitchIntensity > 0.2
+        ? 'rgba(198, 74, 34, 0.78)'
+        : 'rgba(74, 72, 70, 0.42)';
+      surfaceGlitchCtx.fillText(ch, (sc + 0.5) * cellW, (sr + 0.5) * cellH);
+    }
+
+    // Compute bottom-to-top ragged wipe cycle (driven by scroll collision AND live idle loop)
+    let fromScene = ASCII_SCENES[0];
+    let toScene = ASCII_SCENES[0];
+    let wipeFrontRow = -20; // completely settled
+    let activeWipe = false;
+
+    if (glitchIntensity > 0.04) {
+      const scrollDrive = clamp01((progress - 0.24) / 0.56);
+      const cyclePos = reducedMotion ? 0 : ((scrollDrive * 2.15 + animSec * 0.32) % ASCII_SCENES.length);
+      const sceneIdx = Math.floor(cyclePos) % ASCII_SCENES.length;
+      const nextIdx = (sceneIdx + 1) % ASCII_SCENES.length;
+      const phase = cyclePos - Math.floor(cyclePos);
+
+      fromScene = ASCII_SCENES[sceneIdx];
+      toScene = ASCII_SCENES[nextIdx];
+
+      // Wipe sweeps bottom-to-top during the first 62% of each cycle (matching ~750ms wipe in ultra-text)
+      if (phase < 0.68) {
+        activeWipe = true;
+        const wipeT = phase / 0.68;
+        wipeFrontRow = 31 - wipeT * 36;
+      }
+    }
+
+    const baseAlpha = glitchIntensity > 0.04 ? (0.48 + glitchIntensity * 0.52) : 0.14;
+    const bandHeight = 11.5;
+
+    for (let r = 3; r <= 24; r += 1) {
+      const py = (r + 0.5) * cellH;
+      const rowNoise = Math.floor(hash2d(r, tick * 0.3) * 10);
+      const rowGlitchRed = glitchIntensity > 0.25 && rowNoise === 0 && (r % 3 === 1);
+
+      for (let c = 2; c < ASCII_COLS - 2; c += 1) {
+        const px = (c + 0.5) * cellW;
+        if (!activeWipe) {
+          let ch = fromScene[r][c];
+          if (ch === ' ') continue;
+          const n = hash2d(c + tick * 0.13, r + tick * 0.07);
+          if (glitchIntensity > 0.15 && (ch === '0' || ch === '%') && n > 0.84) {
+            ch = SHIMMER_SET[Math.floor(n * 31) % SHIMMER_SET.length];
+          }
+          if (rowGlitchRed && n > 0.64) {
+            surfaceGlitchCtx.fillStyle = `rgba(198, 74, 34, ${(0.88 * glitchIntensity).toFixed(3)})`;
+          } else {
+            surfaceGlitchCtx.fillStyle = `rgba(16, 16, 18, ${baseAlpha.toFixed(3)})`;
+          }
+          surfaceGlitchCtx.fillText(ch, px, py);
+          continue;
+        }
+
+        // Per-column ragged height offset for authentic vermilion-tipped wave front
+        const colOffset = (hash2d(c * 1.3, 4.2) - 0.5) * 4.2 + Math.sin(c * 0.24 + animSec * 4) * 1.3;
+        const frontHere = wipeFrontRow + colOffset;
+        const distBelowFront = r - frontHere;
+
+        if (distBelowFront < -2.6) {
+          // Above the rising wave: previous ASCII scene still intact
+          const ch = fromScene[r][c];
+          if (ch !== ' ') {
+            surfaceGlitchCtx.fillStyle = `rgba(16, 16, 18, ${baseAlpha.toFixed(3)})`;
+            surfaceGlitchCtx.fillText(ch, px, py);
+          }
+        } else if (distBelowFront < 0.2) {
+          // Leading ragged tip: sparse vermilion (#C64A22) random glyphs
+          const n = hash2d(c + tick * 0.71, r * 3.1 + tick * 0.37);
+          if (n > 0.42) {
+            const ch = SCRAMBLE_LEAD[Math.floor(n * 197) % SCRAMBLE_LEAD.length];
+            surfaceGlitchCtx.fillStyle = `rgba(198, 74, 34, ${(0.82 + 0.18 * glitchIntensity).toFixed(3)})`;
+            surfaceGlitchCtx.fillText(ch, px, py);
+          }
+        } else if (distBelowFront < bandHeight) {
+          // Main dense scramble band: charcoal (#101012) random glyphs + stray red sparks
+          const n = hash2d(c * 2.3 + tick * 0.53, r * 1.7 + tick * 0.41);
+          const targetCh = toScene[r][c];
+          const fromCh = fromScene[r][c];
+          const nearContent = targetCh !== ' ' || fromCh !== ' ';
+          if (nearContent || n > 0.34) {
+            const ch = SCRAMBLE_BODY[Math.floor(n * 211) % SCRAMBLE_BODY.length];
+            if (n > 0.90) {
+              surfaceGlitchCtx.fillStyle = '#C64A22';
+            } else {
+              const a = nearContent ? 0.94 : 0.46;
+              surfaceGlitchCtx.fillStyle = `rgba(16, 16, 18, ${(a * baseAlpha).toFixed(3)})`;
+            }
+            surfaceGlitchCtx.fillText(ch, px, py);
+          }
+        } else {
+          // Below the scramble wave: crisp new ASCII scene settled in place
+          let ch = toScene[r][c];
+          if (ch === ' ') continue;
+          const n = hash2d(c + tick * 0.19, r + tick * 0.11);
+          if ((ch === '0' || ch === '%') && n > 0.86) {
+            ch = SHIMMER_SET[Math.floor(n * 29) % SHIMMER_SET.length];
+          }
+          surfaceGlitchCtx.fillStyle = rowGlitchRed && n > 0.72
+            ? '#C64A22'
+            : `rgba(16, 16, 18, ${baseAlpha.toFixed(3)})`;
+          surfaceGlitchCtx.fillText(ch, px, py);
+        }
+      }
+    }
+
+    // Subtle prompt footer line matching the wall composition (clearer once collision triggers)
+    if (glitchIntensity > 0.04) {
+      surfaceGlitchCtx.fillStyle = `rgba(16, 16, 18, ${(0.28 + glitchIntensity * 0.50).toFixed(3)})`;
+      surfaceGlitchCtx.fillText('NO BORDERS  //  DIRECT WI-FI LINK', w * 0.5, (39 + 0.5) * cellH);
+    }
   }
+
+  function startAsciiWallLoop() {
+    if (reducedMotion || asciiWallRaf !== null || !surfaceGlitchCanvas) return;
+    function tickWall(ts) {
+      if (document.hidden || (borderLayer && borderLayer.classList.contains('is-cleared'))) {
+        asciiWallRaf = null;
+        return;
+      }
+      renderSurfaceGlitch(lastGlitchIntensity, lastHeroProgress, ts);
+      asciiWallRaf = window.requestAnimationFrame(tickWall);
+    }
+    asciiWallRaf = window.requestAnimationFrame(tickWall);
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && borderLayer && !borderLayer.classList.contains('is-cleared')) {
+      startAsciiWallLoop();
+    }
+  });
 
   function cancelHeroScroll() {
     if (heroScrollRaf !== null) {
@@ -606,7 +826,7 @@
         charge = -(p / 0.05) * 0.08;
       } else {
         const rush = clamp01((p - 0.05) / 0.19);
-        charge = -0.08 + 1.08 * (rush * rush);
+        charge = -0.08 + 1.08 * (0.42 * rush + 0.58 * rush * rush);
       }
 
       // Icons vanish immediately on collision [0.24..0.30]
@@ -664,12 +884,16 @@
       root.style.setProperty('--border-alpha', borderAlpha.toFixed(4));
       root.style.setProperty('--stage-open', stageOpen.toFixed(4));
 
-      if (!reducedMotion && glitch > 0.01) {
-        renderSurfaceGlitch(glitch, p);
-      }
+      lastHeroProgress = p;
+      lastGlitchIntensity = glitch;
+      renderSurfaceGlitch(glitch, p);
 
+      const isCleared = reducedMotion || p >= 0.88;
       if (borderLayer) {
-        borderLayer.classList.toggle('is-cleared', reducedMotion || p >= 0.88);
+        borderLayer.classList.toggle('is-cleared', isCleared);
+      }
+      if (!isCleared && !reducedMotion) {
+        startAsciiWallLoop();
       }
     }
 
