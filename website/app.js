@@ -18,6 +18,7 @@
   let asciiWallRaf = null;
   let lastHeroProgress = 0;
   let lastGlitchIntensity = 0;
+  let lastThemeBlend = 0;
   let heroScrollRaf = null;
   let heroAutoExpectedY = null;
   let lastDownwardInputAt = 0;
@@ -256,7 +257,33 @@
     return rows;
   })();
 
+  function lerpNum(a, b, t) {
+    return a + (b - a) * t;
+  }
+
+  function rgbaLerp(c1, c2, t, alpha) {
+    const r = Math.round(lerpNum(c1[0], c2[0], t));
+    const g = Math.round(lerpNum(c1[1], c2[1], t));
+    const b = Math.round(lerpNum(c1[2], c2[2], t));
+    return `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(3)})`;
+  }
+
+  // Palette anchored directly to #hero-stage (the espresso section revealed next)
+  const STAGE_BG_RGB = [34, 20, 9];         // --espresso #221409
+  const DRAFT_BG_RGB = [242, 236, 227];     // #F2ECE3 landing drafting paper
+  const DRAFT_INK_RGB = [34, 20, 9];        // #221409 dark ink at rest on light paper
+  const STAGE_INK_RGB = [248, 245, 240];    // --ivory #F8F5F0 settled headline text
+  const DRAFT_GRID_RGB = [91, 69, 52];      // muted sepia grid on paper
+  const STAGE_GRID_RGB = [198, 154, 114];   // --brown-light #C69A72 bronze grid on espresso
+  const STAGE_BEVEL_RGB = [198, 154, 114];  // --brown-light #C69A72 extrusion depth
+  const STAGE_ACCENTS = [
+    [253, 173, 202], // --pink #FDADCA ("pocket." serif accent + beam arc)
+    [166, 255, 128], // --lime #A6FF80 ("DIRECT WI-FI LINK" + Watch Tutorial CTA)
+    [236, 93, 79],   // --coral #EC5D4F (Downloads CTA)
+  ];
+
   let cachedPlasterCanvas = null;
+  let cachedEspressoCanvas = null;
   function getPlasterBackdrop(w, h) {
     if (cachedPlasterCanvas && cachedPlasterCanvas.width === w && cachedPlasterCanvas.height === h) {
       return cachedPlasterCanvas;
@@ -272,15 +299,8 @@
     octx.fillStyle = bg;
     octx.fillRect(0, 0, w, h);
 
-    // Soft downward gallery spotlight pool above the text
-    const spot = octx.createRadialGradient(w * 0.5, h * 0.3, 18, w * 0.5, h * 0.4, w * 0.38);
-    spot.addColorStop(0, 'rgba(255, 250, 240, 0.42)');
-    spot.addColorStop(1, 'rgba(255, 250, 240, 0)');
-    octx.fillStyle = spot;
-    octx.fillRect(0, 0, w, h);
-
-    // Subtle matte hairline architectural border inset
-    octx.strokeStyle = 'rgba(16, 16, 18, 0.14)';
+    // Subtle matte hairline architectural border inset on drafting view
+    octx.strokeStyle = 'rgba(34, 20, 9, 0.14)';
     octx.lineWidth = 1.5;
     octx.strokeRect(18, 18, w - 36, h - 36);
 
@@ -288,7 +308,43 @@
     return off;
   }
 
-  function renderSurfaceGlitch(glitchIntensity, progress, timeMs = performance.now()) {
+  function getEspressoBackdrop(w, h) {
+    if (cachedEspressoCanvas && cachedEspressoCanvas.width === w && cachedEspressoCanvas.height === h) {
+      return cachedEspressoCanvas;
+    }
+    const off = document.createElement('canvas');
+    off.width = w;
+    off.height = h;
+    const octx = off.getContext('2d');
+    // Exact #hero-stage base (#221409) with soft warm spotlight fading completely into #221409 at edges
+    octx.fillStyle = '#221409';
+    octx.fillRect(0, 0, w, h);
+
+    const warmGlow = octx.createRadialGradient(w * 0.5, h * 0.36, 30, w * 0.5, h * 0.44, w * 0.5);
+    warmGlow.addColorStop(0, 'rgba(125, 78, 45, 0.28)');
+    warmGlow.addColorStop(0.45, 'rgba(125, 78, 45, 0.11)');
+    warmGlow.addColorStop(1, 'rgba(34, 20, 9, 0)');
+    octx.fillStyle = warmGlow;
+    octx.fillRect(0, 0, w, h);
+
+    // Whisper-soft lime/pink ambient tint echoing the left beam & right headline accent on #hero-stage
+    const pinkGlow = octx.createRadialGradient(w * 0.72, h * 0.32, 10, w * 0.72, h * 0.32, w * 0.28);
+    pinkGlow.addColorStop(0, 'rgba(253, 173, 202, 0.08)');
+    pinkGlow.addColorStop(1, 'rgba(253, 173, 202, 0)');
+    octx.fillStyle = pinkGlow;
+    octx.fillRect(0, 0, w, h);
+
+    const limeGlow = octx.createRadialGradient(w * 0.28, h * 0.46, 10, w * 0.28, h * 0.46, w * 0.28);
+    limeGlow.addColorStop(0, 'rgba(166, 255, 128, 0.07)');
+    limeGlow.addColorStop(1, 'rgba(166, 255, 128, 0)');
+    octx.fillStyle = limeGlow;
+    octx.fillRect(0, 0, w, h);
+
+    cachedEspressoCanvas = off;
+    return off;
+  }
+
+  function renderSurfaceGlitch(glitchIntensity, progress, themeBlend = lastThemeBlend, timeMs = performance.now()) {
     if (!surfaceGlitchCanvas || !surfaceGlitchCtx) return;
     const w = surfaceGlitchCanvas.width;
     const h = surfaceGlitchCanvas.height;
@@ -296,12 +352,20 @@
 
     const animSec = reducedMotion ? 0 : timeMs * 0.001;
     const tick = Math.floor(animSec * 15 + progress * 28);
-    const frameKey = `${tick}:${Math.round(glitchIntensity * 25)}`;
+    const frameKey = `${tick}:${Math.round(glitchIntensity * 25)}:${Math.round(themeBlend * 25)}`;
     if (frameKey === lastGlitchFrameKey) return;
     lastGlitchFrameKey = frameKey;
 
     surfaceGlitchCtx.clearRect(0, 0, w, h);
-    surfaceGlitchCtx.drawImage(getPlasterBackdrop(w, h), 0, 0);
+    if (themeBlend < 0.995) {
+      surfaceGlitchCtx.globalAlpha = 1;
+      surfaceGlitchCtx.drawImage(getPlasterBackdrop(w, h), 0, 0);
+    }
+    if (themeBlend > 0.005) {
+      surfaceGlitchCtx.globalAlpha = themeBlend;
+      surfaceGlitchCtx.drawImage(getEspressoBackdrop(w, h), 0, 0);
+      surfaceGlitchCtx.globalAlpha = 1;
+    }
 
     const cellW = w / ASCII_COLS;
     const cellH = h / ASCII_ROWS;
@@ -309,9 +373,12 @@
     surfaceGlitchCtx.textBaseline = 'middle';
     surfaceGlitchCtx.textAlign = 'center';
 
-    // Always draw grounded ASCII perspective floor grid on the plaster surface beneath
-    const gridAlpha = 0.24 + glitchIntensity * 0.26;
-    surfaceGlitchCtx.fillStyle = `rgba(74, 72, 70, ${gridAlpha.toFixed(3)})`;
+    // Keep text crisp even during late submerge while fading seamlessly into #221409
+    const settleFade = progress > 0.7 ? clamp01(1 - (progress - 0.7) / 0.14) : 1;
+
+    // Grounded ASCII perspective floor grid morphing into #hero-stage warm bronze (#C69A72)
+    const gridAlpha = (0.22 + glitchIntensity * 0.28) * (0.45 + 0.55 * settleFade);
+    surfaceGlitchCtx.fillStyle = rgbaLerp(DRAFT_GRID_RGB, STAGE_GRID_RGB, themeBlend, gridAlpha);
     for (let i = 0; i < ASCII_PERSP_GRID.length; i += 1) {
       const { r, line } = ASCII_PERSP_GRID[i];
       const py = (r + 0.5) * cellH;
@@ -323,16 +390,19 @@
       }
     }
 
-    // Subtle top ambient stars & vertical 0/1 specks
+    // Subtle top ambient stars echoing #hero-stage ivory, pink, and lime accents
     for (let s = 0; s < 26; s += 1) {
       const sc = Math.floor(hash2d(s + 1, 7) * (ASCII_COLS - 6)) + 3;
       const sr = Math.floor(hash2d(s + 3, 19) * 5) + 1;
       const twinkle = hash2d(s, Math.floor(animSec * 2.5 + s));
       if (twinkle < 0.24) continue;
       const ch = STAR_SET[Math.floor(hash2d(s + 5, tick * 0.1) * STAR_SET.length)];
-      surfaceGlitchCtx.fillStyle = twinkle > 0.88 && glitchIntensity > 0.2
-        ? 'rgba(198, 74, 34, 0.78)'
-        : 'rgba(74, 72, 70, 0.42)';
+      if (twinkle > 0.84 && glitchIntensity > 0.18) {
+        const acc = STAGE_ACCENTS[s % STAGE_ACCENTS.length];
+        surfaceGlitchCtx.fillStyle = `rgba(${acc[0]}, ${acc[1]}, ${acc[2]}, ${(0.82 * settleFade).toFixed(3)})`;
+      } else {
+        surfaceGlitchCtx.fillStyle = rgbaLerp(DRAFT_GRID_RGB, STAGE_INK_RGB, themeBlend, 0.42 * settleFade);
+      }
       surfaceGlitchCtx.fillText(ch, (sc + 0.5) * cellW, (sr + 0.5) * cellH);
     }
 
@@ -352,7 +422,6 @@
       fromScene = ASCII_SCENES[sceneIdx];
       toScene = ASCII_SCENES[nextIdx];
 
-      // Wipe sweeps bottom-to-top during the first 62% of each cycle (matching ~750ms wipe in ultra-text)
       if (phase < 0.68) {
         activeWipe = true;
         const wipeT = phase / 0.68;
@@ -360,13 +429,14 @@
       }
     }
 
-    const baseAlpha = glitchIntensity > 0.04 ? (0.48 + glitchIntensity * 0.52) : 0.14;
+    const baseAlpha = (glitchIntensity > 0.04 ? (0.50 + glitchIntensity * 0.50) : 0.14) * settleFade;
     const bandHeight = 11.5;
 
     for (let r = 3; r <= 24; r += 1) {
       const py = (r + 0.5) * cellH;
       const rowNoise = Math.floor(hash2d(r, tick * 0.3) * 10);
-      const rowGlitchRed = glitchIntensity > 0.25 && rowNoise === 0 && (r % 3 === 1);
+      const rowGlitchAccent = glitchIntensity > 0.25 && rowNoise === 0 && (r % 3 === 1);
+      const rowAccentRgb = STAGE_ACCENTS[(r + Math.floor(tick * 0.12)) % STAGE_ACCENTS.length];
 
       for (let c = 2; c < ASCII_COLS - 2; c += 1) {
         const px = (c + 0.5) * cellW;
@@ -377,16 +447,18 @@
           if (glitchIntensity > 0.15 && (ch === '0' || ch === '%') && n > 0.84) {
             ch = SHIMMER_SET[Math.floor(n * 31) % SHIMMER_SET.length];
           }
-          if (rowGlitchRed && n > 0.64) {
-            surfaceGlitchCtx.fillStyle = `rgba(198, 74, 34, ${(0.88 * glitchIntensity).toFixed(3)})`;
+          if (rowGlitchAccent && n > 0.64) {
+            surfaceGlitchCtx.fillStyle = `rgba(${rowAccentRgb[0]}, ${rowAccentRgb[1]}, ${rowAccentRgb[2]}, ${(0.9 * glitchIntensity * settleFade).toFixed(3)})`;
+          } else if (ch === '#' || ch === '\\') {
+            surfaceGlitchCtx.fillStyle = rgbaLerp(DRAFT_GRID_RGB, STAGE_BEVEL_RGB, themeBlend, baseAlpha * 0.82);
           } else {
-            surfaceGlitchCtx.fillStyle = `rgba(16, 16, 18, ${baseAlpha.toFixed(3)})`;
+            surfaceGlitchCtx.fillStyle = rgbaLerp(DRAFT_INK_RGB, STAGE_INK_RGB, themeBlend, baseAlpha);
           }
           surfaceGlitchCtx.fillText(ch, px, py);
           continue;
         }
 
-        // Per-column ragged height offset for authentic vermilion-tipped wave front
+        // Per-column ragged height offset tinted with #hero-stage accents (pink, lime, coral)
         const colOffset = (hash2d(c * 1.3, 4.2) - 0.5) * 4.2 + Math.sin(c * 0.24 + animSec * 4) * 1.3;
         const frontHere = wipeFrontRow + colOffset;
         const distBelowFront = r - frontHere;
@@ -395,52 +467,61 @@
           // Above the rising wave: previous ASCII scene still intact
           const ch = fromScene[r][c];
           if (ch !== ' ') {
-            surfaceGlitchCtx.fillStyle = `rgba(16, 16, 18, ${baseAlpha.toFixed(3)})`;
+            surfaceGlitchCtx.fillStyle = (ch === '#' || ch === '\\')
+              ? rgbaLerp(DRAFT_GRID_RGB, STAGE_BEVEL_RGB, themeBlend, baseAlpha * 0.82)
+              : rgbaLerp(DRAFT_INK_RGB, STAGE_INK_RGB, themeBlend, baseAlpha);
             surfaceGlitchCtx.fillText(ch, px, py);
           }
         } else if (distBelowFront < 0.2) {
-          // Leading ragged tip: sparse vermilion (#C64A22) random glyphs
+          // Leading ragged tip: pink (#FDADCA), lime (#A6FF80), and coral (#EC5D4F) sparks matching #hero-stage
           const n = hash2d(c + tick * 0.71, r * 3.1 + tick * 0.37);
           if (n > 0.42) {
             const ch = SCRAMBLE_LEAD[Math.floor(n * 197) % SCRAMBLE_LEAD.length];
-            surfaceGlitchCtx.fillStyle = `rgba(198, 74, 34, ${(0.82 + 0.18 * glitchIntensity).toFixed(3)})`;
+            const acc = STAGE_ACCENTS[(c + r) % STAGE_ACCENTS.length];
+            surfaceGlitchCtx.fillStyle = `rgba(${acc[0]}, ${acc[1]}, ${acc[2]}, ${((0.84 + 0.16 * glitchIntensity) * settleFade).toFixed(3)})`;
             surfaceGlitchCtx.fillText(ch, px, py);
           }
         } else if (distBelowFront < bandHeight) {
-          // Main dense scramble band: charcoal (#101012) random glyphs + stray red sparks
+          // Main dense scramble band: warm ivory/bronze characters with pink/lime/coral highlights
           const n = hash2d(c * 2.3 + tick * 0.53, r * 1.7 + tick * 0.41);
           const targetCh = toScene[r][c];
           const fromCh = fromScene[r][c];
           const nearContent = targetCh !== ' ' || fromCh !== ' ';
           if (nearContent || n > 0.34) {
             const ch = SCRAMBLE_BODY[Math.floor(n * 211) % SCRAMBLE_BODY.length];
-            if (n > 0.90) {
-              surfaceGlitchCtx.fillStyle = '#C64A22';
+            if (n > 0.86) {
+              const acc = STAGE_ACCENTS[(c * 3 + r) % STAGE_ACCENTS.length];
+              surfaceGlitchCtx.fillStyle = `rgba(${acc[0]}, ${acc[1]}, ${acc[2]}, ${(0.95 * settleFade).toFixed(3)})`;
             } else {
-              const a = nearContent ? 0.94 : 0.46;
-              surfaceGlitchCtx.fillStyle = `rgba(16, 16, 18, ${(a * baseAlpha).toFixed(3)})`;
+              const a = nearContent ? 0.94 : 0.44;
+              const targetRgb = n > 0.52 ? STAGE_INK_RGB : STAGE_BEVEL_RGB;
+              surfaceGlitchCtx.fillStyle = rgbaLerp(DRAFT_INK_RGB, targetRgb, themeBlend, a * baseAlpha);
             }
             surfaceGlitchCtx.fillText(ch, px, py);
           }
         } else {
-          // Below the scramble wave: crisp new ASCII scene settled in place
+          // Below the scramble wave: crisp new ASCII scene settled in #hero-stage ivory & bronze
           let ch = toScene[r][c];
           if (ch === ' ') continue;
           const n = hash2d(c + tick * 0.19, r + tick * 0.11);
           if ((ch === '0' || ch === '%') && n > 0.86) {
             ch = SHIMMER_SET[Math.floor(n * 29) % SHIMMER_SET.length];
           }
-          surfaceGlitchCtx.fillStyle = rowGlitchRed && n > 0.72
-            ? '#C64A22'
-            : `rgba(16, 16, 18, ${baseAlpha.toFixed(3)})`;
+          if (rowGlitchAccent && n > 0.72) {
+            surfaceGlitchCtx.fillStyle = `rgba(${rowAccentRgb[0]}, ${rowAccentRgb[1]}, ${rowAccentRgb[2]}, ${(0.92 * settleFade).toFixed(3)})`;
+          } else if (ch === '#' || ch === '\\') {
+            surfaceGlitchCtx.fillStyle = rgbaLerp(DRAFT_GRID_RGB, STAGE_BEVEL_RGB, themeBlend, baseAlpha * 0.82);
+          } else {
+            surfaceGlitchCtx.fillStyle = rgbaLerp(DRAFT_INK_RGB, STAGE_INK_RGB, themeBlend, baseAlpha);
+          }
           surfaceGlitchCtx.fillText(ch, px, py);
         }
       }
     }
 
-    // Subtle prompt footer line matching the wall composition (clearer once collision triggers)
+    // Prompt footer line matching #hero-stage's lime "DIRECT WI-FI LINK" kicker badge
     if (glitchIntensity > 0.04) {
-      surfaceGlitchCtx.fillStyle = `rgba(16, 16, 18, ${(0.28 + glitchIntensity * 0.50).toFixed(3)})`;
+      surfaceGlitchCtx.fillStyle = rgbaLerp(DRAFT_INK_RGB, [166, 255, 128], themeBlend, (0.34 + glitchIntensity * 0.58) * settleFade);
       surfaceGlitchCtx.fillText('NO BORDERS  //  DIRECT WI-FI LINK', w * 0.5, (39 + 0.5) * cellH);
     }
   }
@@ -452,7 +533,7 @@
         asciiWallRaf = null;
         return;
       }
-      renderSurfaceGlitch(lastGlitchIntensity, lastHeroProgress, ts);
+      renderSurfaceGlitch(lastGlitchIntensity, lastHeroProgress, lastThemeBlend, ts);
       asciiWallRaf = window.requestAnimationFrame(tickWall);
     }
     asciiWallRaf = window.requestAnimationFrame(tickWall);
@@ -873,12 +954,18 @@
 
       const stageOpen = reducedMotion ? 1 : smooth(clamp01((p - 0.78) / 0.10));
 
+      // Smoothly blend the drafting ground & ASCII glitch palette into #hero-stage (#221409 espresso)
+      const themeBlend = reducedMotion ? 1 : smooth(clamp01((p - 0.22) / 0.20));
+      const borderBg = rgbaLerp(DRAFT_BG_RGB, STAGE_BG_RGB, themeBlend, 1).replace('rgba(', 'rgb(').replace(/, 1\.000\)$/, ')');
+
       root.style.setProperty('--charge', charge.toFixed(4));
       root.style.setProperty('--vanish', vanish.toFixed(4));
       root.style.setProperty('--impact', impact.toFixed(4));
       root.style.setProperty('--shatter', shatter.toFixed(4));
       root.style.setProperty('--glitch', glitch.toFixed(4));
       root.style.setProperty('--glitch-shift', `${glitchShift.toFixed(1)}px`);
+      root.style.setProperty('--theme-blend', themeBlend.toFixed(4));
+      root.style.setProperty('--border-bg', borderBg);
       root.style.setProperty('--pov-top', povTop.toFixed(4));
       root.style.setProperty('--submerge', submerge.toFixed(4));
       root.style.setProperty('--border-alpha', borderAlpha.toFixed(4));
@@ -886,7 +973,8 @@
 
       lastHeroProgress = p;
       lastGlitchIntensity = glitch;
-      renderSurfaceGlitch(glitch, p);
+      lastThemeBlend = themeBlend;
+      renderSurfaceGlitch(glitch, p, themeBlend);
 
       const isCleared = reducedMotion || p >= 0.88;
       if (borderLayer) {
