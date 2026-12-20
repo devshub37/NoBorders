@@ -1,3 +1,3 @@
 """NoBorders: Cross-network Mac <-> Phone storage & clipboard bridge."""
 
-__version__ = "0.3.5"
+__version__ = "0.3.6"

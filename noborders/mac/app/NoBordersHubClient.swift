@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import CoreImage
 import CryptoKit
+import Darwin
 import Foundation
 import UserNotifications
 
@@ -256,12 +257,12 @@ final class NoBordersHubClient: ObservableObject {
     }
 
     var currentAppVersion: String {
-        let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.3.5"
+        let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.3.6"
         let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleaned.hasPrefix("v") || cleaned.hasPrefix("V") {
             return String(cleaned.dropFirst())
         }
-        return cleaned.isEmpty ? "0.3.5" : cleaned
+        return cleaned.isEmpty ? "0.3.6" : cleaned
     }
 
     init(port: Int = 8765) {
@@ -1226,6 +1227,28 @@ final class NoBordersHubClient: ObservableObject {
         return parsed
     }
 
+    private func refreshLaunchAgentIfNeeded(targetAppURL: URL) {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: launchAgentURL.path),
+              let data = try? Data(contentsOf: launchAgentURL),
+              var plist = (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? [String: Any] else {
+            return
+        }
+        let targetExec = targetAppURL.appendingPathComponent("Contents/MacOS/NoBorders").path
+        var args = (plist["ProgramArguments"] as? [String]) ?? []
+        if args.first != targetExec {
+            if args.isEmpty {
+                args = [targetExec, "--background"]
+            } else {
+                args[0] = targetExec
+            }
+            plist["ProgramArguments"] = args
+            if let updated = try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0) {
+                try? updated.write(to: launchAgentURL, options: .atomic)
+            }
+        }
+    }
+
     func installAvailableUpdate() async {
         guard !updateDownloading else {
             showToast("Update installation already in progress")
@@ -1299,7 +1322,12 @@ final class NoBordersHubClient: ObservableObject {
                 return foundApp
             }.value
 
-            updateStatusText = "Installing update & restarting…"
+            let targetAppURL = Self.resolveUpdateTargetURL(for: bundleURL)
+            if targetAppURL.standardizedFileURL.path != bundleURL.standardizedFileURL.path {
+                updateStatusText = "Installing to \(targetAppURL.deletingLastPathComponent().lastPathComponent) & restarting…"
+            } else {
+                updateStatusText = "Installing update & restarting…"
+            }
             stopManagedHubProcessSync()
 
             let scriptURL = try Self.writeUpdaterScript(
@@ -1307,10 +1335,12 @@ final class NoBordersHubClient: ObservableObject {
                 stagedAppURL: stagedAppURL,
                 stagedDir: stagedDir,
                 zipURL: zipURL,
-                targetAppURL: bundleURL,
+                targetAppURL: targetAppURL,
+                launchedAppURL: bundleURL,
                 parentPid: ProcessInfo.processInfo.processIdentifier
             )
 
+            refreshLaunchAgentIfNeeded(targetAppURL: targetAppURL)
             try Self.launchDetachedShellScript(scriptURL)
             NSApp.terminate(nil)
         } catch {
@@ -1516,12 +1546,100 @@ final class NoBordersHubClient: ObservableObject {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
+    nonisolated static func isTranslocatedPath(_ path: String) -> Bool {
+        path.contains("/AppTranslocation/")
+    }
+
+    private nonisolated static func isVolumeReadOnly(_ url: URL) -> Bool {
+        (try? url.resourceValues(forKeys: [.volumeIsReadOnlyKey]).volumeIsReadOnly) == true
+    }
+
+    private nonisolated static func resolveOriginalURLFromTranslocation(_ url: URL) -> (isTranslocated: Bool, originalURL: URL?) {
+        guard let handle = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY) else {
+            return (isTranslocatedPath(url.path), nil)
+        }
+        defer { dlclose(handle) }
+
+        typealias IsTranslocatedFn = @convention(c) (CFURL, UnsafeMutablePointer<ObjCBool>, UnsafeMutablePointer<Unmanaged<CFError>?>?) -> Bool
+        typealias CreateOriginalPathFn = @convention(c) (CFURL, UnsafeMutablePointer<Unmanaged<CFError>?>?) -> Unmanaged<CFURL>?
+
+        var flagged = false
+        if let isTransSym = dlsym(handle, "SecTranslocateIsTranslocatedURL") {
+            let isTransFn = unsafeBitCast(isTransSym, to: IsTranslocatedFn.self)
+            var isTrans: ObjCBool = false
+            if isTransFn(url as CFURL, &isTrans, nil) {
+                flagged = isTrans.boolValue
+            }
+        }
+        let isTranslocated = flagged || isTranslocatedPath(url.path)
+        guard isTranslocated else {
+            return (false, nil)
+        }
+        guard let origSym = dlsym(handle, "SecTranslocateCreateOriginalPathForURL") else {
+            return (true, nil)
+        }
+        let origFn = unsafeBitCast(origSym, to: CreateOriginalPathFn.self)
+        guard let origCF = origFn(url as CFURL, nil)?.takeRetainedValue() else {
+            return (true, nil)
+        }
+        let origURL = origCF as URL
+        if origURL.standardizedFileURL.path == url.standardizedFileURL.path || isTranslocatedPath(origURL.path) {
+            return (true, nil)
+        }
+        return (true, origURL)
+    }
+
+    nonisolated static func resolveUpdateTargetURL(
+        launchedBundleURL: URL,
+        isTranslocated: Bool,
+        originalURL: URL?,
+        isReadOnly: (URL) -> Bool,
+        fileExists: (String) -> Bool,
+        fallbackAppURL: URL = URL(fileURLWithPath: "/Applications/NoBorders.app", isDirectory: true)
+    ) -> URL {
+        let launched = launchedBundleURL.resolvingSymlinksInPath().standardizedFileURL
+        let fallback = fallbackAppURL.standardizedFileURL
+
+        if isTranslocated || isTranslocatedPath(launched.path) {
+            if let orig = originalURL?.resolvingSymlinksInPath().standardizedFileURL,
+               !isTranslocatedPath(orig.path),
+               orig.pathExtension == "app",
+               fileExists(orig.path),
+               !isReadOnly(orig) {
+                return orig
+            }
+            return fallback
+        }
+
+        let path = launched.path
+        let inTempDir = path.hasPrefix("/private/var/folders/")
+            || path.hasPrefix("/var/folders/")
+            || path.hasPrefix("/private/tmp/")
+            || path.hasPrefix("/tmp/")
+        if isReadOnly(launched) || inTempDir {
+            return fallback
+        }
+        return launched
+    }
+
+    private nonisolated static func resolveUpdateTargetURL(for launchedBundleURL: URL) -> URL {
+        let (isTranslocated, originalURL) = resolveOriginalURLFromTranslocation(launchedBundleURL)
+        return resolveUpdateTargetURL(
+            launchedBundleURL: launchedBundleURL,
+            isTranslocated: isTranslocated,
+            originalURL: originalURL,
+            isReadOnly: { isVolumeReadOnly($0) },
+            fileExists: { FileManager.default.fileExists(atPath: $0) }
+        )
+    }
+
     private nonisolated static func writeUpdaterScript(
         updatesDir: URL,
         stagedAppURL: URL,
         stagedDir: URL,
         zipURL: URL,
         targetAppURL: URL,
+        launchedAppURL: URL,
         parentPid: Int32
     ) throws -> URL {
         let fm = FileManager.default
@@ -1529,10 +1647,13 @@ final class NoBordersHubClient: ObservableObject {
         let parentWritable = fm.isWritableFile(atPath: targetParent.path)
         let targetWritable = !fm.fileExists(atPath: targetAppURL.path) || fm.isWritableFile(atPath: targetAppURL.path)
         let needsAdmin = !(parentWritable && targetWritable)
+        let targetUID = getuid()
+        let targetGID = getgid()
 
         let scriptURL = updatesDir.appendingPathComponent("apply_update.sh")
         let rootScriptURL = updatesDir.appendingPathComponent("apply_update_root.sh")
         let logFileURL = updatesDir.appendingPathComponent("updater.log")
+        let lsregisterPath = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
         let swapBlock: String
         if needsAdmin {
@@ -1542,7 +1663,10 @@ final class NoBordersHubClient: ObservableObject {
             STAGED_APP=\(shellQuote(stagedAppURL.path))
             TARGET_APP=\(shellQuote(targetAppURL.path))
             BACKUP_APP="${TARGET_APP}.nb-backup.$$"
+            TARGET_UID=\(targetUID)
+            TARGET_GID=\(targetGID)
 
+            /usr/bin/xattr -dr com.apple.quarantine "$STAGED_APP" 2>/dev/null || true
             /usr/bin/xattr -cr "$STAGED_APP" 2>/dev/null || true
             rm -rf "$BACKUP_APP"
             if [ -e "$TARGET_APP" ]; then
@@ -1550,7 +1674,9 @@ final class NoBordersHubClient: ObservableObject {
             fi
             if /usr/bin/ditto "$STAGED_APP" "$TARGET_APP"; then
               rm -rf "$BACKUP_APP"
+              /usr/bin/xattr -dr com.apple.quarantine "$TARGET_APP" 2>/dev/null || true
               /usr/bin/xattr -cr "$TARGET_APP" 2>/dev/null || true
+              /usr/sbin/chown -R "$TARGET_UID:$TARGET_GID" "$TARGET_APP" 2>/dev/null || true
               exit 0
             else
               rm -rf "$TARGET_APP"
@@ -1571,12 +1697,23 @@ final class NoBordersHubClient: ObservableObject {
             end run
             APPLESCRIPT
             then
+              if [ -x "$LSREG" ]; then
+                if [ "$LAUNCHED_APP" != "$TARGET_APP" ]; then
+                  "$LSREG" -u "$LAUNCHED_APP" 2>/dev/null || true
+                fi
+                "$LSREG" -f "$TARGET_APP" 2>/dev/null || true
+              fi
               rm -rf "$STAGED_DIR" "$ZIP_FILE" "$ROOT_SCRIPT" "$SELF_SCRIPT"
-              /usr/bin/open -n "$TARGET_APP"
+              echo "Update complete; launching $TARGET_APP"
+              /usr/bin/open "$TARGET_APP"
             else
               echo "Administrator authorization failed or was cancelled"
               rm -f "$ROOT_SCRIPT" "$SELF_SCRIPT"
-              /usr/bin/open -n "$TARGET_APP" 2>/dev/null || true
+              if [ -e "$TARGET_APP" ]; then
+                /usr/bin/open "$TARGET_APP" 2>/dev/null || true
+              elif [ -e "$LAUNCHED_APP" ]; then
+                /usr/bin/open "$LAUNCHED_APP" 2>/dev/null || true
+              fi
               exit 1
             fi
             """
@@ -1587,22 +1724,38 @@ final class NoBordersHubClient: ObservableObject {
             if [ -e "$TARGET_APP" ]; then
               if ! mv "$TARGET_APP" "$BACKUP_APP"; then
                 echo "Failed to move current bundle to backup"
-                /usr/bin/open -n "$TARGET_APP" 2>/dev/null || true
+                if [ -e "$TARGET_APP" ]; then
+                  /usr/bin/open "$TARGET_APP" 2>/dev/null || true
+                elif [ -e "$LAUNCHED_APP" ]; then
+                  /usr/bin/open "$LAUNCHED_APP" 2>/dev/null || true
+                fi
                 exit 1
               fi
             fi
             if /usr/bin/ditto "$STAGED_APP" "$TARGET_APP"; then
               rm -rf "$BACKUP_APP"
+              /usr/bin/xattr -dr com.apple.quarantine "$TARGET_APP" 2>/dev/null || true
               /usr/bin/xattr -cr "$TARGET_APP" 2>/dev/null || true
+              if [ -x "$LSREG" ]; then
+                if [ "$LAUNCHED_APP" != "$TARGET_APP" ]; then
+                  "$LSREG" -u "$LAUNCHED_APP" 2>/dev/null || true
+                fi
+                "$LSREG" -f "$TARGET_APP" 2>/dev/null || true
+              fi
               rm -rf "$STAGED_DIR" "$ZIP_FILE" "$SELF_SCRIPT"
-              /usr/bin/open -n "$TARGET_APP"
+              echo "Update complete; launching $TARGET_APP"
+              /usr/bin/open "$TARGET_APP"
             else
               echo "Failed to install staged bundle; restoring previous bundle"
               rm -rf "$TARGET_APP"
               if [ -e "$BACKUP_APP" ]; then
                 mv "$BACKUP_APP" "$TARGET_APP"
               fi
-              /usr/bin/open -n "$TARGET_APP" 2>/dev/null || true
+              if [ -e "$TARGET_APP" ]; then
+                /usr/bin/open "$TARGET_APP" 2>/dev/null || true
+              elif [ -e "$LAUNCHED_APP" ]; then
+                /usr/bin/open "$LAUNCHED_APP" 2>/dev/null || true
+              fi
               exit 1
             fi
             """
@@ -1616,11 +1769,14 @@ final class NoBordersHubClient: ObservableObject {
         STAGED_DIR=\(shellQuote(stagedDir.path))
         ZIP_FILE=\(shellQuote(zipURL.path))
         TARGET_APP=\(shellQuote(targetAppURL.path))
+        LAUNCHED_APP=\(shellQuote(launchedAppURL.standardizedFileURL.path))
+        LSREG=\(shellQuote(lsregisterPath))
         LOG_FILE=\(shellQuote(logFileURL.path))
         SELF_SCRIPT=\(shellQuote(scriptURL.path))
 
         exec >> "$LOG_FILE" 2>&1
         echo "--- NoBorders updater started at $(date) ---"
+        echo "Target: $TARGET_APP (launched from: $LAUNCHED_APP)"
 
         i=0
         while [ "$i" -lt 120 ]; do
@@ -1632,6 +1788,7 @@ final class NoBordersHubClient: ObservableObject {
         done
         sleep 0.3
 
+        /usr/bin/xattr -dr com.apple.quarantine "$STAGED_APP" 2>/dev/null || true
         /usr/bin/xattr -cr "$STAGED_APP" 2>/dev/null || true
 
         \(swapBlock)

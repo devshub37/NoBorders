@@ -71,11 +71,25 @@ fi
 
 RAW_VERSION="${NOBORDERS_VERSION_NAME:-}"
 if [[ -z "$RAW_VERSION" ]]; then
-  RAW_VERSION="$(.venv/bin/python -c "import re, pathlib; m=re.search(r'^version\\s*=\\s*\"([^\"]+)\"', pathlib.Path('pyproject.toml').read_text(), re.M); print(m.group(1) if m else '0.3.5')")"
+  RAW_VERSION="$(.venv/bin/python -c "import re, pathlib; m=re.search(r'^version\\s*=\\s*\"([^\"]+)\"', pathlib.Path('pyproject.toml').read_text(), re.M); print(m.group(1) if m else '0.3.6')")"
 fi
 APP_VERSION="${RAW_VERSION#v}"
 APP_VERSION="${APP_VERSION#V}"
-BUNDLE_VERSION="${NOBORDERS_BUNDLE_VERSION:-5}"
+BUNDLE_VERSION="${NOBORDERS_BUNDLE_VERSION:-}"
+if [[ -z "$BUNDLE_VERSION" ]]; then
+  BUNDLE_VERSION="$(.venv/bin/python - "$APP_VERSION" <<'PY'
+import re, sys
+core = sys.argv[1].split("-", 1)[0]
+nums = []
+for part in core.split("."):
+    m = re.match(r"(\d+)", part.strip())
+    nums.append(int(m.group(1)) if m else 0)
+while len(nums) < 3:
+    nums.append(0)
+print(max(4, nums[0] * 10000 + nums[1] * 100 + nums[2]))
+PY
+)"
+fi
 
 cat > "$CONTENTS/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -179,6 +193,14 @@ fi
 if [[ "$NO_INSTALL" != "1" && -w /Applications ]]; then
   rm -rf "/Applications/NoBorders.app"
   ditto "$APP_BUNDLE" "/Applications/NoBorders.app"
+  if command -v xattr >/dev/null 2>&1; then
+    xattr -dr com.apple.quarantine "/Applications/NoBorders.app" 2>/dev/null || true
+    xattr -cr "/Applications/NoBorders.app" 2>/dev/null || true
+  fi
+  LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+  if [[ -x "$LSREG" ]]; then
+    "$LSREG" -f "/Applications/NoBorders.app" 2>/dev/null || true
+  fi
   echo "Installed: /Applications/NoBorders.app"
 else
   echo "Skipped /Applications install"
