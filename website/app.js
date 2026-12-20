@@ -974,14 +974,21 @@
       lastHeroProgress = p;
       lastGlitchIntensity = glitch;
       lastThemeBlend = themeBlend;
-      renderSurfaceGlitch(glitch, p, themeBlend);
 
       const isCleared = reducedMotion || p >= 0.88;
+      const wasCleared = Boolean(borderLayer && borderLayer.classList.contains('is-cleared'));
       if (borderLayer) {
         borderLayer.classList.toggle('is-cleared', isCleared);
       }
-      if (!isCleared && !reducedMotion) {
-        startAsciiWallLoop();
+      if (wasCleared && !isCleared) {
+        // Force a fresh canvas repaint whenever scrolling back into the hero.
+        lastGlitchFrameKey = '';
+      }
+      if (!isCleared) {
+        renderSurfaceGlitch(glitch, p, themeBlend);
+        if (!reducedMotion) {
+          startAsciiWallLoop();
+        }
       }
     }
 
@@ -1042,6 +1049,22 @@
   }
 
   window.addEventListener('scroll', requestScrollUpdate, { passive: true });
+  window.addEventListener(
+    'scrollend',
+    () => {
+      lastGlitchFrameKey = '';
+      updateOnScroll();
+    },
+    { passive: true }
+  );
+  window.addEventListener('pageshow', () => {
+    lastGlitchFrameKey = '';
+    updateOnScroll();
+  });
+  window.addEventListener('load', () => {
+    lastGlitchFrameKey = '';
+    updateOnScroll();
+  });
   window.addEventListener(
     'resize',
     () => {

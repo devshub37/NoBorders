@@ -905,6 +905,12 @@ body.has-drawer .nav-pill {
 .border-layer.is-cleared {
   pointer-events: none;
   visibility: hidden;
+  will-change: auto;
+}
+
+.border-layer.is-cleared .floor-3d,
+.border-layer.is-cleared .surface-glitch-canvas {
+  will-change: auto;
 }
 
 /* Loopsii Architectural Frame Lines & Corner Nodes */
@@ -1075,9 +1081,9 @@ body.has-drawer .nav-pill {
   margin-top: -700px;
   transform-style: preserve-3d;
   transform:
-    translate3d(0, calc(120px * (1 - var(--pov-top))), calc(-100px + var(--pov-top) * 140px + var(--submerge) * 700px))
+    translate3d(0, calc(120px * (1 - var(--pov-top))), calc(-100px + var(--pov-top) * 140px + var(--submerge) * 180px))
     rotateX(calc(78deg * (1 - var(--pov-top))))
-    scale(calc(1 + var(--submerge) * 1.15));
+    scale(calc(1 + var(--submerge) * 0.65));
   will-change: transform;
 }
 

@@ -791,6 +791,10 @@ async def test_website_r1_collision_vanish_glitch_topview_submerge_and_cancel(
                             stageOpacity: stageCs ? parseFloat(stageCs.opacity || '0') : 0,
                             stageFilter: stageCs ? stageCs.filter : 'none',
                             borderFilter: borderCs ? borderCs.filter : 'none',
+                            borderOpacity: borderCs ? parseFloat(borderCs.opacity || '0') : 0,
+                            borderVisibility: borderCs ? borderCs.visibility : 'hidden',
+                            canvasW: glitchEl ? glitchEl.getBoundingClientRect().width : 0,
+                            canvasH: glitchEl ? glitchEl.getBoundingClientRect().height : 0,
                             shockOpacity: shockCs ? parseFloat(shockCs.opacity || '0') : 0,
                             spanRect: spanR ? { left: spanR.left, top: spanR.top } : null,
                             splinterOpacity: splinterCs ? parseFloat(splinterCs.opacity || '0') : 0,
@@ -810,6 +814,10 @@ async def test_website_r1_collision_vanish_glitch_topview_submerge_and_cancel(
                 assert state["hasLegacyCanvas"] is False, "Removed #transitionCanvas still present in DOM"
                 assert state["stageFilter"] in ("none", ""), f"Unexpected blur/filter on #hero-stage: {state['stageFilter']}"
                 assert state["borderFilter"] in ("none", ""), f"Unexpected blur/filter on #borderLayer: {state['borderFilter']}"
+                assert state["canvasW"] <= 4096 and state["canvasH"] <= 4096, (
+                    f"Projected #surfaceGlitchCanvas exceeded safe GPU layer size at p={p:.2f}: "
+                    f"{state['canvasW']:.0f}x{state['canvasH']:.0f}"
+                )
 
                 phase = state["phase"]
                 if not observed_phases or observed_phases[-1] != phase:
@@ -881,17 +889,28 @@ async def test_website_r1_collision_vanish_glitch_topview_submerge_and_cancel(
                 """(() => {
                     const hero = document.getElementById('hero');
                     const borderLayer = document.getElementById('borderLayer');
+                    const borderCs = getComputedStyle(borderLayer);
                     const slotLeft = document.getElementById('slotFinder');
+                    const surfaceUnder = document.getElementById('surfaceUnder');
+                    const intro = document.getElementById('borderIntroCopy');
                     return {
                         phase: hero.getAttribute('data-hero-phase'),
                         cleared: borderLayer.classList.contains('is-cleared'),
+                        borderOpacity: parseFloat(borderCs.opacity || '0'),
+                        borderVisibility: borderCs.visibility,
                         slotOpacity: parseFloat(getComputedStyle(slotLeft).opacity || '0'),
+                        surfaceOpacity: parseFloat(getComputedStyle(surfaceUnder).opacity || '0'),
+                        introOpacity: parseFloat(getComputedStyle(intro).opacity || '0'),
                     };
                 })()"""
             )
             assert restored["phase"] == "fence"
             assert restored["cleared"] is False
+            assert restored["borderOpacity"] >= 0.99
+            assert restored["borderVisibility"] == "visible"
             assert restored["slotOpacity"] >= 0.99
+            assert restored["surfaceOpacity"] >= 0.99
+            assert restored["introOpacity"] >= 0.99
 
             # Clicking #scrollOpenBtn starts smooth transition, and wheel immediately cancels/yields.
             await page.click_center("#scrollOpenBtn")
