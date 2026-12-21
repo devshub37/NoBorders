@@ -336,6 +336,15 @@ class VlcPlayerActivity : ComponentActivity() {
                     val len = mp.length
                     if (len > 0L) durationMs = len
                     isSeekable = mp.isSeekable
+                    if (pendingResumeMs > 0L && isSeekable) {
+                        val resumeAt = pendingResumeMs
+                        pendingResumeMs = 0L
+                        if (VlcPlayerCore.shouldResumeFromPosition(resumeAt, durationMs)) {
+                            runCatching { mp.time = resumeAt }
+                            positionMs = resumeAt
+                            showTransientInfo("Resumed at ${VlcPlayerCore.millisToString(resumeAt)}")
+                        }
+                    }
                     mp.getCurrentVideoTrack()?.let { vt ->
                         if (vt.width > 0 && vt.height > 0) {
                             videoWidth = vt.width
@@ -483,14 +492,8 @@ class VlcPlayerActivity : ComponentActivity() {
         if (audioDelayUs != 0L) mp.setAudioDelay(audioDelayUs)
         if (spuDelayUs != 0L) mp.setSpuDelay(spuDelayUs)
         requestAudioFocus()
+        pendingResumeMs = startPositionMs
         mp.play()
-
-        if (VlcPlayerCore.shouldResumeFromPosition(startPositionMs, durationMs)) {
-            mp.time = startPositionMs
-            positionMs = startPositionMs
-            showTransientInfo("Resumed at ${VlcPlayerCore.millisToString(startPositionMs)}")
-        }
-        pendingResumeMs = 0L
     }
 
     private fun reloadEngineKeepingPosition(newHwAccel: Boolean) {

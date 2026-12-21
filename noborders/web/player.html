@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
   <meta name="theme-color" content="#110F0D" />
   <title>NoBorders Media Player</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%238B5E3C'/%3E%3Cpath d='M12 9l12 7-12 7V9z' fill='%23fff'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="player.css" />
 </head>
 <body style="margin:0;background:#110F0D;overflow:hidden;">
@@ -110,14 +111,21 @@
                 loadDir(ep);
                 return;
               }
-              const items = mediaOnly.map((m) => ({
-                name: m.name,
-                mime: m.mime || '',
-                source: sourceLabel,
-                url: `${base}/download?path=${encodeURIComponent(m.path)}&download=0&token=${encodeURIComponent(token)}`,
-                downloadUrl: `${base}/download?path=${encodeURIComponent(m.path)}&download=1&token=${encodeURIComponent(token)}`,
-                resumeKey: `${activeSource}:${m.path}`,
-              }));
+              const items = mediaOnly.map((m) => {
+                const isMkv = /\.mkv$/i.test(m.name || '');
+                const hlsUrl = isMkv ? `${base}/hls/playlist.m3u8?path=${encodeURIComponent(m.path)}&token=${encodeURIComponent(token)}` : '';
+                const directUrl = `${base}/download?path=${encodeURIComponent(m.path)}&download=0&token=${encodeURIComponent(token)}`;
+                const isSafari = /^((?!chrome|android).)*safari/i.test(navigator.userAgent);
+                return {
+                  name: m.name,
+                  mime: m.mime || '',
+                  source: sourceLabel,
+                  url: (isMkv && isSafari) ? hlsUrl : directUrl,
+                  fallbackUrl: isMkv ? hlsUrl : '',
+                  downloadUrl: `${base}/download?path=${encodeURIComponent(m.path)}&download=1&token=${encodeURIComponent(token)}`,
+                  resumeKey: `${activeSource}:${m.path}`,
+                };
+              });
               const startIdx = Math.max(0, mediaOnly.findIndex((m) => m.path === ep));
               onPickQueue(items, startIdx);
             };

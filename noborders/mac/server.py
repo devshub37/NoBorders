@@ -32,6 +32,12 @@ from ..core.config import MacConfig
 from ..core.crypto import cert_sha256_fingerprint, ensure_local_tls_cert
 from ..core.discovery import BonjourAdvertiser, UdpDiscoveryResponder, get_local_ipv4_interfaces
 from ..core.identity import DeviceIdentity, PairedPeer, PairStore
+from ..core.mkv_hls import (
+    MkvHlsCache,
+    UnsupportedMkvError,
+    build_media_segment_m4s,
+    render_hls_playlist,
+)
 from ..core.rpc import (
     DEFAULT_CHUNK_SIZE,
     RpcError,
@@ -132,6 +138,7 @@ class MacHubServer:
         self._finder_mount_lock = asyncio.Lock()
         self._mount_status_cache: tuple[float, dict[str, str]] = (0.0, {})
         self._pending_streams: dict[str, _PendingStream] = {}
+        self._mkv_hls_cache = MkvHlsCache(max_entries=16)
         self.tls_cert_sha256: Optional[str] = None
 
         self.webdav_bridge = WebDAVBridge(
@@ -312,6 +319,7 @@ class MacHubServer:
         app.router.add_get("/api/mac/fs/stat", self.handle_mac_stat)
         app.router.add_get("/api/mac/fs/search", self.handle_mac_search)
         app.router.add_get("/api/mac/fs/download", self.handle_mac_download)
+        app.router.add_get("/api/mac/fs/hls/{asset}", self.handle_mac_hls)
         app.router.add_get("/api/mac/fs/thumbnail", self.handle_mac_thumbnail)
         app.router.add_get("/api/mac/fs/text", self.handle_mac_read_text)
         app.router.add_put("/api/mac/fs/text", self.handle_mac_write_text)
@@ -332,6 +340,7 @@ class MacHubServer:
         app.router.add_get("/api/peers/{peer_id}/fs/stat", self.handle_peer_fs_stat)
         app.router.add_get("/api/peers/{peer_id}/fs/search", self.handle_peer_fs_search)
         app.router.add_get("/api/peers/{peer_id}/fs/download", self.handle_peer_fs_download)
+        app.router.add_get("/api/peers/{peer_id}/fs/hls/{asset}", self.handle_peer_fs_hls)
         app.router.add_get("/api/peers/{peer_id}/fs/thumbnail", self.handle_peer_fs_thumbnail)
         app.router.add_get("/api/peers/{peer_id}/fs/text", self.handle_peer_fs_text)
         app.router.add_put("/api/peers/{peer_id}/fs/text", self.handle_peer_fs_write_text)
@@ -820,19 +829,22 @@ class MacHubServer:
             return
         if sys.platform != "darwin":
             return
-        resolved = str(mount_point.resolve()) if mount_point.exists() else str(mount_point)
+        # Resolve symlinks on the parent directory only — calling resolve()/lstat() on a live
+        # WebDAV mount point served by this same event loop deadlocks macOS VFS forever.
+        resolved = MacHubServer._safe_mount_key(mount_point)
         mounts = MacHubServer._parse_webdav_mounts()
         if resolved in mounts or str(mount_point) in mounts:
             subprocess.run(["umount", "-f", str(mount_point)], capture_output=True, text=True, timeout=5, check=False)
             mounts_after = MacHubServer._parse_webdav_mounts()
             if resolved in mounts_after or str(mount_point) in mounts_after:
                 subprocess.run(["diskutil", "unmount", "force", str(mount_point)], capture_output=True, text=True, timeout=5, check=False)
-        if mount_point.exists() and mount_point.is_dir():
-            try:
-                if not any(mount_point.iterdir()):
-                    mount_point.rmdir()
-            except OSError:
-                pass
+        if not (resolved in MacHubServer._parse_webdav_mounts() or str(mount_point) in MacHubServer._parse_webdav_mounts()):
+            if mount_point.exists() and mount_point.is_dir():
+                try:
+                    if not any(mount_point.iterdir()):
+                        mount_point.rmdir()
+                except OSError:
+                    pass
 
     def _finder_mount_name(self, device_id: str) -> str:
         if not device_id:
@@ -856,6 +868,14 @@ class MacHubServer:
         return f"{clean} ({device_id[:4]})" if dup else clean
 
     @staticmethod
+    def _safe_mount_key(mount_point: Path) -> str:
+        """Normalize a mount path without calling lstat() on the mount itself (avoids WebDAV self-deadlock)."""
+        try:
+            return os.path.normpath(str(mount_point.parent.resolve() / mount_point.name))
+        except OSError:
+            return os.path.normpath(str(mount_point))
+
+    @staticmethod
     def _is_path_webdav_mounted_sync(mount_point: Path) -> bool:
         if sys.platform == "win32":
             mounts = MacHubServer._parse_webdav_mounts()
@@ -870,10 +890,7 @@ class MacHubServer:
             return False
         mounts = MacHubServer._parse_webdav_mounts()
         target_str = str(mount_point)
-        try:
-            resolved_str = str(mount_point.resolve())
-        except OSError:
-            resolved_str = target_str
+        resolved_str = MacHubServer._safe_mount_key(mount_point)
         return resolved_str in mounts or target_str in mounts
 
     @staticmethod
@@ -958,11 +975,7 @@ class MacHubServer:
         mount_point.parent.mkdir(parents=True, exist_ok=True)
         mounts = MacHubServer._parse_webdav_mounts()
         target_str = str(mount_point)
-        resolved_str = ""
-        try:
-            resolved_str = str(mount_point.resolve())
-        except OSError:
-            resolved_str = target_str
+        resolved_str = MacHubServer._safe_mount_key(mount_point)
         existing_src = mounts.get(resolved_str) or mounts.get(target_str)
         if existing_src == webdav_url:
             return True, None
@@ -1258,6 +1271,122 @@ class MacHubServer:
                 it.close()
         return resp
 
+    async def _serve_mkv_hls_asset(
+        self,
+        request: web.Request,
+        *,
+        asset: str,
+        cache_key: tuple[str, str, int, float],
+        file_size: int,
+        read_range,
+        vpath: str,
+    ) -> web.Response:
+        try:
+            index, init_mp4 = await self._mkv_hls_cache.get_or_build(cache_key, file_size, read_range)
+        except UnsupportedMkvError as exc:
+            return web.json_response({"error": "unsupported_media", "message": str(exc)}, status=415)
+        except (ConnectionError, TimeoutError, asyncio.TimeoutError) as exc:
+            return web.json_response({"error": "upstream_unavailable", "message": str(exc)}, status=502)
+
+        q_params: dict[str, str] = {"path": vpath}
+        tok = request.query.get("token")
+        if tok:
+            q_params["token"] = tok
+        query_suffix = "?" + urllib.parse.urlencode(q_params)
+
+        if asset == "playlist.m3u8":
+            body = render_hls_playlist(index, query_suffix)
+            return web.Response(
+                text=body,
+                content_type="application/vnd.apple.mpegurl",
+                headers={"Cache-Control": "no-store"},
+            )
+        if asset == "init.mp4":
+            return web.Response(
+                body=init_mp4,
+                content_type="video/mp4",
+                headers={"Cache-Control": "private, max-age=300"},
+            )
+        m = re.fullmatch(r"seg_(\d+)\.m4s", asset)
+        if not m:
+            return web.json_response({"error": "not_found"}, status=404)
+        seg_idx = int(m.group(1))
+        if seg_idx < 0 or seg_idx >= len(index.segments):
+            return web.json_response({"error": "not_found"}, status=404)
+        seg = index.segments[seg_idx]
+        try:
+            raw = await read_range(seg.start_off, seg.end_off - seg.start_off)
+            m4s = await asyncio.to_thread(build_media_segment_m4s, index, seg_idx, raw)
+        except UnsupportedMkvError as exc:
+            return web.json_response({"error": "unsupported_media", "message": str(exc)}, status=415)
+        except (ConnectionError, TimeoutError, asyncio.TimeoutError) as exc:
+            return web.json_response({"error": "upstream_unavailable", "message": str(exc)}, status=502)
+        return web.Response(
+            body=m4s,
+            content_type="video/iso.segment",
+            headers={"Cache-Control": "private, max-age=300"},
+        )
+
+    async def handle_mac_hls(self, request: web.Request) -> web.Response:
+        asset = request.match_info["asset"]
+        vpath = request.query.get("path", "")
+        res = await asyncio.to_thread(self.storage.resolve, vpath)
+        if not res.real_path.exists() or res.real_path.is_dir():
+            return web.json_response({"error": "not_found"}, status=404)
+        st = res.real_path.stat()
+        total = int(st.st_size)
+
+        async def _read_local(start: int, length: int) -> bytes:
+            end = min(total - 1, start + length - 1)
+            if end < start or total <= 0:
+                return b""
+            def _do_read() -> bytes:
+                with open(res.real_path, "rb") as fh:
+                    fh.seek(start)
+                    return fh.read(end - start + 1)
+            return await asyncio.to_thread(_do_read)
+
+        return await self._serve_mkv_hls_asset(
+            request,
+            asset=asset,
+            cache_key=("mac", vpath, total, float(st.st_mtime)),
+            file_size=total,
+            read_range=_read_local,
+            vpath=vpath,
+        )
+
+    async def handle_peer_fs_hls(self, request: web.Request) -> web.Response:
+        asset = request.match_info["asset"]
+        peer = self._require_connected_peer(request.match_info["peer_id"])
+        vpath = request.query.get("path", "")
+        meta = await peer.rpc.call("fs.stat", {"path": vpath})
+        if meta.get("is_dir"):
+            return web.json_response({"error": "bad_request", "message": "Cannot stream a directory"}, status=400)
+        total = int(meta.get("size") or 0)
+        mtime = float(meta.get("mtime") or 0.0)
+
+        async def _read_peer(start: int, length: int) -> bytes:
+            end = min(total - 1, start + length - 1)
+            if end < start or total <= 0:
+                return b""
+            gen = self.stream_peer_file_range(peer.peer_id, vpath, start, end)
+            buf = bytearray()
+            try:
+                async for chunk in gen:
+                    buf.extend(chunk)
+            finally:
+                await gen.aclose()
+            return bytes(buf)
+
+        return await self._serve_mkv_hls_asset(
+            request,
+            asset=asset,
+            cache_key=(f"peer:{peer.peer_id}", vpath, total, mtime),
+            file_size=total,
+            read_range=_read_peer,
+            vpath=vpath,
+        )
+
     async def handle_mac_thumbnail(self, request: web.Request) -> web.Response:
         vpath = request.query.get("path", "")
         raw = await asyncio.to_thread(self.storage.thumbnail, vpath, 360)
@@ -1523,10 +1652,7 @@ class MacHubServer:
             raw = str(mount_point).rstrip("\\").lower()
             return any(drv.rstrip("\\").lower() == raw or remote.rstrip("\\").lower() == raw for drv, remote in mounts.items())
         target_str = str(mount_point)
-        try:
-            resolved_str = str(mount_point.resolve())
-        except OSError:
-            resolved_str = target_str
+        resolved_str = MacHubServer._safe_mount_key(mount_point)
         return resolved_str in mounts or target_str in mounts
 
     async def _wait_for_peer(self, peer_id: str, timeout: float = 25.0) -> Optional[ConnectedPhonePeer]:

@@ -308,6 +308,8 @@ struct NBMediaItem: Identifiable, Equatable {
     let id: String
     let title: String
     let url: URL
+    let directURL: URL?
+    let fallbackURL: URL?
     let isAudio: Bool
     let sourceLabel: String
     let fileSizeBytes: Int64?
@@ -316,6 +318,8 @@ struct NBMediaItem: Identifiable, Equatable {
         id: String? = nil,
         title: String,
         url: URL,
+        directURL: URL? = nil,
+        fallbackURL: URL? = nil,
         isAudio: Bool? = nil,
         sourceLabel: String = "Local",
         fileSizeBytes: Int64? = nil
@@ -323,6 +327,8 @@ struct NBMediaItem: Identifiable, Equatable {
         self.id = id ?? url.absoluteString
         self.title = title
         self.url = url
+        self.directURL = directURL
+        self.fallbackURL = fallbackURL
         self.isAudio = isAudio ?? NBMediaPlayerCore.isAudioFile(title)
         self.sourceLabel = sourceLabel
         self.fileSizeBytes = fileSizeBytes
@@ -434,6 +440,40 @@ final class NBMediaPlayerViewModel: ObservableObject {
     private var sleepTimerTask: Task<Void, Never>?
     private var lastSavedPosSec: Int64 = -1
     private var isScrubbing: Bool = false
+    private var usedFallbackURL: Bool = false
+
+    static func installedExternalPlayer() -> (name: String, appURL: URL)? {
+        let candidates: [(String, String)] = [
+            ("VLC", "/Applications/VLC.app"),
+            ("IINA", "/Applications/IINA.app"),
+            ("Elmedia", "/Applications/Elmedia Video Player.app"),
+        ]
+        for (name, path) in candidates {
+            if FileManager.default.fileExists(atPath: path) {
+                return (name, URL(fileURLWithPath: path))
+            }
+        }
+        return nil
+    }
+
+    func openCurrentInExternalPlayer() {
+        guard let item = currentItem else { return }
+        let targetURL = item.directURL ?? item.url
+        if let ext = Self.installedExternalPlayer() {
+            let cfg = NSWorkspace.OpenConfiguration()
+            cfg.activates = true
+            NSWorkspace.shared.open([targetURL], withApplicationAt: ext.appURL, configuration: cfg) { [weak self] _, err in
+                if let err {
+                    Task { @MainActor in
+                        self?.showBanner("Could not launch \(ext.name): \(err.localizedDescription)")
+                    }
+                }
+            }
+            showBanner("Opening in \(ext.name)…")
+        } else {
+            NSWorkspace.shared.open(targetURL)
+        }
+    }
 
     private let resumeDefaultsPrefix = "nb.player.resume."
     private let showRemainingKey = "nb.player.show_remaining"
@@ -526,13 +566,18 @@ final class NBMediaPlayerViewModel: ObservableObject {
             source: item.sourceLabel
         )
         lastSavedPosSec = -1
+        usedFallbackURL = false
 
         if let endObserver {
             NotificationCenter.default.removeObserver(endObserver)
             self.endObserver = nil
         }
 
-        let asset = AVURLAsset(url: item.url)
+        startAVPlayback(url: item.url, item: item)
+    }
+
+    private func startAVPlayback(url: URL, item: NBMediaItem) {
+        let asset = AVURLAsset(url: url)
         let avItem = AVPlayerItem(asset: asset)
         avItem.audioTimePitchAlgorithm = .timeDomain
         player.replaceCurrentItem(with: avItem)
@@ -556,16 +601,27 @@ final class NBMediaPlayerViewModel: ObservableObject {
                     self.scheduleHudAutoHide()
                     Task { await self.loadAssetMetadata(asset: asset, item: item) }
                 case .failed:
+                    if !self.usedFallbackURL, let fb = item.fallbackURL, fb != url {
+                        self.usedFallbackURL = true
+                        self.showBanner("Switching to compatibility stream…")
+                        self.startAVPlayback(url: fb, item: item)
+                        return
+                    }
                     self.isBuffering = false
                     self.isPlaying = false
+                    let extHint = Self.installedExternalPlayer().map { " Try \"Open in \($0.name)\" for DTS/AC3/AV1/AVI codecs." } ?? " (Tip: H.264/HEVC+AAC MKV & MP4/MOV/M4V/MP3/M4A/WAV/FLAC play natively.)"
                     let desc = avItem.error?.localizedDescription ?? "This media format could not be decoded by AVFoundation."
-                    self.errorMessage = "\(desc) (Tip: MP4/MOV/M4V/MP3/M4A/AAC/WAV/FLAC play natively.)"
+                    self.errorMessage = "\(desc)\(extHint)"
                     self.hudVisible = true
                 default:
                     break
                 }
             }
 
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+            self.endObserver = nil
+        }
         endObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime,
             object: avItem,
@@ -1190,7 +1246,12 @@ struct NoBordersMediaPlayerView: View {
                     HStack(spacing: 10) {
                         Button("Open Another File…", action: onOpenFile)
                             .buttonStyle(NBActionButtonStyle(variant: .brown, compact: true))
-                        if let item = vm.currentItem, item.url.isFileURL {
+                        if let ext = NBMediaPlayerViewModel.installedExternalPlayer(), vm.currentItem != nil {
+                            Button("Open in \(ext.name)") {
+                                vm.openCurrentInExternalPlayer()
+                            }
+                            .buttonStyle(NBActionButtonStyle(variant: .subtleDark, compact: true))
+                        } else if let item = vm.currentItem, item.url.isFileURL {
                             Button("Open Externally") {
                                 NSWorkspace.shared.open(item.url)
                             }
@@ -2143,12 +2204,17 @@ struct NoBordersMediaPlayerView: View {
         var items: [NBMediaItem] = []
         var targetIdx = 0
         for (idx, p) in playable.enumerated() {
-            if let streamUrl = client.mediaStreamURL(side: p.side, peerId: p.peerId, vpath: p.path) {
+            if let directUrl = client.mediaStreamURL(side: p.side, peerId: p.peerId, vpath: p.path) {
+                let isMkv = NBMediaPlayerCore.fileExtension(of: p.name) == "mkv"
+                let hlsUrl = isMkv ? client.mediaHlsURL(side: p.side, peerId: p.peerId, vpath: p.path) : nil
+                let primaryUrl = hlsUrl ?? directUrl
                 if p.id == entry.id { targetIdx = items.count }
                 items.append(NBMediaItem(
                     id: p.id,
                     title: p.name,
-                    url: streamUrl,
+                    url: primaryUrl,
+                    directURL: directUrl,
+                    fallbackURL: nil,
                     isAudio: NBMediaPlayerCore.isAudioFile(p.name, mime: p.mime),
                     sourceLabel: label,
                     fileSizeBytes: p.size > 0 ? p.size : nil

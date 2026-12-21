@@ -278,6 +278,15 @@
     return `${API_BASE}/api/peers/${encodeURIComponent(state.selectedPeerId)}/fs/download?path=${p}&download=${dl}&token=${tok}`;
   }
 
+  function fileHlsUrl(side, vpath) {
+    const tok = encodeURIComponent(state.token || '');
+    const p = encodeURIComponent(vpath);
+    if (side === 'mac') {
+      return `${API_BASE}/api/mac/fs/hls/playlist.m3u8?path=${p}&token=${tok}`;
+    }
+    return `${API_BASE}/api/peers/${encodeURIComponent(state.selectedPeerId)}/fs/hls/playlist.m3u8?path=${p}&token=${tok}`;
+  }
+
   function thumbUrl(side, vpath) {
     const tok = encodeURIComponent(state.token || '');
     const p = encodeURIComponent(vpath);
@@ -1695,15 +1704,22 @@
       const playable = entries.filter((it) => !it.is_dir && window.NoBordersPlayer.isMediaName(it.name, it.mime || ''));
       const activePeer = state.peers.find((p) => p.peer_id === state.selectedPeerId);
       const sourceLabel = side === 'mac' ? hostLabel() : ((activePeer && activePeer.name) || 'Phone');
-      const items = (playable.length ? playable : [entry]).map((it) => ({
-        name: it.name,
-        mime: it.mime || guessMimeByName(it.name),
-        source: sourceLabel,
-        url: fileUrl(side, it.path, false),
-        downloadUrl: fileUrl(side, it.path, true),
-        resumeKey: `${side}:${it.path}`,
-      }));
-      const startIndex = Math.max(0, items.findIndex((it) => it.url === url));
+      const isSafari = /^((?!chrome|android).)*safari/i.test(navigator.userAgent);
+      const items = (playable.length ? playable : [entry]).map((it) => {
+        const isMkv = /\.mkv$/i.test(it.name || '');
+        const directUrl = fileUrl(side, it.path, false);
+        const hlsUrl = isMkv ? fileHlsUrl(side, it.path) : '';
+        return {
+          name: it.name,
+          mime: it.mime || guessMimeByName(it.name),
+          source: sourceLabel,
+          url: (isMkv && isSafari) ? hlsUrl : directUrl,
+          fallbackUrl: isMkv ? hlsUrl : '',
+          downloadUrl: fileUrl(side, it.path, true),
+          resumeKey: `${side}:${it.path}`,
+        };
+      });
+      const startIndex = Math.max(0, items.findIndex((it) => it.resumeKey === `${side}:${entry.path}`));
       window.NoBordersPlayer.mount(stage, { items, startIndex });
       openModalFrom('previewModal', triggerEl, 'modal_preview');
       return;

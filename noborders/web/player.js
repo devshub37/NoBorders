@@ -1111,6 +1111,14 @@
       revealHud();
     });
     video.addEventListener('error', () => {
+      const item = currentItem();
+      if (item && item.fallbackUrl && !item._usedFallback && video.currentSrc !== item.fallbackUrl) {
+        item._usedFallback = true;
+        video.src = item.fallbackUrl;
+        video.load();
+        video.play().catch(() => {});
+        return;
+      }
       spinner.classList.add('nbp-hidden');
       const code = video.error ? video.error.code : 0;
       q('errorText').textContent = code === 4

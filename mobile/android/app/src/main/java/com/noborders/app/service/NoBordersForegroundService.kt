@@ -37,6 +37,7 @@ class NoBordersForegroundService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var stoppedByUser = false
+    private var timedOut = false
 
     override fun onCreate() {
         super.onCreate()
@@ -73,6 +74,7 @@ class NoBordersForegroundService : Service() {
             return START_NOT_STICKY
         }
         stoppedByUser = false
+        timedOut = false
         acquireKeepAliveLocks()
         manager.start()
         return START_STICKY
@@ -80,12 +82,13 @@ class NoBordersForegroundService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
-        if (!stoppedByUser && manager.isPaired()) {
+        if (!stoppedByUser && !timedOut && manager.isPaired()) {
             scheduleRestart()
         }
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
+        timedOut = true
         releaseKeepAliveLocks()
         stopSelf(startId)
     }
@@ -93,7 +96,7 @@ class NoBordersForegroundService : Service() {
     override fun onDestroy() {
         serviceScope.cancel()
         releaseKeepAliveLocks()
-        if (!stoppedByUser && manager.isPaired()) {
+        if (!stoppedByUser && !timedOut && manager.isPaired()) {
             scheduleRestart(delayMs = 1500L)
         }
         super.onDestroy()

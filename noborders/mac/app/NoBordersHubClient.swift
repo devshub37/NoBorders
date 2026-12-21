@@ -257,12 +257,12 @@ final class NoBordersHubClient: ObservableObject {
     }
 
     var currentAppVersion: String {
-        let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.3.8"
+        let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.3.9"
         let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleaned.hasPrefix("v") || cleaned.hasPrefix("V") {
             return String(cleaned.dropFirst())
         }
-        return cleaned.isEmpty ? "0.3.8" : cleaned
+        return cleaned.isEmpty ? "0.3.9" : cleaned
     }
 
     init(port: Int = 8765) {
@@ -1006,6 +1006,22 @@ final class NoBordersHubClient: ObservableObject {
         comps?.queryItems = [
             URLQueryItem(name: "path", value: vpath),
             URLQueryItem(name: "download", value: "0"),
+            URLQueryItem(name: "token", value: token),
+        ]
+        return comps?.url
+    }
+
+    func mediaHlsURL(side: String, peerId: String?, vpath: String) -> URL? {
+        guard let token = adminToken, !token.isEmpty else { return nil }
+        let route: String
+        if side == "peer", let peerId, !peerId.isEmpty {
+            route = "/api/peers/\(peerId)/fs/hls/playlist.m3u8"
+        } else {
+            route = "/api/mac/fs/hls/playlist.m3u8"
+        }
+        var comps = URLComponents(string: "http://127.0.0.1:\(hubPort)\(route)")
+        comps?.queryItems = [
+            URLQueryItem(name: "path", value: vpath),
             URLQueryItem(name: "token", value: token),
         ]
         return comps?.url

@@ -246,14 +246,17 @@ class WebDAVBridge:
                 it.close()
             return
         if self.stream_peer_range is not None:
+            gen = self.stream_peer_range(device_id, vpath, start, end)
             try:
-                async for chunk in self.stream_peer_range(device_id, vpath, start, end):
+                async for chunk in gen:
                     yield chunk
                 return
             except RpcError as exc:
                 if exc.status == 404:
                     raise web.HTTPNotFound(text=exc.message)
                 raise web.HTTPBadRequest(text=exc.message)
+            finally:
+                await gen.aclose()
         peer = self.get_peer(device_id)
         if peer is None:
             raise web.HTTPNotFound(text=f"Device '{device_id}' is not connected")
