@@ -17,6 +17,7 @@ from noborders.windows.app import (
     DesktopSettings,
     HubController,
     build_app_icon_image,
+    build_media_player_url,
     build_qr_pil_image,
     build_qr_target_url,
     compute_dpi_layout,
@@ -182,6 +183,11 @@ def test_desktop_settings_qr_and_ico_generation(tmp_path: Path):
     assert qr_img.getpixel((0, 219)) == (255, 255, 255)
     assert qr_img.getpixel((219, 219)) == (255, 255, 255)
     assert build_app_icon_image(64).size == (64, 64)
+    assert build_media_player_url(8765) == "http://127.0.0.1:8765/static/player.html"
+    assert (
+        build_media_player_url(8765, peer_id="phone_1", browse=True)
+        == "http://127.0.0.1:8765/static/player.html?peer=phone_1&browse=1"
+    )
 
     lo = compute_dpi_layout(1920, 1080, 144.0)  # 150% Windows laptop scaling
     assert lo["win_w"] <= 1920 and lo["win_h"] <= 1080

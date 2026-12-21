@@ -7,6 +7,7 @@ import UserNotifications
 final class NoBordersAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate {
     private let client = NoBordersHubClient()
     private let uiState = NoBordersUIState()
+    private lazy var mediaPlayerController = NoBordersMediaPlayerWindowController(client: client)
     private var mainWindow: NSWindow?
     private var statusItem: NSStatusItem!
     private var statusLineItem: NSMenuItem!
@@ -104,10 +105,12 @@ final class NoBordersAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     @objc private func showMainWindow() {
         NSApp.setActivationPolicy(.regular)
         if mainWindow == nil {
-            let rootView = NoBordersMainView(client: client, ui: uiState)
+            let rootView = NoBordersMainView(client: client, ui: uiState) { [weak self] in
+                self?.mediaPlayerController.show()
+            }
             let hosting = NSHostingView(rootView: rootView)
             let win = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 840, height: 610),
+                contentRect: NSRect(x: 0, y: 0, width: 860, height: 620),
                 styleMask: [.titled, .closable, .miniaturizable, .resizable],
                 backing: .buffered,
                 defer: false
@@ -150,6 +153,10 @@ final class NoBordersAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         let openDrives = NSMenuItem(title: "Open Drives Folder in Finder", action: #selector(openDrivesFolder), keyEquivalent: "f")
         openDrives.target = self
         menu.addItem(openDrives)
+
+        let openPlayer = NSMenuItem(title: "Open Media Player", action: #selector(openMediaPlayer), keyEquivalent: "p")
+        openPlayer.target = self
+        menu.addItem(openPlayer)
 
         let phonesItem = NSMenuItem(title: "Phone Drives (Finder)", action: nil, keyEquivalent: "")
         phonesSubmenu = NSMenu()
@@ -292,6 +299,11 @@ final class NoBordersAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
 
     @objc private func openDrivesFolder() {
         client.openDrivesFolderInFinder()
+    }
+
+    @objc private func openMediaPlayer() {
+        NSApp.setActivationPolicy(.regular)
+        mediaPlayerController.show()
     }
 
     @objc private func openPhoneDrive(_ sender: NSMenuItem) {

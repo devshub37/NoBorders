@@ -16,6 +16,7 @@ final class NoBordersUIState: ObservableObject {
 struct NoBordersMainView: View {
     @ObservedObject var client: NoBordersHubClient
     @ObservedObject var ui: NoBordersUIState
+    var onOpenMediaPlayer: () -> Void = {}
     @Namespace private var motionNS
 
     var onlinePeers: [PeerInfo] {
@@ -171,6 +172,13 @@ struct NoBordersMainView: View {
                     bg: onlinePeers.isEmpty ? Color(red: 198 / 255, green: 154 / 255, blue: 114 / 255, opacity: 0.16) : NBTheme.brown,
                     border: onlinePeers.isEmpty ? Color(red: 198 / 255, green: 154 / 255, blue: 114 / 255, opacity: 0.34) : NBTheme.brownLight
                 )
+
+                Button {
+                    onOpenMediaPlayer()
+                } label: {
+                    Label("Media Player", systemImage: "play.rectangle.fill")
+                }
+                .buttonStyle(NBActionButtonStyle(variant: .subtleDark, compact: true))
 
                 Button {
                     client.openDrivesFolderInFinder()
@@ -492,8 +500,8 @@ struct NoBordersMainView: View {
     }
 
     private func peerRow(_ peer: PeerInfo) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 11) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .fill(peer.connected ? NBTheme.obsidian : NBTheme.linen)
@@ -503,36 +511,57 @@ struct NoBordersMainView: View {
                         .foregroundStyle(peer.connected ? NBTheme.brownLight : NBTheme.muted)
                 }
 
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .center, spacing: 6) {
                         Text(peer.name)
                             .font(.system(size: 13.5, weight: .bold))
                             .foregroundStyle(NBTheme.ink)
-                        if peer.connected {
-                            NBBadgePill(
-                                peer.transport == "relay" ? "Relay" : "Same Wi-Fi",
-                                fg: NBTheme.ok,
-                                bg: Color(red: 45 / 255, green: 106 / 255, blue: 79 / 255, opacity: 0.11)
-                            )
-                        } else {
-                            NBBadgePill("Offline", fg: NBTheme.muted, bg: NBTheme.linen)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+
+                        HStack(spacing: 5) {
+                            if peer.connected {
+                                NBBadgePill(
+                                    peer.transport == "relay" ? "Relay" : "Same Wi-Fi",
+                                    fg: NBTheme.ok,
+                                    bg: Color(red: 45 / 255, green: 106 / 255, blue: 79 / 255, opacity: 0.11)
+                                )
+                            } else {
+                                NBBadgePill("Offline", fg: NBTheme.muted, bg: NBTheme.linen)
+                            }
+                            if peer.readonly {
+                                NBBadgePill("View Only", fg: NBTheme.brown, bg: NBTheme.brownSoft)
+                            }
                         }
-                        if peer.readonly {
-                            NBBadgePill("View Only", fg: NBTheme.brown, bg: NBTheme.brownSoft)
-                        }
+                        .fixedSize(horizontal: true, vertical: false)
                     }
+
                     Text(
                         peer.connected
                             ? (peer.finderMounted ? "Mounted in Finder · \(peer.mountedPath ?? client.drivesDir)" : "Connected · Ready for Finder")
-                            : "Paired device (will auto-open Finder when back online)"
+                            : "Paired · Auto-opens Finder when online"
                     )
                     .font(.system(size: 11.5))
                     .foregroundStyle(NBTheme.muted)
                     .lineLimit(1)
-                    .truncationMode(.middle)
+                    .truncationMode(.tail)
                 }
+            }
 
-                Spacer()
+            if let err = peer.mountError, !err.isEmpty {
+                Text("Finder mount note: \(err)")
+                    .font(.system(size: 11))
+                    .foregroundStyle(NBTheme.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Rectangle()
+                .fill(NBTheme.border.opacity(0.65))
+                .frame(height: 1)
+
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
 
                 if peer.connected {
                     Button {
@@ -553,14 +582,9 @@ struct NoBordersMainView: View {
                 }
                 .buttonStyle(NBActionButtonStyle(variant: .danger, compact: true))
             }
-
-            if let err = peer.mountError, !err.isEmpty {
-                Text("Finder mount note: \(err)")
-                    .font(.system(size: 11))
-                    .foregroundStyle(NBTheme.danger)
-            }
         }
-        .padding(11)
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(NBTheme.ivory)
         .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         .overlay(

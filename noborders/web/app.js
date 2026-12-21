@@ -1680,24 +1680,40 @@
     $('previewDownloadLink').setAttribute('download', entry.name);
 
     const stage = $('previewStage');
+    const modalEl = $('previewModal').querySelector('.modal');
+    if (window.NoBordersPlayer) window.NoBordersPlayer.destroy();
     stage.innerHTML = '';
+    stage.classList.remove('nbp-stage-active');
+    if (modalEl) modalEl.classList.remove('nbp-modal-wide');
+
     const m = entry.mime || '';
+    const isMedia = window.NoBordersPlayer && window.NoBordersPlayer.isMediaName(entry.name, m);
+    if (isMedia) {
+      stage.classList.add('nbp-stage-active');
+      if (modalEl) modalEl.classList.add('nbp-modal-wide');
+      const entries = (state.panes[side] && state.panes[side].entries) || [];
+      const playable = entries.filter((it) => !it.is_dir && window.NoBordersPlayer.isMediaName(it.name, it.mime || ''));
+      const activePeer = state.peers.find((p) => p.peer_id === state.selectedPeerId);
+      const sourceLabel = side === 'mac' ? hostLabel() : ((activePeer && activePeer.name) || 'Phone');
+      const items = (playable.length ? playable : [entry]).map((it) => ({
+        name: it.name,
+        mime: it.mime || guessMimeByName(it.name),
+        source: sourceLabel,
+        url: fileUrl(side, it.path, false),
+        downloadUrl: fileUrl(side, it.path, true),
+        resumeKey: `${side}:${it.path}`,
+      }));
+      const startIndex = Math.max(0, items.findIndex((it) => it.url === url));
+      window.NoBordersPlayer.mount(stage, { items, startIndex });
+      openModalFrom('previewModal', triggerEl, 'modal_preview');
+      return;
+    }
+
     if (m.startsWith('image/')) {
       const img = document.createElement('img');
       img.src = url;
       img.alt = entry.name;
       stage.appendChild(img);
-    } else if (m.startsWith('video/')) {
-      const vid = document.createElement('video');
-      vid.src = url;
-      vid.controls = true;
-      vid.playsInline = true;
-      stage.appendChild(vid);
-    } else if (m.startsWith('audio/')) {
-      const aud = document.createElement('audio');
-      aud.src = url;
-      aud.controls = true;
-      stage.appendChild(aud);
     } else if (m === 'application/pdf') {
       const frame = document.createElement('iframe');
       frame.src = url;
@@ -1706,6 +1722,16 @@
       stage.innerHTML = `<div class="empty-state">Preview not available for <code>${escapeHtml(m)}</code>.<br/><br/>Use Download to save locally.</div>`;
     }
     openModalFrom('previewModal', triggerEl, 'modal_preview');
+  }
+
+  function closePreviewModal() {
+    if (window.NoBordersPlayer) window.NoBordersPlayer.destroy();
+    const stage = $('previewStage');
+    const modalEl = $('previewModal').querySelector('.modal');
+    stage.innerHTML = '';
+    stage.classList.remove('nbp-stage-active');
+    if (modalEl) modalEl.classList.remove('nbp-modal-wide');
+    closeModal('previewModal');
   }
 
   async function refreshClipboard() {
@@ -1987,15 +2013,14 @@
 
     $('btnSaveEditor').onclick = saveEditor;
     $('btnCloseEditor').onclick = () => closeModal('editorModal');
-    $('btnClosePreview').onclick = () => { $('previewStage').innerHTML = ''; closeModal('previewModal'); };
+    $('btnClosePreview').onclick = closePreviewModal;
     document.addEventListener('keydown', (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's' && !$('editorModal').classList.contains('hidden')) {
         e.preventDefault();
         saveEditor();
       } else if (e.key === 'Escape') {
         if (!$('previewModal').classList.contains('hidden')) {
-          $('previewStage').innerHTML = '';
-          closeModal('previewModal');
+          closePreviewModal();
         } else if (!$('editorModal').classList.contains('hidden')) {
           closeModal('editorModal');
         } else if (!$('pairOverlay').classList.contains('hidden')) {

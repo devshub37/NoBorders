@@ -50,10 +50,11 @@ echo "Compiling NoBorders native macOS app..."
 SWIFT_FILES=(
   "$ROOT_DIR/noborders/mac/app/NoBordersTheme.swift"
   "$ROOT_DIR/noborders/mac/app/NoBordersHubClient.swift"
+  "$ROOT_DIR/noborders/mac/app/NoBordersMediaPlayer.swift"
   "$ROOT_DIR/noborders/mac/app/NoBordersViews.swift"
   "$ROOT_DIR/noborders/mac/app/NoBordersAppMain.swift"
 )
-SWIFT_FRAMEWORKS=(-framework AppKit -framework SwiftUI -framework CoreImage -framework Combine -framework UserNotifications)
+SWIFT_FRAMEWORKS=(-framework AppKit -framework SwiftUI -framework CoreImage -framework Combine -framework UserNotifications -framework AVFoundation -framework CoreMedia -framework UniformTypeIdentifiers)
 if command -v lipo >/dev/null 2>&1 \
   && swiftc -O -parse-as-library -target "arm64-apple-macos13.0" "${SWIFT_FRAMEWORKS[@]}" "${SWIFT_FILES[@]}" -o "$MACOS_DIR/NoBorders-arm64" 2>/dev/null \
   && swiftc -O -parse-as-library -target "x86_64-apple-macos13.0" "${SWIFT_FRAMEWORKS[@]}" "${SWIFT_FILES[@]}" -o "$MACOS_DIR/NoBorders-x86_64" 2>/dev/null; then

@@ -22,10 +22,8 @@ private struct PreviewFileItem: Identifiable {
 
 private struct VideoPlayerItem: Identifiable {
     let id = UUID()
-    let url: URL
-    let title: String
-    let fileExtension: String
-    let tlsCertSha256: String
+    let playlist: [NBiOSMediaEntry]
+    let startIndex: Int
 }
 
 private struct ShareFileItem: Identifiable {
@@ -391,8 +389,8 @@ struct ContentView: View {
             .sheet(item: $previewItem) { item in
                 QuickLookPreview(url: item.url)
             }
-            .sheet(item: $videoItem) { item in
-                VideoPlayerSheet(url: item.url, title: item.title, fileExtension: item.fileExtension, tlsCertSha256: item.tlsCertSha256)
+            .fullScreenCover(item: $videoItem) { item in
+                NoBordersMediaPlayerView(playlist: item.playlist, startIndex: item.startIndex)
             }
             .sheet(item: $shareItem) { item in
                 ShareSheet(items: [item.url])
@@ -991,21 +989,56 @@ struct ContentView: View {
     }
 
     private func openRemoteEntry(path: String, name: String, mime: String, editable: Bool) async {
-        let low = name.lowercased()
         let ext = (name as NSString).pathExtension.lowercased()
-        let isVideo = mime.hasPrefix("video/") || [".mp4", ".mov", ".m4v", ".webm"].contains { low.hasSuffix($0) }
-        if isVideo {
+        let isPlayableMedia = NBiOSMediaCore.isMediaFile(name, mime: mime)
+        if isPlayableMedia {
             let sha = manager.activeTlsCertSha256
             if let streamUrl = manager.lanFileDownloadURL(vpath: path, download: false) {
-                videoItem = VideoPlayerItem(url: streamUrl, title: name, fileExtension: ext, tlsCertSha256: sha)
+                var playlist: [NBiOSMediaEntry] = []
+                var startIdx = 0
+                for entry in displayedEntries {
+                    let eIsDir = (entry["is_dir"] as? Bool) ?? false
+                    let eName = (entry["name"] as? String) ?? ""
+                    let ePath = (entry["path"] as? String) ?? ""
+                    let eMime = (entry["mime"] as? String) ?? ""
+                    if eIsDir || !NBiOSMediaCore.isMediaFile(eName, mime: eMime) { continue }
+                    guard let eUrl = manager.lanFileDownloadURL(vpath: ePath, download: false) else { continue }
+                    if ePath == path { startIdx = playlist.count }
+                    let eExt = (eName as NSString).pathExtension.lowercased()
+                    playlist.append(NBiOSMediaEntry(
+                        url: eUrl,
+                        title: eName,
+                        fileExtension: eExt,
+                        isAudio: NBiOSMediaCore.isAudioFile(eName, mime: eMime),
+                        tlsCertSha256: sha
+                    ))
+                }
+                if playlist.isEmpty {
+                    playlist = [NBiOSMediaEntry(
+                        url: streamUrl,
+                        title: name,
+                        fileExtension: ext,
+                        isAudio: NBiOSMediaCore.isAudioFile(name, mime: mime),
+                        tlsCertSha256: sha
+                    )]
+                    startIdx = 0
+                }
+                videoItem = VideoPlayerItem(playlist: playlist, startIndex: startIdx)
                 return
             }
             isBusy = true
-            busyLabel = "Buffering video…"
+            busyLabel = "Buffering media…"
             defer { isBusy = false }
             do {
                 let localUrl = try await manager.downloadMacFileToTemp(vpath: path, fileName: name)
-                videoItem = VideoPlayerItem(url: localUrl, title: name, fileExtension: ext, tlsCertSha256: "")
+                let single = NBiOSMediaEntry(
+                    url: localUrl,
+                    title: name,
+                    fileExtension: ext,
+                    isAudio: NBiOSMediaCore.isAudioFile(name, mime: mime),
+                    tlsCertSha256: ""
+                )
+                videoItem = VideoPlayerItem(playlist: [single], startIndex: 0)
             } catch {
                 actionError = error.localizedDescription
             }
@@ -1201,38 +1234,6 @@ private struct RemoteThumbnailView: View {
                 thumbImage = UIImage(data: data)
             }
         }
-    }
-}
-
-private struct VideoPlayerSheet: UIViewControllerRepresentable {
-    let url: URL
-    let title: String
-    let fileExtension: String
-    let tlsCertSha256: String
-
-    final class Coordinator {
-        var loader: PinnedTLSAssetLoader?
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeUIViewController(context: Context) -> AVPlayerViewController {
-        let vc = AVPlayerViewController()
-        let built = HybridConnectionManager.makeAVPlayer(for: url, fileExtension: fileExtension, tlsCertSha256: tlsCertSha256)
-        context.coordinator.loader = built.loader
-        vc.player = built.player
-        vc.allowsPictureInPicturePlayback = true
-        built.player.play()
-        return vc
-    }
-
-    func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {}
-
-    static func dismantleUIViewController(_ uiViewController: AVPlayerViewController, coordinator: Coordinator) {
-        uiViewController.player?.pause()
-        uiViewController.player = nil
-        coordinator.loader?.invalidate()
-        coordinator.loader = nil
     }
 }
 

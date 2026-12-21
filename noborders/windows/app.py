@@ -190,6 +190,47 @@ def select_qr_lan_urls(lan_urls: list[str]) -> list[str]:
     return http_urls or list(lan_urls)
 
 
+def build_media_player_url(port: int, *, peer_id: Optional[str] = None, browse: bool = False) -> str:
+    """Return the local NoBorders Media Player URL served by the embedded hub."""
+    from urllib.parse import urlencode
+
+    base = f"http://127.0.0.1:{int(port)}/static/player.html"
+    params: dict[str, str] = {}
+    if peer_id:
+        params["peer"] = str(peer_id)
+    if browse:
+        params["browse"] = "1"
+    return f"{base}?{urlencode(params)}" if params else base
+
+
+def launch_media_player_window(url: str) -> None:
+    """Open the Media Player in a chromeless Edge/Chrome app window, or default browser."""
+    import shutil
+    import subprocess
+
+    if sys.platform == "win32":
+        candidates = [
+            shutil.which("msedge"),
+            shutil.which("chrome"),
+            str(Path(os.environ.get("PROGRAMFILES(X86)", "")) / "Microsoft/Edge/Application/msedge.exe"),
+            str(Path(os.environ.get("PROGRAMFILES", "")) / "Microsoft/Edge/Application/msedge.exe"),
+            str(Path(os.environ.get("PROGRAMFILES", "")) / "Google/Chrome/Application/chrome.exe"),
+            str(Path(os.environ.get("LOCALAPPDATA", "")) / "Google/Chrome/Application/chrome.exe"),
+        ]
+        for exe in candidates:
+            if exe and Path(exe).is_file():
+                try:
+                    subprocess.Popen(
+                        [exe, f"--app={url}", "--window-size=1080,680"],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    return
+                except OSError:
+                    pass
+    webbrowser.open(url)
+
+
 def build_qr_pil_image(text: str, size: int = 232) -> Image.Image:
     """Render an unclipped Obsidian-on-White QR code with exact integer module size."""
     qr = qrcode.QRCode(
@@ -2265,6 +2306,22 @@ def launch_gui() -> None:
         port = state["snapshot"].get("port") or 8765
         webbrowser.open(f"http://127.0.0.1:{port}")
 
+    def open_media_player(peer_id: Optional[str] = None, browse: bool = False) -> None:
+        port = int(state["snapshot"].get("port") or 8765)
+        url = build_media_player_url(port, peer_id=peer_id, browse=browse)
+        launch_media_player_window(url)
+
+    styled_button(
+        actions_frame,
+        text="Media Player",
+        command=lambda: open_media_player(browse=True),
+        bg=THEME["charcoal"],
+        fg=THEME["white"],
+        hover_bg=THEME["charcoal_hover"],
+        font_size=9,
+        padx=10,
+        pady=5,
+    ).pack(side="left", padx=(s(6), 0))
     styled_button(
         actions_frame,
         text="Link PC / Mac",
@@ -3065,6 +3122,17 @@ def launch_gui() -> None:
                     padx=9,
                     pady=4,
                 ).pack(side="left")
+                styled_button(
+                    btn_box,
+                    text="Play Media",
+                    command=lambda d=pid: open_media_player(peer_id=d, browse=True),
+                    bg=THEME["charcoal"],
+                    fg=THEME["white"],
+                    hover_bg=THEME["charcoal_hover"],
+                    font_size=9,
+                    padx=8,
+                    pady=4,
+                ).pack(side="left", padx=(s(6), 0))
                 styled_button(
                     btn_box,
                     text="Send Files…",

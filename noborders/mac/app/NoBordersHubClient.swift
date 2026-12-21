@@ -974,6 +974,43 @@ final class NoBordersHubClient: ObservableObject {
         }
     }
 
+    func listRemoteEntries(side: String, peerId: String?, path: String) async -> [[String: Any]] {
+        let basePath: String
+        if side == "peer", let peerId, !peerId.isEmpty {
+            basePath = "/api/peers/\(peerId)/fs/list"
+        } else {
+            basePath = "/api/mac/fs/list"
+        }
+        let encodedPath = path.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        guard let req = authorizedRequest(path: "\(basePath)?path=\(encodedPath)") else { return [] }
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            guard let http = resp as? HTTPURLResponse, http.statusCode == 200,
+                  let j = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let arr = j["entries"] as? [[String: Any]] else { return [] }
+            return arr
+        } catch {
+            return []
+        }
+    }
+
+    func mediaStreamURL(side: String, peerId: String?, vpath: String) -> URL? {
+        guard let token = adminToken, !token.isEmpty else { return nil }
+        let route: String
+        if side == "peer", let peerId, !peerId.isEmpty {
+            route = "/api/peers/\(peerId)/fs/download"
+        } else {
+            route = "/api/mac/fs/download"
+        }
+        var comps = URLComponents(string: "http://127.0.0.1:\(hubPort)\(route)")
+        comps?.queryItems = [
+            URLQueryItem(name: "path", value: vpath),
+            URLQueryItem(name: "download", value: "0"),
+            URLQueryItem(name: "token", value: token),
+        ]
+        return comps?.url
+    }
+
     func setLaunchAtLogin(_ enabled: Bool) {
         if enabled {
             let launchDir = launchAgentURL.deletingLastPathComponent()
