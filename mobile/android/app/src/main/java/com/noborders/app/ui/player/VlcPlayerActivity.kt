@@ -61,8 +61,12 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.lifecycleScope
 import com.noborders.app.R
+import com.noborders.app.network.HybridConnectionManager
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer
@@ -123,6 +127,7 @@ class VlcPlayerActivity : ComponentActivity() {
     private var mediaPlayer: MediaPlayer? = null
     private var activeMedia: Media? = null
     private var activePfd: ParcelFileDescriptor? = null
+    private var streamResolveJob: Job? = null
     private var equalizer: MediaPlayer.Equalizer? = null
     private var attachedLayout: VLCVideoLayout? = null
     private var viewsAttached = false
@@ -412,40 +417,80 @@ class VlcPlayerActivity : ComponentActivity() {
                 }
             }
         }
-        if (activeMedia != null) return
+        if (activeMedia != null || streamResolveJob?.isActive == true) return
 
         errorMsg = ""
         isBuffering = true
         isEnded = false
+
+        // Stream NoBorders DocumentsProvider URIs over the multi-threaded HTTP 206 Range proxy
+        // instead of single-threaded FUSE ProxyFileDescriptor, fixing 5-6GB+ video playback & seeking.
+        if (uri.authority == "${packageName}.documents") {
+            streamResolveJob = lifecycleScope.launch {
+                try {
+                    val resolved = HybridConnectionManager.get(applicationContext).resolveDocumentStreamingUrl(uri)
+                    if (activeMedia != null || mediaPlayer !== mp || libVlc !== vlc) return@launch
+                    if (resolved == null) {
+                        throw IllegalStateException("Device disconnected or file unavailable")
+                    }
+                    val (streamUrl, resolvedName) = resolved
+                    if (resolvedName.isNotBlank()) mediaTitle = resolvedName
+                    val media = Media(vlc, Uri.parse(streamUrl)).apply {
+                        setHWDecoderEnabled(hwAccelEnabled, false)
+                        addOption(":network-caching=3000")
+                        addOption(":http-reconnect")
+                        addOption(":audio-time-stretch")
+                    }
+                    startPreparedMedia(mp, media, startPositionMs)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Fall back to direct file descriptor only if proxy resolution failed unexpectedly
+                    if (activeMedia == null && mediaPlayer === mp && libVlc === vlc) {
+                        openMediaViaFileDescriptor(mp, vlc, uri, startPositionMs)
+                    }
+                }
+            }
+            return
+        }
+
+        openMediaViaFileDescriptor(mp, vlc, uri, startPositionMs)
+    }
+
+    private fun openMediaViaFileDescriptor(mp: MediaPlayer, vlc: LibVLC, uri: Uri, startPositionMs: Long) {
         try {
             val pfd = contentResolver.openFileDescriptor(uri, "r")
                 ?: throw IllegalStateException("Cannot open selected media")
             activePfd = pfd
             val media = Media(vlc, pfd.fileDescriptor).apply {
                 setHWDecoderEnabled(hwAccelEnabled, false)
-                addOption(":file-caching=1000")
-                addOption(":network-caching=1500")
+                addOption(":file-caching=1500")
+                addOption(":network-caching=3000")
                 addOption(":audio-time-stretch")
             }
-            activeMedia = media
-            mp.media = media
-            mp.rate = playbackRate
-            mp.videoScale = currentScale
-            if (audioDelayUs != 0L) mp.setAudioDelay(audioDelayUs)
-            if (spuDelayUs != 0L) mp.setSpuDelay(spuDelayUs)
-            requestAudioFocus()
-            mp.play()
-
-            if (VlcPlayerCore.shouldResumeFromPosition(startPositionMs, durationMs)) {
-                mp.time = startPositionMs
-                positionMs = startPositionMs
-                showTransientInfo("Resumed at ${VlcPlayerCore.millisToString(startPositionMs)}")
-            }
-            pendingResumeMs = 0L
+            startPreparedMedia(mp, media, startPositionMs)
         } catch (e: Exception) {
             isBuffering = false
             errorMsg = e.message ?: "Unable to open media"
         }
+    }
+
+    private fun startPreparedMedia(mp: MediaPlayer, media: Media, startPositionMs: Long) {
+        activeMedia = media
+        mp.media = media
+        mp.rate = playbackRate
+        mp.videoScale = currentScale
+        if (audioDelayUs != 0L) mp.setAudioDelay(audioDelayUs)
+        if (spuDelayUs != 0L) mp.setSpuDelay(spuDelayUs)
+        requestAudioFocus()
+        mp.play()
+
+        if (VlcPlayerCore.shouldResumeFromPosition(startPositionMs, durationMs)) {
+            mp.time = startPositionMs
+            positionMs = startPositionMs
+            showTransientInfo("Resumed at ${VlcPlayerCore.millisToString(startPositionMs)}")
+        }
+        pendingResumeMs = 0L
     }
 
     private fun reloadEngineKeepingPosition(newHwAccel: Boolean) {
@@ -803,6 +848,8 @@ class VlcPlayerActivity : ComponentActivity() {
     }
 
     private fun releaseVlcEngine() {
+        streamResolveJob?.cancel()
+        streamResolveJob = null
         if (viewsAttached) {
             runCatching { mediaPlayer?.detachViews() }
             viewsAttached = false

@@ -148,7 +148,7 @@ class HybridConnectionManager private constructor(private val context: Context) 
         private const val CHUNK_SIZE = 524_288
         private const val SLIDING_CONCURRENCY = 2
         private const val CHUNK_RPC_CONCURRENCY = 2
-        private const val STREAM_PUSH_CONCURRENCY = 4
+        private const val STREAM_PUSH_CONCURRENCY = 6
         private const val STREAM_BUFFER_BYTES = 262_144
         private const val WS_MAX_BUFFERED_BYTES = 4L * 1024L * 1024L
         private const val WS_BACKPRESSURE_TIMEOUT_MS = 60_000L
@@ -263,7 +263,7 @@ class HybridConnectionManager private constructor(private val context: Context) 
         .connectTimeout(4, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.SECONDS)
         .writeTimeout(45, TimeUnit.SECONDS)
-        .pingInterval(20, TimeUnit.SECONDS)
+        .pingInterval(15, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
 
@@ -393,6 +393,7 @@ class HybridConnectionManager private constructor(private val context: Context) 
     private val mediaProxyLock = Any()
     private val wakeSignal = Channel<Unit>(Channel.CONFLATED)
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var wifiNetworkCallback: ConnectivityManager.NetworkCallback? = null
     private val connectionGen = AtomicLong(0L)
     @Volatile private var activeConnectDone: CompletableDeferred<Unit>? = null
     @Volatile private var activeLanHttpBase: String? = null
@@ -1180,15 +1181,39 @@ class HybridConnectionManager private constructor(private val context: Context) 
             networkCallback = cb
         } catch (_: Exception) {
         }
+        if (wifiNetworkCallback == null) {
+            try {
+                val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+                val wifiReq = android.net.NetworkRequest.Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                    .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build()
+                val wcb = object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        wakeSignal.trySend(Unit)
+                    }
+                    override fun onLost(network: Network) {
+                        wakeSignal.trySend(Unit)
+                    }
+                }
+                cm.registerNetworkCallback(wifiReq, wcb)
+                wifiNetworkCallback = wcb
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private fun unregisterNetworkObserver() {
-        val cb = networkCallback ?: return
+        val cb = networkCallback
         networkCallback = null
-        try {
-            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-            cm?.unregisterNetworkCallback(cb)
-        } catch (_: Exception) {
+        val wcb = wifiNetworkCallback
+        wifiNetworkCallback = null
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        if (cb != null) {
+            try { cm?.unregisterNetworkCallback(cb) } catch (_: Exception) {}
+        }
+        if (wcb != null) {
+            try { cm?.unregisterNetworkCallback(wcb) } catch (_: Exception) {}
         }
     }
 
@@ -1382,6 +1407,7 @@ class HybridConnectionManager private constructor(private val context: Context) 
         }
 
         val done = CompletableDeferred<Unit>()
+        val authDone = CompletableDeferred<Unit>()
         activeConnectDone = done
         var authenticated = false
 
@@ -1391,6 +1417,7 @@ class HybridConnectionManager private constructor(private val context: Context) 
                     try {
                         webSocket.close(1000, "Superseded")
                     } catch (_: Exception) {}
+                    authDone.complete(Unit)
                     done.complete(Unit)
                     return
                 }
@@ -1406,7 +1433,11 @@ class HybridConnectionManager private constructor(private val context: Context) 
                             .put("binary_stream", true)
                             .put("roots", storageHandler.listRootsEntries())
                     )
-                webSocket.send(auth.toString())
+                if (!webSocket.send(auth.toString())) {
+                    if (ws === webSocket) ws = null
+                    authDone.complete(Unit)
+                    done.complete(Unit)
+                }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -1416,6 +1447,7 @@ class HybridConnectionManager private constructor(private val context: Context) 
                     if (!authenticated) {
                         if (raw.optString("type") == "peer_auth_ok") {
                             authenticated = true
+                            authDone.complete(Unit)
                             activeLanHttpBase = if (mode == "lan") lanMatch?.first else null
                             val resolvedName = raw.optCleanString("mac_name", host.macName.ifBlank { "Device" })
                             val resolvedReadonly = if (raw.has("readonly")) {
@@ -1447,9 +1479,11 @@ class HybridConnectionManager private constructor(private val context: Context) 
                                 )
                             }
                         } else if (raw.optString("type") == "peer_auth_error" && raw.optString("error") == "unauthorized") {
+                            authDone.complete(Unit)
                             handleRemoteUnlink(host.macId, "Disconnected — unlinked from device")
                             done.complete(Unit)
                         } else {
+                            authDone.complete(Unit)
                             webSocket.close(4003, "Auth rejected")
                         }
                         return@launch
@@ -1531,10 +1565,12 @@ class HybridConnectionManager private constructor(private val context: Context) 
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                authDone.complete(Unit)
                 if (connectionGen.get() != gen) {
                     done.complete(Unit)
                     return
                 }
+                if (ws === webSocket) ws = null
                 if (code == 4003 || reason.contains("Unlinked", ignoreCase = true) || reason.contains("Invalid token", ignoreCase = true)) {
                     handleRemoteUnlink(host.macId, "Disconnected — unlinked from device")
                 } else if (isPaired()) {
@@ -1546,10 +1582,12 @@ class HybridConnectionManager private constructor(private val context: Context) 
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                authDone.complete(Unit)
                 if (connectionGen.get() != gen) {
                     done.complete(Unit)
                     return
                 }
+                if (ws === webSocket) ws = null
                 if (code == 4003 || reason.contains("Unlinked", ignoreCase = true) || reason.contains("Invalid token", ignoreCase = true)) {
                     handleRemoteUnlink(host.macId, "Disconnected — unlinked from device")
                 } else if (isPaired()) {
@@ -1561,10 +1599,12 @@ class HybridConnectionManager private constructor(private val context: Context) 
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                authDone.complete(Unit)
                 if (connectionGen.get() != gen) {
                     done.complete(Unit)
                     return
                 }
+                if (ws === webSocket) ws = null
                 if (isPaired()) {
                     activeLanHttpBase = null
                     failPendingRpc(t.message ?: "Connection lost")
@@ -1579,10 +1619,19 @@ class HybridConnectionManager private constructor(private val context: Context) 
         } else {
             client
         }
-        wsClient.newWebSocket(Request.Builder().url(targetWs).build(), listener)
+        val socketRef = wsClient.newWebSocket(Request.Builder().url(targetWs).build(), listener)
+        val authTimeoutJob = scope.launch {
+            delay(10_000L)
+            if (!authDone.isCompleted && connectionGen.get() == gen) {
+                if (ws === socketRef) ws = null
+                runCatching { socketRef.cancel() }
+                done.complete(Unit)
+            }
+        }
         try {
             done.await()
         } finally {
+            authTimeoutJob.cancel()
             if (activeConnectDone === done) {
                 activeConnectDone = null
             }
@@ -2024,6 +2073,27 @@ class HybridConnectionManager private constructor(private val context: Context) 
         mediaStreamManager.releaseSession(session)
     }
 
+    suspend fun resolveDocumentStreamingUrl(uri: Uri): Pair<String, String>? = withContext(Dispatchers.IO) {
+        if (uri.authority != "${context.packageName}.documents") return@withContext null
+        val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull() ?: return@withContext null
+        val sep = docId.indexOf(':')
+        if (sep <= 0) return@withContext null
+        val macId = docId.substring(0, sep).trim()
+        val vpath = docId.substring(sep + 1).replace('\\', '/').trim().trim('/')
+        if (vpath.isEmpty()) return@withContext null
+        val active = activeHost() ?: return@withContext null
+        if (macId != active.macId) return@withContext null
+        val stat = runCatching { callMac("fs.stat", JSONObject().put("path", vpath)) }.getOrNull()
+        val name = stat?.optCleanString("name", "")?.ifBlank { vpath.substringAfterLast('/') }
+            ?: vpath.substringAfterLast('/')
+        val size = stat?.optLong("size", -1L) ?: -1L
+        val mtime = stat?.optDouble("mtime", 0.0) ?: 0.0
+        val mime = stat?.optCleanString("mime", "application/octet-stream")
+            ?.ifBlank { "application/octet-stream" } ?: "application/octet-stream"
+        val streamUrl = getStreamingMediaUrl(vpath = vpath, fileName = name, size = size, mime = mime, mtime = mtime)
+        streamUrl to name
+    }
+
     suspend fun getStreamingMediaUrl(
         vpath: String,
         fileName: String,
@@ -2064,7 +2134,8 @@ class HybridConnectionManager private constructor(private val context: Context) 
         socket.use { sock ->
             var session: MediaStreamBlockSession? = null
             try {
-                sock.soTimeout = 20_000
+                sock.soTimeout = 45_000
+                sock.sendBufferSize = 262_144
                 val ins = BufferedInputStream(sock.getInputStream())
                 val headerBytes = ByteArray(16384)
                 var headerLen = 0

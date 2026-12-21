@@ -93,6 +93,9 @@ class NoBordersForegroundService : Service() {
     override fun onDestroy() {
         serviceScope.cancel()
         releaseKeepAliveLocks()
+        if (!stoppedByUser && manager.isPaired()) {
+            scheduleRestart(delayMs = 1500L)
+        }
         super.onDestroy()
     }
 
@@ -142,7 +145,9 @@ class NoBordersForegroundService : Service() {
         try {
             if (wifiLock == null) {
                 val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                // On Android < 14, FULL_HIGH_PERF stays active in background & screen-off.
+                // On Android 14+, the platform maps it to LOW_LATENCY, so keep LOW_LATENCY explicitly.
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                     WifiManager.WIFI_MODE_FULL_LOW_LATENCY
                 } else {
                     @Suppress("DEPRECATION")
@@ -170,17 +175,17 @@ class NoBordersForegroundService : Service() {
         }
     }
 
-    private fun scheduleRestart() {
+    private fun scheduleRestart(delayMs: Long = 600L) {
         try {
             val restartIntent = Intent(applicationContext, NoBordersForegroundService::class.java)
-            val piFlags = PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
+            val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             val pending = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 PendingIntent.getForegroundService(applicationContext, 2001, restartIntent, piFlags)
             } else {
                 PendingIntent.getService(applicationContext, 2001, restartIntent, piFlags)
             }
             val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager
-            am?.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 600L, pending)
+            am?.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + delayMs, pending)
         } catch (_: Exception) {
         }
     }
@@ -220,13 +225,17 @@ class NoBordersForegroundService : Service() {
             @Suppress("DEPRECATION")
             Notification.Builder(this)
         }
-        return builder
+        val notifBuilder = builder
             .setContentTitle("NoBorders Active")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setCategory(Notification.CATEGORY_SERVICE)
             .setOngoing(true)
             .setContentIntent(openPi)
             .addAction(Notification.Action.Builder(null as android.graphics.drawable.Icon?, "Pause", stopPi).build())
-            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            notifBuilder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+        }
+        return notifBuilder.build()
     }
 }

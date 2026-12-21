@@ -16,6 +16,7 @@ import android.os.PowerManager
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.provider.Settings
+import java.util.Locale
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -436,6 +437,50 @@ class MainActivity : ComponentActivity() {
             }
         } catch (_: Exception) {
         }
+    }
+}
+
+private fun openAppBatteryDetails(ctx: Context) {
+    val pkg = ctx.packageName
+    val mfg = Build.MANUFACTURER.lowercase(Locale.ROOT)
+    val oemIntents = mutableListOf<Intent>()
+    if (mfg.contains("vivo") || mfg.contains("iqoo")) {
+        oemIntents.add(
+            Intent().setClassName(
+                "com.iqoo.secure",
+                "com.iqoo.secure.ui.phoneoptimize.BgStartUpManager"
+            )
+        )
+        oemIntents.add(
+            Intent().setClassName(
+                "com.vivo.permissionmanager",
+                "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"
+            )
+        )
+    } else if (mfg.contains("xiaomi") || mfg.contains("redmi") || mfg.contains("poco")) {
+        oemIntents.add(
+            Intent().setClassName(
+                "com.miui.securitycenter",
+                "com.miui.permcenter.autostart.AutoStartManagementActivity"
+            )
+        )
+    } else if (mfg.contains("oppo") || mfg.contains("realme") || mfg.contains("oneplus")) {
+        oemIntents.add(
+            Intent().setClassName(
+                "com.coloros.safecenter",
+                "com.coloros.safecenter.permission.startup.StartupAppListActivity"
+            )
+        )
+    }
+    oemIntents.add(
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg"))
+    )
+    for (intent in oemIntents) {
+        try {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ctx.startActivity(intent)
+            return
+        } catch (_: Exception) {}
     }
 }
 
@@ -1149,24 +1194,41 @@ fun NoBordersApp(
                                     Surface(
                                         shape = RoundedCornerShape(12.dp),
                                         color = NbWhite,
-                                        border = BorderStroke(1.dp, NbBorder),
+                                        border = BorderStroke(1.dp, NbBrown),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Row(
+                                        Column(
                                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
-                                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                                                Text("Stay connected when locked", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = NbInk)
-                                                Text("Keeps Files app access alive in background", fontSize = 12.sp, color = NbMuted)
+                                            Column {
+                                                Text(
+                                                    "Keep connected in other apps & sleep",
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontSize = 14.sp,
+                                                    color = NbInk
+                                                )
+                                                Text(
+                                                    "Allow Unrestricted battery / background power (especially on vivo, iQOO, Xiaomi, Oppo & OnePlus) so switching apps doesn't drop the link.",
+                                                    fontSize = 12.sp,
+                                                    color = NbMuted
+                                                )
                                             }
-                                            Button(
-                                                onClick = requestIgnoreBatteryOptimization,
-                                                shape = RoundedCornerShape(9.dp),
-                                                colors = ButtonDefaults.buttonColors(containerColor = NbObsidian, contentColor = NbWhite),
-                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                                            ) { Text("Enable") }
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Button(
+                                                    onClick = requestIgnoreBatteryOptimization,
+                                                    shape = RoundedCornerShape(9.dp),
+                                                    colors = ButtonDefaults.buttonColors(containerColor = NbObsidian, contentColor = NbWhite),
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                                ) { Text("Allow Unrestricted") }
+                                                OutlinedButton(
+                                                    onClick = { openAppBatteryDetails(ctx) },
+                                                    shape = RoundedCornerShape(9.dp),
+                                                    border = BorderStroke(1.dp, NbBorder),
+                                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = NbBrown),
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                                ) { Text("App Battery") }
+                                            }
                                         }
                                     }
                                 }

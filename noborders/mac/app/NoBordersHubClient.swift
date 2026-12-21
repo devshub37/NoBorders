@@ -257,12 +257,12 @@ final class NoBordersHubClient: ObservableObject {
     }
 
     var currentAppVersion: String {
-        let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.3.7"
+        let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.3.8"
         let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleaned.hasPrefix("v") || cleaned.hasPrefix("V") {
             return String(cleaned.dropFirst())
         }
-        return cleaned.isEmpty ? "0.3.7" : cleaned
+        return cleaned.isEmpty ? "0.3.8" : cleaned
     }
 
     init(port: Int = 8765) {

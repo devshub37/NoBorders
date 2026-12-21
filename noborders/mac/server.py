@@ -1602,10 +1602,11 @@ class MacHubServer:
         end: int,
         *,
         use_binary_threshold: int = 262144,
+        binary_slice_bytes: int = 16 * 1024 * 1024,
         reconnect_timeout: float = 25.0,
         max_stalled_retries: int = 8,
     ):
-        """Stream bytes from a peer using direct binary LAN HTTPS push when available, with auto-resume."""
+        """Stream bytes from a peer using bounded binary LAN HTTPS slices with auto-resume."""
         if end < start:
             return
         pos = start
@@ -1628,38 +1629,42 @@ class MacHubServer:
             progressed = False
             try:
                 if use_binary:
+                    slice_end = min(end, pos + max(use_binary_threshold, binary_slice_bytes) - 1)
+                    slice_bytes = slice_end - pos + 1
                     stream_id = secrets.token_urlsafe(16)
                     stream = _PendingStream(
                         peer_id=peer_id,
                         queue=asyncio.Queue(maxsize=16),
-                        expected_bytes=remaining,
+                        expected_bytes=slice_bytes,
                     )
                     self._pending_streams[stream_id] = stream
                     try:
                         ack = await peer.rpc.call(
                             "fs.stream_push",
-                            {"stream_id": stream_id, "path": vpath, "start": pos, "end": end},
+                            {"stream_id": stream_id, "path": vpath, "start": pos, "end": slice_end},
                             timeout=15.0,
                         )
                         if not isinstance(ack, dict) or not ack.get("ok"):
                             binary_disabled = True
                             continue
-                        while pos <= end:
+                        while pos <= slice_end:
                             item = await asyncio.wait_for(stream.queue.get(), timeout=60.0)
                             if item is None:
                                 break
                             if isinstance(item, BaseException):
                                 raise item
-                            need = end - pos + 1
+                            need = slice_end - pos + 1
                             data = item if len(item) <= need else item[:need]
                             if data:
                                 pos += len(data)
                                 progressed = True
                                 stalled_retries = 0
                                 yield data
-                        if pos <= end:
-                            raise ConnectionError(f"Stream ended early at {pos}/{end + 1}")
-                        return
+                        if pos <= slice_end:
+                            raise ConnectionError(f"Stream slice ended early at {pos}/{slice_end + 1}")
+                        if pos > end:
+                            return
+                        continue
                     except RpcError as exc:
                         if exc.code == "method_not_found" or exc.status == 404 and "stream_push" in exc.message:
                             binary_disabled = True
@@ -1848,13 +1853,18 @@ class MacHubServer:
         resp.content_type = mime
         await resp.prepare(request)
 
+        gen = None
         try:
             if total > 0:
-                async for chunk in self.stream_peer_file_range(peer.peer_id, vpath, start, end):
+                gen = self.stream_peer_file_range(peer.peer_id, vpath, start, end)
+                async for chunk in gen:
                     await resp.write(chunk)
             await resp.write_eof()
         except (ClientConnectionResetError, ConnectionResetError, BrokenPipeError, ConnectionError):
             pass
+        finally:
+            if gen is not None:
+                await gen.aclose()
         return resp
 
     async def handle_peer_fs_thumbnail(self, request: web.Request) -> web.Response:

@@ -313,6 +313,54 @@ def test_binary_stream_push_security_resume_and_resumable_http_upload(tmp_path) 
             nf = await client.post("/api/stream/nonexistent-id", data=b"x", headers=hdr_a)
             assert nf.status == 404
 
+            # 3) Bounded binary slices (prevents multi-GB orphaned pushes on seek) & immediate cleanup on aclose()
+            slice_ranges: list[tuple[int, int]] = []
+
+            async def _slice_call(method: str, params=None, timeout: float = 30.0):
+                if method == "fs.read_chunk":
+                    import base64
+                    off = int(params["offset"])
+                    ln = int(params["length"])
+                    chunk_bytes = payload[off : off + ln]
+                    return {"data_b64": base64.b64encode(chunk_bytes).decode("ascii")}
+                assert method == "fs.stream_push"
+                sid = params["stream_id"]
+                s = int(params["start"])
+                e = int(params["end"])
+                slice_ranges.append((s, e))
+
+                async def _push_slice():
+                    await client.post(f"/api/stream/{sid}", data=payload[s : e + 1], headers=hdr_a)
+
+                asyncio.create_task(_push_slice())
+                return {"ok": True}
+
+            rpc_a.call = _slice_call  # type: ignore[method-assign]
+            sliced_received = bytearray()
+            async for chunk in hub.stream_peer_file_range(
+                peer_a.peer_id,
+                "internal/big.mkv",
+                0,
+                len(payload) - 1,
+                binary_slice_bytes=512 * 1024,
+            ):
+                sliced_received.extend(chunk)
+            assert len(slice_ranges) == 2
+            assert all((e - s + 1) <= 512 * 1024 for s, e in slice_ranges)
+            assert bytes(sliced_received) == payload
+
+            gen = hub.stream_peer_file_range(
+                peer_a.peer_id,
+                "internal/big.mkv",
+                0,
+                len(payload) - 1,
+                binary_slice_bytes=512 * 1024,
+            )
+            first_chunk = await gen.__anext__()
+            assert len(first_chunk) > 0
+            await gen.aclose()
+            assert not hub._pending_streams
+
     asyncio.run(_run())
 
 
