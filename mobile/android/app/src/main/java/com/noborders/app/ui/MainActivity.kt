@@ -81,6 +81,7 @@ import com.journeyapps.barcodescanner.ScanOptions
 import com.noborders.app.R
 import com.noborders.app.network.HybridConnectionManager
 import com.noborders.app.service.NoBordersForegroundService
+import com.noborders.app.storage.AccessPolicy
 import com.noborders.app.storage.NoBordersDocumentsProvider
 import com.noborders.app.ui.player.VlcPlayerActivity
 import kotlinx.coroutines.Dispatchers
@@ -537,20 +538,73 @@ fun NoBordersApp(
 
     var hasPerm by remember { mutableStateOf(hasAllFilesPermission()) }
     var batteryOk by remember { mutableStateOf(isBatteryOptimizationIgnored()) }
-    // 0 = Connect, 1 = Clipboard, 2 = Play
+    var notifOk by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var cameraOk by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    // 0 = Connect, 1 = Clipboard, 2 = Play, 3 = Settings
     var tab by remember { mutableIntStateOf(0) }
     var tabSwitchCount by remember { mutableIntStateOf(0) }
     var shareBusy by remember { mutableStateOf(false) }
+    var showInitialPermDialog by remember { mutableStateOf(false) }
+    var accessDialogTarget by remember { mutableStateOf<Pair<String?, String>?>(null) } // macId (null = default) to title
+    var recentTick by remember { mutableIntStateOf(0) }
 
-    val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    val multiPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notifOk = results[Manifest.permission.POST_NOTIFICATIONS]
+                ?: (ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
+        }
+        cameraOk = results[Manifest.permission.CAMERA]
+            ?: (ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+        hasPerm = hasAllFilesPermission()
+    }
+
+    val requestAllRuntimePermissions: () -> Unit = {
+        val perms = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                perms.add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_MEDIA_IMAGES) != PackageManager.PERMISSION_GRANTED) {
+                perms.add(Manifest.permission.READ_MEDIA_IMAGES)
+            }
+            if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_MEDIA_VIDEO) != PackageManager.PERMISSION_GRANTED) {
+                perms.add(Manifest.permission.READ_MEDIA_VIDEO)
+            }
+            if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_MEDIA_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                perms.add(Manifest.permission.READ_MEDIA_AUDIO)
+            }
+        } else if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            perms.add(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            perms.add(Manifest.permission.CAMERA)
+        }
+        if (perms.isNotEmpty()) {
+            multiPermLauncher.launch(perms.toTypedArray())
+        }
+    }
 
     LaunchedEffect(Unit) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                ctx,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        if (manager.shouldPromptInitialPermissions()) {
+            manager.markInitialPermissionsPrompted()
+            requestAllRuntimePermissions()
+            if (!hasAllFilesPermission() || !isBatteryOptimizationIgnored()) {
+                showInitialPermDialog = true
+            }
+        } else {
+            hasPerm = hasAllFilesPermission()
+            batteryOk = isBatteryOptimizationIgnored()
         }
     }
 
@@ -573,6 +627,10 @@ fun NoBordersApp(
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasPerm = hasAllFilesPermission()
                 batteryOk = isBatteryOptimizationIgnored()
+                cameraOk = ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    notifOk = ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+                }
                 if (manager.isPaired()) ensureServiceRunning()
                 manager.refreshInstallPermissionState()
                 manager.checkForAppUpdateIfStale()
@@ -722,7 +780,82 @@ fun NoBordersApp(
         )
     }
 
-    val hasOverlayModal = showUpdateDialog
+    if (showInitialPermDialog) {
+        AlertDialog(
+            onDismissRequest = { showInitialPermDialog = false },
+            containerColor = NbIvory,
+            titleContentColor = NbInk,
+            textContentColor = NbInk,
+            title = { Text("Grant Permissions Once", fontWeight = FontWeight.Bold, fontSize = 18.sp) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Enable shareable folder access and background sync up front so connected computers never interrupt you with prompts.",
+                        fontSize = 13.5.sp,
+                        color = NbMuted
+                    )
+                    if (!hasPerm) {
+                        Button(
+                            onClick = requestAllFilesPermission,
+                            shape = RoundedCornerShape(9.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = NbBrown, contentColor = NbWhite),
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Allow All Files Access") }
+                    } else {
+                        Text("✓ All Files Access granted", fontSize = 13.sp, color = NbOk)
+                    }
+                    if (!batteryOk) {
+                        OutlinedButton(
+                            onClick = requestIgnoreBatteryOptimization,
+                            shape = RoundedCornerShape(9.dp),
+                            border = BorderStroke(1.dp, NbBrown),
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Allow Unrestricted Battery", color = NbBrown) }
+                    } else {
+                        Text("✓ Unrestricted Battery granted", fontSize = 13.sp, color = NbOk)
+                    }
+                    if (!notifOk || !cameraOk) {
+                        OutlinedButton(
+                            onClick = requestAllRuntimePermissions,
+                            shape = RoundedCornerShape(9.dp),
+                            border = BorderStroke(1.dp, NbBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Allow Notifications & Camera", color = NbInk) }
+                    } else {
+                        Text("✓ Notifications & Camera granted", fontSize = 13.sp, color = NbOk)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { showInitialPermDialog = false },
+                    colors = ButtonDefaults.buttonColors(containerColor = NbObsidian, contentColor = NbWhite)
+                ) { Text("Done") }
+            }
+        )
+    }
+
+    accessDialogTarget?.let { (targetMacId, dialogTitle) ->
+        val initialPolicy = remember(targetMacId) {
+            if (targetMacId == null) manager.getDefaultAccessPolicy()
+            else manager.getHostAccessPolicy(targetMacId)
+        }
+        AccessControlDropdownDialog(
+            title = dialogTitle,
+            initialPolicy = initialPolicy,
+            loadChildren = { path -> manager.listShareableEntries(path) },
+            onDismiss = { accessDialogTarget = null },
+            onSave = { nextPolicy ->
+                if (targetMacId == null) manager.setDefaultAccessPolicy(nextPolicy)
+                else manager.setHostAccessPolicy(targetMacId, nextPolicy)
+                recentTick++
+                accessDialogTarget = null
+                Toast.makeText(ctx, "Access updated: ${nextPolicy.summaryText()}", Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
+
+    val hasOverlayModal = showUpdateDialog || showInitialPermDialog || accessDialogTarget != null
     val focusScale by animateFloatAsState(
         targetValue = if (hasOverlayModal) 0.975f else 1f,
         animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
@@ -877,6 +1010,13 @@ fun NoBordersApp(
                     onClick = { selectTab(2) },
                     label = { Text("Play") },
                     icon = { Icon(painterResource(R.drawable.ic_play), contentDescription = "Play", modifier = Modifier.size(20.dp)) },
+                    colors = navColors
+                )
+                NavigationBarItem(
+                    selected = tab == 3,
+                    onClick = { selectTab(3) },
+                    label = { Text("Settings") },
+                    icon = { Text("⚙", fontSize = 17.sp) },
                     colors = navColors
                 )
             }
@@ -1163,12 +1303,12 @@ fun NoBordersApp(
                                     }
                                 }
 
-                                // Permission cards (technical setup stays in Connect)
-                                if (!hasPerm) {
+                                // Compact banner if permissions are missing — full controls live in Settings
+                                if (!hasPerm || !batteryOk) {
                                     Surface(
                                         shape = RoundedCornerShape(12.dp),
                                         color = NbWhite,
-                                        border = BorderStroke(1.dp, NbBorder),
+                                        border = BorderStroke(1.dp, NbBrown),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Row(
@@ -1177,58 +1317,19 @@ fun NoBordersApp(
                                             horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
                                             Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                                                Text("Storage access required", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = NbInk)
-                                                Text("Needed to share phone files", fontSize = 12.sp, color = NbMuted)
-                                            }
-                                            Button(
-                                                onClick = requestAllFilesPermission,
-                                                shape = RoundedCornerShape(9.dp),
-                                                colors = ButtonDefaults.buttonColors(containerColor = NbBrown, contentColor = NbWhite),
-                                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
-                                            ) { Text("Allow") }
-                                        }
-                                    }
-                                }
-
-                                if (!batteryOk && connState.paired) {
-                                    Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = NbWhite,
-                                        border = BorderStroke(1.dp, NbBrown),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Column {
+                                                Text("Finish permissions setup", fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp, color = NbInk)
                                                 Text(
-                                                    "Keep connected in other apps & sleep",
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    fontSize = 14.sp,
-                                                    color = NbInk
-                                                )
-                                                Text(
-                                                    "Allow Unrestricted battery / background power (especially on vivo, iQOO, Xiaomi, Oppo & OnePlus) so switching apps doesn't drop the link.",
-                                                    fontSize = 12.sp,
+                                                    if (!hasPerm) "All Files Access needed to share phone folders" else "Unrestricted battery keeps sync alive",
+                                                    fontSize = 11.5.sp,
                                                     color = NbMuted
                                                 )
                                             }
-                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                Button(
-                                                    onClick = requestIgnoreBatteryOptimization,
-                                                    shape = RoundedCornerShape(9.dp),
-                                                    colors = ButtonDefaults.buttonColors(containerColor = NbObsidian, contentColor = NbWhite),
-                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                                                ) { Text("Allow Unrestricted") }
-                                                OutlinedButton(
-                                                    onClick = { openAppBatteryDetails(ctx) },
-                                                    shape = RoundedCornerShape(9.dp),
-                                                    border = BorderStroke(1.dp, NbBorder),
-                                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = NbBrown),
-                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                                                ) { Text("App Battery") }
-                                            }
+                                            Button(
+                                                onClick = { selectTab(3) },
+                                                shape = RoundedCornerShape(9.dp),
+                                                colors = ButtonDefaults.buttonColors(containerColor = NbBrown, contentColor = NbWhite),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                            ) { Text("Settings", fontSize = 12.sp) }
                                         }
                                     }
                                 }
@@ -1300,6 +1401,16 @@ fun NoBordersApp(
                                                             fontSize = 11.5.sp,
                                                             color = NbMuted
                                                         )
+                                                    }
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            accessDialogTarget = host.macId to "Access for ${host.macName.ifBlank { host.macId }}"
+                                                        },
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        border = BorderStroke(1.dp, NbBorder),
+                                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                                    ) {
+                                                        Text("Access ▾", fontSize = 11.5.sp, color = NbInk)
                                                     }
                                                     TextButton(
                                                         onClick = {
@@ -1428,169 +1539,6 @@ fun NoBordersApp(
 
                                         if (pairMsg.isNotEmpty()) {
                                             Text(pairMsg, color = NbMuted, fontSize = 13.sp)
-                                        }
-                                    }
-                                }
-
-                                // App Updates card with proper prominent Check for Updates button
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = NbWhite,
-                                    border = BorderStroke(1.dp, NbBorder),
-                                    modifier = Modifier.fillMaxWidth().animateContentSize(
-                                        spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
-                                    )
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(14.dp),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        val latestVer = updateState.latestVersion?.takeIf { it.isNotBlank() }
-                                        val updateErr = updateState.errorMessage?.takeIf { it.isNotBlank() }
-                                        val updateStatus = updateState.statusMessage?.takeIf { it.isNotBlank() }
-
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    "App Updates",
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    fontSize = 15.sp,
-                                                    color = NbInk
-                                                )
-                                                Text(
-                                                    "Installed: v${updateState.currentVersion} (build ${updateState.currentVersionCode})",
-                                                    fontSize = 12.sp,
-                                                    color = NbMuted
-                                                )
-                                            }
-                                            if (updateState.updateAvailable && latestVer != null) {
-                                                val isSkipped = updateState.skippedVersion.equals(latestVer, ignoreCase = true)
-                                                Surface(
-                                                    onClick = { manager.openUpdatePrompt() },
-                                                    shape = RoundedCornerShape(7.dp),
-                                                    color = NbBrownSoft,
-                                                    border = BorderStroke(1.dp, NbBorder)
-                                                ) {
-                                                    Text(
-                                                        if (isSkipped) "v$latestVer (skipped)" else "v$latestVer",
-                                                        fontSize = 11.sp,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        color = NbBrown,
-                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
-
-                                        if (updateState.downloading) {
-                                            if (updateState.progress > 0f) {
-                                                LinearProgressIndicator(
-                                                    progress = { updateState.progress },
-                                                    color = NbBrown,
-                                                    trackColor = NbLinen,
-                                                    modifier = Modifier.fillMaxWidth()
-                                                )
-                                                Text(
-                                                    "Downloading update… ${(updateState.progress * 100).toInt()}%",
-                                                    fontSize = 12.sp,
-                                                    color = NbMuted
-                                                )
-                                            } else {
-                                                LinearProgressIndicator(
-                                                    color = NbBrown,
-                                                    trackColor = NbLinen,
-                                                    modifier = Modifier.fillMaxWidth()
-                                                )
-                                                Text(
-                                                    updateStatus ?: "Downloading update…",
-                                                    fontSize = 12.sp,
-                                                    color = NbMuted
-                                                )
-                                            }
-                                        } else if (updateErr != null) {
-                                            Text(updateErr, fontSize = 12.5.sp, color = NbDanger)
-                                        } else if (updateStatus != null) {
-                                            Text(updateStatus, fontSize = 12.5.sp, color = NbMuted)
-                                        }
-
-                                        when {
-                                            updateState.readyApkPath != null -> {
-                                                Button(
-                                                    onClick = { manager.installDownloadedApk(ctx) },
-                                                    shape = RoundedCornerShape(10.dp),
-                                                    colors = ButtonDefaults.buttonColors(
-                                                        containerColor = NbBrown,
-                                                        contentColor = NbWhite
-                                                    ),
-                                                    modifier = Modifier.fillMaxWidth().height(48.dp)
-                                                ) {
-                                                    Text(
-                                                        "Install Downloaded APK",
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        fontSize = 14.sp
-                                                    )
-                                                }
-                                            }
-                                            updateState.downloading -> {
-                                                Button(
-                                                    onClick = {},
-                                                    enabled = false,
-                                                    shape = RoundedCornerShape(10.dp),
-                                                    modifier = Modifier.fillMaxWidth().height(48.dp)
-                                                ) {
-                                                    Text("Downloading…", fontSize = 14.sp)
-                                                }
-                                            }
-                                            updateState.updateAvailable -> {
-                                                Button(
-                                                    onClick = {
-                                                        scope.launch { manager.downloadAndInstallUpdate(ctx) }
-                                                    },
-                                                    shape = RoundedCornerShape(10.dp),
-                                                    colors = ButtonDefaults.buttonColors(
-                                                        containerColor = NbBrown,
-                                                        contentColor = NbWhite
-                                                    ),
-                                                    modifier = Modifier.fillMaxWidth().height(48.dp)
-                                                ) {
-                                                    Text(
-                                                        if (latestVer != null) "Update to v$latestVer" else "Update App",
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        fontSize = 14.sp
-                                                    )
-                                                }
-                                            }
-                                        }
-
-                                        if (!updateState.downloading) {
-                                            Button(
-                                                onClick = runManualUpdateCheck,
-                                                enabled = !updateState.checking,
-                                                shape = RoundedCornerShape(10.dp),
-                                                colors = ButtonDefaults.buttonColors(
-                                                    containerColor = NbObsidian,
-                                                    contentColor = NbWhite,
-                                                    disabledContainerColor = NbLinen,
-                                                    disabledContentColor = NbMuted
-                                                ),
-                                                modifier = Modifier.fillMaxWidth().height(48.dp)
-                                            ) {
-                                                Icon(
-                                                    painter = painterResource(R.drawable.ic_refresh),
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                                Spacer(Modifier.width(8.dp))
-                                                Text(
-                                                    if (updateState.checking) "Checking for Updates…" else "Check for Updates",
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    fontSize = 14.sp
-                                                )
-                                            }
                                         }
                                     }
                                 }
@@ -1870,9 +1818,308 @@ fun NoBordersApp(
                                 }
                             }
                         }
+
+                        // 4. SETTINGS: Recently Used, Permissions, Access Control, Device Name & Updates
+                        3 -> {
+                            val recentItems = remember(recentTick) { manager.getRecentOptions() }
+                            var nameDraft by remember { mutableStateOf(manager.getDeviceName()) }
+                            val defaultPol = remember(recentTick) { manager.getDefaultAccessPolicy() }
+
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                            ) {
+                                if (recentItems.isNotEmpty()) {
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = NbWhite,
+                                        border = BorderStroke(1.dp, NbBorder),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Text("Recently Used", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = NbInk)
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                for (item in recentItems.take(3)) {
+                                                    Surface(
+                                                        onClick = {
+                                                            when (item) {
+                                                                "Default File Access" -> accessDialogTarget = null to "Default Access for New Hosts"
+                                                                "Grant All Permissions" -> {
+                                                                    requestAllRuntimePermissions()
+                                                                    showInitialPermDialog = true
+                                                                }
+                                                                "Check for Updates" -> runManualUpdateCheck()
+                                                                else -> Toast.makeText(ctx, item, Toast.LENGTH_SHORT).show()
+                                                            }
+                                                        },
+                                                        shape = RoundedCornerShape(999.dp),
+                                                        color = NbBrownSoft,
+                                                        border = BorderStroke(1.dp, NbBorder)
+                                                    ) {
+                                                        Text(
+                                                            item,
+                                                            fontSize = 11.5.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = NbBrown,
+                                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = NbWhite,
+                                    border = BorderStroke(1.dp, NbBorder),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Text("Android Setup & Permissions", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = NbInk)
+                                        Text(
+                                            "Files: ${if (hasPerm) "Allowed" else "Needed"} · Battery: ${if (batteryOk) "Unrestricted" else "Optimized"} · Notifications: ${if (notifOk) "Allowed" else "Ask"} · Camera: ${if (cameraOk) "Allowed" else "Ask"}",
+                                            fontSize = 12.sp,
+                                            color = NbMuted
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Button(
+                                                onClick = {
+                                                    manager.recordRecentOption("Grant All Permissions")
+                                                    recentTick++
+                                                    requestAllRuntimePermissions()
+                                                    showInitialPermDialog = true
+                                                },
+                                                shape = RoundedCornerShape(9.dp),
+                                                colors = ButtonDefaults.buttonColors(containerColor = NbBrown, contentColor = NbWhite),
+                                                modifier = Modifier.weight(1f)
+                                            ) { Text("Grant All") }
+                                            OutlinedButton(
+                                                onClick = { openAppBatteryDetails(ctx) },
+                                                shape = RoundedCornerShape(9.dp),
+                                                border = BorderStroke(1.dp, NbBorder),
+                                                modifier = Modifier.weight(1f)
+                                            ) { Text("App Battery", color = NbInk) }
+                                        }
+                                    }
+                                }
+
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = NbWhite,
+                                    border = BorderStroke(1.dp, NbBorder),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Text("File Access Control", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = NbInk)
+                                        Text(
+                                            "Default access for computers: ${defaultPol.summaryText()}",
+                                            fontSize = 12.5.sp,
+                                            color = NbMuted
+                                        )
+                                        Button(
+                                            onClick = { accessDialogTarget = null to "Default Access for Computers" },
+                                            shape = RoundedCornerShape(9.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = NbObsidian, contentColor = NbWhite),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) { Text("Default Shared Folders & Files ▾") }
+                                    }
+                                }
+
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = NbWhite,
+                                    border = BorderStroke(1.dp, NbBorder),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text("Phone Display Name", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = NbInk)
+                                        OutlinedTextField(
+                                            value = nameDraft,
+                                            onValueChange = { nameDraft = it },
+                                            singleLine = true,
+                                            shape = RoundedCornerShape(9.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        Button(
+                                            onClick = {
+                                                manager.setDeviceName(nameDraft)
+                                                recentTick++
+                                                Toast.makeText(ctx, "Saved phone name", Toast.LENGTH_SHORT).show()
+                                            },
+                                            shape = RoundedCornerShape(9.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = NbBrown, contentColor = NbWhite),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) { Text("Save Name") }
+                                    }
+                                }
+
+                                // App Updates card
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = NbWhite,
+                                    border = BorderStroke(1.dp, NbBorder),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        val latestVer = updateState.latestVersion?.takeIf { it.isNotBlank() }
+                                        Text("App Updates · v${updateState.currentVersion}", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = NbInk)
+                                        updateState.errorMessage?.takeIf { it.isNotBlank() }?.let {
+                                            Text(it, fontSize = 12.sp, color = NbDanger)
+                                        } ?: updateState.statusMessage?.takeIf { it.isNotBlank() }?.let {
+                                            Text(it, fontSize = 12.sp, color = NbMuted)
+                                        }
+                                        if (updateState.updateAvailable && !updateState.downloading) {
+                                            Button(
+                                                onClick = {
+                                                    if (updateState.readyApkPath != null) manager.installDownloadedApk(ctx)
+                                                    else scope.launch { manager.downloadAndInstallUpdate(ctx) }
+                                                },
+                                                shape = RoundedCornerShape(10.dp),
+                                                colors = ButtonDefaults.buttonColors(containerColor = NbBrown, contentColor = NbWhite),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) { Text(if (updateState.readyApkPath != null) "Install APK" else "Update to v${latestVer ?: ""}") }
+                                        }
+                                        Button(
+                                            onClick = {
+                                                manager.recordRecentOption("Check for Updates")
+                                                recentTick++
+                                                runManualUpdateCheck()
+                                            },
+                                            enabled = !updateState.checking && !updateState.downloading,
+                                            shape = RoundedCornerShape(10.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = NbObsidian, contentColor = NbWhite),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) { Text(if (updateState.checking) "Checking…" else "Check for Updates") }
+                                    }
+                                }
+                                Spacer(Modifier.height(6.dp))
+                            }
+                        }
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun AccessControlDropdownDialog(
+    title: String,
+    initialPolicy: AccessPolicy,
+    loadChildren: (String) -> List<Triple<String, String, Boolean>>,
+    onDismiss: () -> Unit,
+    onSave: (AccessPolicy) -> Unit
+) {
+    var draft by remember { mutableStateOf(initialPolicy) }
+    var expanded by remember { mutableStateOf(setOf<String>()) }
+    val rootEntries = remember { loadChildren("") }
+    val allRootIds = remember(rootEntries) { rootEntries.map { it.second } }
+    val childrenCache = remember { mutableStateMapOf<String, List<Triple<String, String, Boolean>>>() }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = NbIvory,
+        titleContentColor = NbInk,
+        textContentColor = NbInk,
+        title = { Text(title, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { draft = AccessPolicy(null, null, emptyList()) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) { Text("Allow All", fontSize = 12.sp, color = NbInk) }
+                    OutlinedButton(
+                        onClick = { draft = AccessPolicy(emptyList(), emptyList(), emptyList()) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) { Text("Block All", fontSize = 12.sp, color = NbDanger) }
+                }
+                val flatRows = mutableListOf<Triple<Triple<String, String, Boolean>, Int, Boolean>>()
+                fun addKids(parent: String, depth: Int) {
+                    val kids = childrenCache[parent] ?: return
+                    for (k in kids) {
+                        flatRows.add(Triple(k, depth, false))
+                        if (k.third && k.second in expanded) addKids(k.second, depth + 1)
+                    }
+                }
+                for (r in rootEntries) {
+                    flatRows.add(Triple(r, 0, true))
+                    if (r.third && r.second in expanded) addKids(r.second, 1)
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 300.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(NbWhite)
+                        .verticalScroll(rememberScrollState())
+                        .padding(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    for ((entry, depth, isRoot) in flatRows) {
+                        val (name, vp, isDir) = entry
+                        val allowed = draft.isPathAllowed(vp)
+                        val partial = isDir && allowed && draft.hasDeniedDescendant(vp)
+                        val mark = when {
+                            partial -> "◐"
+                            allowed -> "☑"
+                            else -> "☐"
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = (depth * 14).dp, top = 3.dp, bottom = 3.dp)
+                        ) {
+                            if (isDir) {
+                                Text(
+                                    if (vp in expanded) "▾" else "▸",
+                                    fontSize = 14.sp,
+                                    color = NbMuted,
+                                    modifier = Modifier
+                                        .width(22.dp)
+                                        .clickable {
+                                            if (vp in expanded) expanded = expanded - vp
+                                            else {
+                                                if (vp !in childrenCache) childrenCache[vp] = loadChildren(vp)
+                                                expanded = expanded + vp
+                                            }
+                                        }
+                                )
+                            } else {
+                                Spacer(Modifier.width(22.dp))
+                            }
+                            Text(
+                                "$mark  $name",
+                                fontSize = 13.sp,
+                                fontWeight = if (isRoot) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (allowed) NbInk else NbMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { draft = draft.toggle(vp, isRoot, allRootIds) }
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel", color = NbMuted) }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(draft) },
+                colors = ButtonDefaults.buttonColors(containerColor = NbBrown, contentColor = NbWhite)
+            ) { Text("Save") }
+        }
+    )
 }

@@ -86,6 +86,9 @@ struct ContentView: View {
     @State private var showingScanner = false
     @State private var pairMessage = ""
     @State private var altStoreFallbackNotice: String? = nil
+    @State private var accessTarget: (macId: String?, title: String)? = nil
+    @State private var showingAccessSheet = false
+    @State private var deviceNameDraft = ""
 
     private var displayedEntries: [[String: Any]] {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -105,6 +108,28 @@ struct ContentView: View {
 
             connectTab
                 .tabItem { Label("Connect", systemImage: "qrcode.viewfinder") }
+
+            settingsTab
+                .tabItem { Label("Settings", systemImage: "gearshape.fill") }
+        }
+        .sheet(isPresented: $showingAccessSheet) {
+            let target = accessTarget
+            IOSAccessControlSheet(
+                title: target?.title ?? "Shared Folders & Files",
+                initialPolicy: target?.macId.map { manager.storageHandler.getHostPolicy(macId: $0) } ?? manager.storageHandler.getDefaultPolicy(),
+                loadChildren: { path in manager.storageHandler.listDirUnfiltered(vpath: path) },
+                onSave: { nextPol in
+                    if let id = target?.macId {
+                        manager.storageHandler.setHostPolicy(macId: id, policy: nextPol)
+                        manager.recordRecentOption("Device File Access")
+                    } else {
+                        manager.storageHandler.setDefaultPolicy(nextPol)
+                        manager.recordRecentOption("Default File Access")
+                    }
+                    showingAccessSheet = false
+                },
+                onCancel: { showingAccessSheet = false }
+            )
         }
         .tint(Color.nbBrown)
         .alert("Error", isPresented: Binding(get: { actionError != nil }, set: { if !$0 { actionError = nil } })) {
@@ -502,8 +527,15 @@ struct ContentView: View {
                         Label("Add iPhone Folder (Files App)", systemImage: "folder.badge.plus")
                             .foregroundStyle(Color.nbBrown)
                     }
+                    Button {
+                        accessTarget = (nil, "Default Shared Folders & Files")
+                        showingAccessSheet = true
+                    } label: {
+                        Label("Control Folder & File Access ▾", systemImage: "checklist")
+                            .foregroundStyle(Color.nbInk)
+                    }
                 } footer: {
-                    Text("All files inside shared folders are accessible over end-to-end encrypted NoBorders from your paired Mac or Windows PC.")
+                    Text("Choose which folders and individual files paired computers can access over end-to-end encrypted NoBorders.")
                 }
             }
             .scrollContentBackground(.hidden)
@@ -740,6 +772,14 @@ struct ContentView: View {
                                 }
                                 .buttonStyle(.plain)
 
+                                Button("Access ▾") {
+                                    accessTarget = (host.macId, "Access for \(host.macName)")
+                                    showingAccessSheet = true
+                                }
+                                .buttonStyle(.borderless)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.nbBrown)
+
                                 Button("Unlink", role: .destructive) {
                                     let wasActive = (host.macId == manager.activeMacId)
                                     manager.unpair(macId: host.macId)
@@ -837,6 +877,110 @@ struct ContentView: View {
                 } header: {
                     Text("Computers on Same Wi-Fi")
                 }
+            }
+            .scrollContentBackground(.hidden)
+            .background(Color.nbIvory)
+            .navigationTitle("Connect")
+            .sheet(isPresented: $showingScanner) {
+                QRScannerView { scanned in
+                    pairMessage = "Connecting via QR…"
+                    Task {
+                        do {
+                            try await manager.pairWithQrText(scanned)
+                            pairMessage = "Paired successfully"
+                        } catch {
+                            pairMessage = error.localizedDescription
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Tab 5: Settings
+
+    private var settingsTab: some View {
+        NavigationStack {
+            Form {
+                if !manager.recentOptions.isEmpty {
+                    Section("Recently Used") {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(manager.recentOptions.prefix(6), id: \.self) { label in
+                                    Button(label) {
+                                        switch label {
+                                        case "Default File Access":
+                                            accessTarget = (nil, "Default Shared Folders & Files")
+                                            showingAccessSheet = true
+                                        case "Grant All Permissions":
+                                            Task { await manager.requestAllPermissionsUpfrontIfNeeded(force: true) }
+                                        case "Check for Updates":
+                                            Task { await manager.checkForAppUpdate(userInitiated: true) }
+                                        default:
+                                            break
+                                        }
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .tint(Color.nbBrown)
+                                    .font(.caption.weight(.semibold))
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                }
+
+                Section("iPhone Setup & Permissions") {
+                    ForEach(["Photos", "Camera", "Notifications", "Files"], id: \.self) { key in
+                        HStack {
+                            Text(key).foregroundStyle(Color.nbInk)
+                            Spacer()
+                            Text(manager.permissionStatuses[key] ?? "Unknown")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle((manager.permissionStatuses[key] == "Allowed") ? Color.nbGreen : Color.nbMuted)
+                        }
+                    }
+                    Button {
+                        Task { await manager.requestAllPermissionsUpfrontIfNeeded(force: true) }
+                    } label: {
+                        Label("Grant All Permissions", systemImage: "checkmark.shield")
+                            .foregroundStyle(Color.nbBrown)
+                    }
+                    Button {
+                        showingFolderPicker = true
+                    } label: {
+                        Label("Add Shared Folder (Files App)", systemImage: "folder.badge.plus")
+                            .foregroundStyle(Color.nbInk)
+                    }
+                    Button {
+                        accessTarget = (nil, "Default Shared Folders & Files")
+                        showingAccessSheet = true
+                    } label: {
+                        HStack {
+                            Label("Default Shared Access ▾", systemImage: "checklist")
+                                .foregroundStyle(Color.nbInk)
+                            Spacer()
+                            Text(manager.storageHandler.getDefaultPolicy().summaryText)
+                                .font(.caption)
+                                .foregroundStyle(Color.nbMuted)
+                        }
+                    }
+                }
+
+                Section("Device Identity") {
+                    TextField("iPhone Display Name", text: $deviceNameDraft)
+                        .onAppear { deviceNameDraft = manager.effectiveDeviceName }
+                    Button("Save Device Name") {
+                        manager.saveCustomDeviceName(deviceNameDraft)
+                    }
+                    .foregroundStyle(Color.nbBrown)
+                    if manager.isPaired {
+                        Button("Reconnect Now") {
+                            manager.reconnectNow()
+                        }
+                        .foregroundStyle(Color.nbInk)
+                    }
+                }
 
                 Section {
                     HStack {
@@ -894,6 +1038,7 @@ struct ContentView: View {
 
                     Button {
                         altStoreFallbackNotice = nil
+                        manager.recordRecentOption("Check for Updates")
                         Task { await manager.checkForAppUpdate(userInitiated: true) }
                     } label: {
                         HStack {
@@ -920,20 +1065,8 @@ struct ContentView: View {
             }
             .scrollContentBackground(.hidden)
             .background(Color.nbIvory)
-            .navigationTitle("Connect")
-            .sheet(isPresented: $showingScanner) {
-                QRScannerView { scanned in
-                    pairMessage = "Connecting via QR…"
-                    Task {
-                        do {
-                            try await manager.pairWithQrText(scanned)
-                            pairMessage = "Paired successfully"
-                        } catch {
-                            pairMessage = error.localizedDescription
-                        }
-                    }
-                }
-            }
+            .navigationTitle("Settings")
+            .onAppear { manager.refreshPermissionStatuses() }
         }
     }
 
@@ -1336,6 +1469,129 @@ struct FolderPicker: UIViewControllerRepresentable {
         init(onPick: @escaping (URL) -> Void) { self.onPick = onPick }
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
             if let first = urls.first { onPick(first) }
+        }
+    }
+}
+
+private struct IOSAccessControlSheet: View {
+    let title: String
+    let initialPolicy: IOSAccessPolicy
+    let loadChildren: (String) -> [(name: String, path: String, isDir: Bool)]
+    let onSave: (IOSAccessPolicy) -> Void
+    let onCancel: () -> Void
+
+    @State private var draft: IOSAccessPolicy
+    @State private var expanded: Set<String> = []
+    @State private var childrenByPath: [String: [(name: String, path: String, isDir: Bool)]] = [:]
+
+    init(
+        title: String,
+        initialPolicy: IOSAccessPolicy,
+        loadChildren: @escaping (String) -> [(name: String, path: String, isDir: Bool)],
+        onSave: @escaping (IOSAccessPolicy) -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        self.title = title
+        self.initialPolicy = initialPolicy
+        self.loadChildren = loadChildren
+        self.onSave = onSave
+        self.onCancel = onCancel
+        _draft = State(initialValue: initialPolicy)
+    }
+
+    private var rootEntries: [(name: String, path: String, isDir: Bool)] {
+        loadChildren("")
+    }
+
+    private var flatRows: [(item: (name: String, path: String, isDir: Bool), depth: Int, isRoot: Bool)] {
+        var rows: [((name: String, path: String, isDir: Bool), Int, Bool)] = []
+        func appendKids(_ parent: String, depth: Int) {
+            for kid in (childrenByPath[parent] ?? []) {
+                rows.append((kid, depth, false))
+                if kid.isDir && expanded.contains(kid.path) {
+                    appendKids(kid.path, depth: depth + 1)
+                }
+            }
+        }
+        for r in rootEntries {
+            rows.append((r, 0, true))
+            if r.isDir && expanded.contains(r.path) {
+                appendKids(r.path, depth: 1)
+            }
+        }
+        return rows
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack(spacing: 12) {
+                        Button("Allow All") {
+                            draft = IOSAccessPolicy(allowedRoots: nil, allowedPaths: nil, deniedPaths: [])
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(Color.nbInk)
+                        Button("Block All") {
+                            draft = IOSAccessPolicy(allowedRoots: [], allowedPaths: [], deniedPaths: [])
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.red)
+                    }
+                }
+                Section("Folders & Files") {
+                    let allRootIds = rootEntries.map { $0.path }
+                    ForEach(Array(flatRows.enumerated()), id: \.offset) { _, row in
+                        let allowed = draft.isPathAllowed(row.item.path)
+                        let partial = row.item.isDir && allowed && draft.hasDeniedDescendant(under: row.item.path)
+                        HStack(spacing: 8) {
+                            Spacer().frame(width: CGFloat(row.depth) * 14)
+                            if row.item.isDir {
+                                Button {
+                                    if expanded.contains(row.item.path) {
+                                        expanded.remove(row.item.path)
+                                    } else {
+                                        if childrenByPath[row.item.path] == nil {
+                                            childrenByPath[row.item.path] = loadChildren(row.item.path)
+                                        }
+                                        expanded.insert(row.item.path)
+                                    }
+                                } label: {
+                                    Image(systemName: expanded.contains(row.item.path) ? "chevron.down" : "chevron.right")
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(Color.nbMuted)
+                                        .frame(width: 18)
+                                }
+                                .buttonStyle(.plain)
+                            } else {
+                                Spacer().frame(width: 18)
+                            }
+                            Button {
+                                draft = draft.toggle(vpath: row.item.path, isRoot: row.isRoot, allRootIds: allRootIds)
+                            } label: {
+                                Image(systemName: partial ? "minus.square.fill" : (allowed ? "checkmark.square.fill" : "square"))
+                                    .foregroundStyle(partial || allowed ? Color.nbBrown : Color.nbMuted)
+                            }
+                            .buttonStyle(.plain)
+                            Text(row.item.name)
+                                .font(row.isRoot ? .body.weight(.semibold) : .body)
+                                .foregroundStyle(allowed ? Color.nbInk : Color.nbMuted)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { onCancel() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") { onSave(draft) }
+                        .fontWeight(.semibold)
+                }
+            }
         }
     }
 }

@@ -29,6 +29,7 @@ import android.util.LruCache
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.noborders.app.crypto.CryptoManager
+import com.noborders.app.storage.AccessPolicy
 import com.noborders.app.storage.NoBordersDocumentsProvider
 import com.noborders.app.storage.StorageRpcException
 import com.noborders.app.storage.StorageRpcHandler
@@ -145,6 +146,9 @@ class HybridConnectionManager private constructor(private val context: Context) 
         private const val KEY_SAVED_HOSTS = "saved_hosts_json"
         private const val KEY_ACTIVE_MAC_ID = "active_mac_id"
         private const val KEY_DEVICE_ID = "device_id"
+        private const val KEY_DEVICE_NAME = "custom_device_name"
+        private const val KEY_RECENT_OPTIONS = "recent_options_json"
+        private const val KEY_DID_PROMPT_PERMS = "did_prompt_initial_permissions_v1"
         private const val CHUNK_SIZE = 524_288
         private const val SLIDING_CONCURRENCY = 2
         private const val CHUNK_RPC_CONCURRENCY = 2
@@ -256,6 +260,90 @@ class HybridConnectionManager private constructor(private val context: Context) 
     private val transferPrefs = context.getSharedPreferences("noborders_transfers", Context.MODE_PRIVATE)
     private val keyPair = CryptoManager.loadOrCreateKeyPair(context)
     private val storageHandler = StorageRpcHandler(context)
+
+    fun getDefaultAccessPolicy(): AccessPolicy = storageHandler.getDefaultPolicy()
+    fun setDefaultAccessPolicy(policy: AccessPolicy) {
+        storageHandler.setDefaultPolicy(policy)
+        recordRecentOption("Default File Access")
+    }
+    fun getHostAccessPolicy(macId: String): AccessPolicy = storageHandler.getHostPolicy(macId)
+    fun setHostAccessPolicy(macId: String, policy: AccessPolicy) {
+        storageHandler.setHostPolicy(macId, policy)
+        recordRecentOption("Device File Access")
+    }
+    fun listShareableEntries(vpath: String): List<Triple<String, String, Boolean>> = storageHandler.listDirUnfiltered(vpath)
+
+    fun getDeviceName(): String {
+        return prefs.getString(KEY_DEVICE_NAME, null)?.trim()?.takeIf { it.isNotBlank() }
+            ?: (Build.MODEL ?: "Android Phone")
+    }
+
+    fun setDeviceName(name: String) {
+        val clean = name.trim()
+        prefs.edit().putString(KEY_DEVICE_NAME, clean).apply()
+        if (clean.isNotBlank()) recordRecentOption("Device Name")
+    }
+
+    fun getRecentOptions(): List<String> {
+        return runCatching {
+            val arr = JSONArray(prefs.getString(KEY_RECENT_OPTIONS, "[]") ?: "[]")
+            (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }.take(8)
+        }.getOrDefault(emptyList())
+    }
+
+    fun recordRecentOption(label: String) {
+        val clean = label.trim()
+        if (clean.isEmpty()) return
+        val next = (listOf(clean) + getRecentOptions().filterNot { it == clean }).take(8)
+        prefs.edit().putString(KEY_RECENT_OPTIONS, JSONArray(next).toString()).apply()
+    }
+
+    fun shouldPromptInitialPermissions(): Boolean = !prefs.getBoolean(KEY_DID_PROMPT_PERMS, false)
+    fun markInitialPermissionsPrompted() {
+        prefs.edit().putBoolean(KEY_DID_PROMPT_PERMS, true).apply()
+    }
+
+    private fun computeHardwareId(): String {
+        return try {
+            val aid = Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID).orEmpty().trim()
+            if (aid.isBlank() || aid == "9774d56d682e549c") return ""
+            val digest = MessageDigest.getInstance("SHA-256").digest("android:$aid".toByteArray(Charsets.UTF_8))
+            digest.take(16).joinToString("") { "%02x".format(it) }
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun getDeviceModel(): String {
+        val mfr = (Build.MANUFACTURER ?: "").trim()
+        val mdl = (Build.MODEL ?: "Android").trim()
+        return if (mfr.isNotEmpty() && !mdl.startsWith(mfr, ignoreCase = true)) "$mfr $mdl" else mdl
+    }
+
+    private fun mergeDuplicateHosts(hosts: List<SavedHost>): List<SavedHost> {
+        val out = mutableListOf<SavedHost>()
+        for (h in hosts) {
+            val matchIdx = out.indexOfFirst { existing ->
+                existing.macId == h.macId ||
+                    (existing.tlsCertSha256.isNotBlank() && h.tlsCertSha256.isNotBlank() &&
+                        existing.tlsCertSha256.equals(h.tlsCertSha256, ignoreCase = true))
+            }
+            if (matchIdx < 0) {
+                out.add(h)
+            } else {
+                val prev = out[matchIdx]
+                val mergedUrls = (h.lanUrls + prev.lanUrls).map { it.trim().trimEnd('/') }.filter { it.isNotBlank() }.distinct()
+                out[matchIdx] = h.copy(
+                    macName = h.macName.ifBlank { prev.macName },
+                    tlsCertSha256 = h.tlsCertSha256.ifBlank { prev.tlsCertSha256 },
+                    lanUrls = mergedUrls,
+                    relayUrl = h.relayUrl.ifBlank { prev.relayUrl },
+                    sharedKeyB64 = h.sharedKeyB64 ?: prev.sharedKeyB64
+                )
+            }
+        }
+        return out
+    }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val hostLock = Any()
 
@@ -563,14 +651,16 @@ class HybridConnectionManager private constructor(private val context: Context) 
     }
 
     private fun persistHostsLocked(hosts: List<SavedHost>, activeMacId: String) {
+        val deduped = mergeDuplicateHosts(hosts)
         val resolvedActive = when {
-            hosts.isEmpty() -> ""
-            hosts.any { it.macId == activeMacId } -> activeMacId
-            else -> hosts.first().macId
+            deduped.isEmpty() -> ""
+            deduped.any { it.macId == activeMacId } -> activeMacId
+            else -> deduped.first().macId
         }
-        val active = hosts.firstOrNull { it.macId == resolvedActive }
+        val active = deduped.firstOrNull { it.macId == resolvedActive }
+        storageHandler.setActiveHost(active?.macId)
         val ed = prefs.edit()
-            .putString(KEY_SAVED_HOSTS, serializeHosts(hosts))
+            .putString(KEY_SAVED_HOSTS, serializeHosts(deduped))
             .putString(KEY_ACTIVE_MAC_ID, resolvedActive)
         if (active != null) {
             ed.putString("auth_token", active.authToken)
@@ -592,7 +682,7 @@ class HybridConnectionManager private constructor(private val context: Context) 
                 .remove("readonly")
         }
         ed.apply()
-        _savedHosts.value = hosts
+        _savedHosts.value = deduped
     }
 
     private fun loadAndMigrateHosts() {
@@ -782,11 +872,15 @@ class HybridConnectionManager private constructor(private val context: Context) 
             ?: UUID.randomUUID().toString().replace("-", "").take(16).also {
                 prefs.edit().putString(KEY_DEVICE_ID, it).apply()
             }
+        val hwId = computeHardwareId()
         val bodyJson = JSONObject()
             .put("device_id", deviceId)
-            .put("device_name", Build.MODEL ?: "Android Phone")
+            .put("device_name", getDeviceName())
             .put("platform", "android")
+            .put("device_model", getDeviceModel())
+            .put("client_type", "native")
             .put("ecdh_public_b64", CryptoManager.spkiBase64(keyPair))
+        if (hwId.isNotBlank()) bodyJson.put("hardware_id", hwId)
         if (!pin.isNullOrBlank()) bodyJson.put("pin", pin)
         if (!pairToken.isNullOrBlank()) bodyJson.put("pair_token", pairToken)
 
@@ -899,7 +993,12 @@ class HybridConnectionManager private constructor(private val context: Context) 
 
         val oldWs: WebSocket?
         synchronized(hostLock) {
-            val updated = _savedHosts.value.filterNot { it.macId == pairedMacId } + newHost
+            val updated = mergeDuplicateHosts(
+                _savedHosts.value.filterNot {
+                    it.macId == pairedMacId ||
+                        (tlsCertSha256.isNotBlank() && it.tlsCertSha256.equals(tlsCertSha256, ignoreCase = true))
+                } + newHost
+            )
             persistHostsLocked(updated, pairedMacId)
             connectionGen.incrementAndGet()
             oldWs = ws
@@ -1422,17 +1521,20 @@ class HybridConnectionManager private constructor(private val context: Context) 
                     return
                 }
                 ws = webSocket
+                val hwId = computeHardwareId()
+                val devInfo = JSONObject()
+                    .put("platform", "android")
+                    .put("device_name", getDeviceName())
+                    .put("device_model", getDeviceModel())
+                    .put("client_type", "native")
+                    .put("binary_stream", true)
+                    .put("roots", storageHandler.listRootsEntries())
+                if (hwId.isNotBlank()) devInfo.put("hardware_id", hwId)
                 val auth = JSONObject()
                     .put("type", "peer_auth")
                     .put("token", host.authToken)
                     .put("e2ee", sharedKey != null)
-                    .put(
-                        "device_info",
-                        JSONObject()
-                            .put("platform", "android")
-                            .put("binary_stream", true)
-                            .put("roots", storageHandler.listRootsEntries())
-                    )
+                    .put("device_info", devInfo)
                 if (!webSocket.send(auth.toString())) {
                     if (ws === webSocket) ws = null
                     authDone.complete(Unit)

@@ -4,7 +4,7 @@ import CoreImage
 import CryptoKit
 import Darwin
 import Foundation
-import UserNotifications
+@preconcurrency import UserNotifications
 
 struct SavedRoot: Codable, Identifiable, Equatable {
     let id: String
@@ -18,6 +18,7 @@ struct AppSettings: Codable, Equatable {
     var deviceName: String = ""
     var autoMountFinder: Bool = true
     var customRoots: [SavedRoot] = []
+    var recentlyUsedOptions: [String] = []
 
     enum CodingKeys: String, CodingKey {
         case relayUrl = "relay_url"
@@ -25,7 +26,167 @@ struct AppSettings: Codable, Equatable {
         case deviceName = "device_name"
         case autoMountFinder = "auto_mount_finder"
         case customRoots = "custom_roots"
+        case recentlyUsedOptions = "recently_used_options"
     }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        relayUrl = try c.decodeIfPresent(String.self, forKey: .relayUrl) ?? ""
+        publicRelayUrl = try c.decodeIfPresent(String.self, forKey: .publicRelayUrl) ?? ""
+        deviceName = try c.decodeIfPresent(String.self, forKey: .deviceName) ?? ""
+        autoMountFinder = try c.decodeIfPresent(Bool.self, forKey: .autoMountFinder) ?? true
+        customRoots = try c.decodeIfPresent([SavedRoot].self, forKey: .customRoots) ?? []
+        recentlyUsedOptions = try c.decodeIfPresent([String].self, forKey: .recentlyUsedOptions) ?? []
+    }
+}
+
+struct DeviceAccessPolicy: Equatable {
+    var allowedRoots: [String]? = nil   // nil = all roots allowed
+    var allowedPaths: [String]? = nil   // nil = no whitelist restriction
+    var deniedPaths: [String] = []
+
+    var isUnrestricted: Bool {
+        allowedRoots == nil && allowedPaths == nil && deniedPaths.isEmpty
+    }
+
+    static func from(dict: [String: Any]?) -> DeviceAccessPolicy {
+        guard let d = dict else { return DeviceAccessPolicy() }
+        let ar = d["allowed_roots"] as? [String]
+        let ap = d["allowed_paths"] as? [String]
+        let dp = (d["denied_paths"] as? [String]) ?? []
+        return DeviceAccessPolicy(allowedRoots: ar, allowedPaths: ap, deniedPaths: dp)
+    }
+
+    func toPayload() -> [String: Any] {
+        [
+            "allowed_roots": allowedRoots.map { $0 as Any } ?? NSNull(),
+            "allowed_paths": allowedPaths.map { $0 as Any } ?? NSNull(),
+            "denied_paths": deniedPaths,
+        ]
+    }
+
+    func isPathDenied(_ vpath: String) -> Bool {
+        let norm = vpath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if norm.isEmpty { return false }
+        return deniedPaths.contains { norm == $0 || norm.hasPrefix($0 + "/") }
+    }
+
+    func isPathAllowed(_ vpath: String) -> Bool {
+        let norm = vpath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if norm.isEmpty { return true }
+        if isPathDenied(norm) { return false }
+        let rootId = norm.split(separator: "/", maxSplits: 1).first.map(String.init) ?? norm
+        if allowedRoots == nil && allowedPaths == nil {
+            return true
+        }
+        if let ar = allowedRoots, ar.contains(rootId) {
+            return true
+        }
+        if let ap = allowedPaths, ap.contains(where: { norm == $0 || norm.hasPrefix($0 + "/") }) {
+            return true
+        }
+        return false
+    }
+
+    func hasDeniedDescendant(under vpath: String) -> Bool {
+        let prefix = vpath.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/"
+        return deniedPaths.contains { $0.hasPrefix(prefix) }
+    }
+
+    func hasAllowedDescendant(under vpath: String) -> Bool {
+        let prefix = vpath.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/"
+        return (allowedPaths ?? []).contains { $0.hasPrefix(prefix) && !isPathDenied($0) }
+    }
+
+    func toggle(vpath: String, isRoot: Bool, allRootIds: [String], currentlyAllowed: Bool) -> DeviceAccessPolicy {
+        var next = self
+        let norm = vpath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !norm.isEmpty else { return next }
+        let rootId = norm.split(separator: "/", maxSplits: 1).first.map(String.init) ?? norm
+
+        if currentlyAllowed {
+            // Block this folder or file
+            if isRoot {
+                var roots = next.allowedRoots ?? allRootIds
+                roots.removeAll { $0 == rootId }
+                next.allowedRoots = roots
+                next.allowedPaths = next.allowedPaths?.filter { $0 != rootId && !$0.hasPrefix(rootId + "/") }
+                next.deniedPaths.removeAll { $0 == rootId || $0.hasPrefix(rootId + "/") }
+            } else {
+                // Remove from allowedPaths if present, and add to deniedPaths if parent root/path is allowed
+                next.allowedPaths = next.allowedPaths?.filter { $0 != norm && !$0.hasPrefix(norm + "/") }
+                let parentAllowed = (next.allowedRoots == nil)
+                    || (next.allowedRoots?.contains(rootId) == true)
+                    || (next.allowedPaths?.contains(where: { norm.hasPrefix($0 + "/") }) == true)
+                if parentAllowed {
+                    if !next.deniedPaths.contains(norm) {
+                        next.deniedPaths.append(norm)
+                    }
+                    next.deniedPaths.removeAll { $0 != norm && $0.hasPrefix(norm + "/") }
+                }
+            }
+        } else {
+            // Allow this folder or file
+            if isRoot {
+                next.deniedPaths.removeAll { $0 == rootId || $0.hasPrefix(rootId + "/") }
+                if var roots = next.allowedRoots {
+                    if !roots.contains(rootId) { roots.append(rootId) }
+                    let allSet = Set(allRootIds)
+                    if allSet.isSubset(of: Set(roots)) && next.deniedPaths.isEmpty {
+                        next.allowedRoots = nil
+                        next.allowedPaths = nil
+                    } else {
+                        next.allowedRoots = roots
+                    }
+                }
+            } else {
+                next.deniedPaths.removeAll { $0 == norm || $0.hasPrefix(norm + "/") }
+                // Also remove any strict ancestor from deniedPaths so this child is reachable?
+                // Keep parent blocked if explicitly blocked — add to allowedPaths whitelist instead.
+                if let roots = next.allowedRoots, !roots.contains(rootId) {
+                    var wl = next.allowedPaths ?? []
+                    if !wl.contains(norm) { wl.append(norm) }
+                    next.allowedPaths = wl
+                } else if next.allowedRoots == nil && next.isPathDenied(norm) {
+                    // Already removed above
+                }
+            }
+        }
+
+        // Simplify back to unrestricted when all roots allowed and nothing denied
+        if let ar = next.allowedRoots, Set(allRootIds).isSubset(of: Set(ar)), next.deniedPaths.isEmpty {
+            next.allowedRoots = nil
+            next.allowedPaths = nil
+        }
+        return next
+    }
+
+    func summaryText(totalRoots: Int, readonly: Bool = false) -> String {
+        var parts: [String] = []
+        if readonly { parts.append("View Only") }
+        if isUnrestricted {
+            if parts.isEmpty { return "All folders" }
+        } else if let ar = allowedRoots {
+            if ar.isEmpty && (allowedPaths?.isEmpty ?? true) {
+                parts.append("No access")
+            } else {
+                parts.append("\(ar.count)/\(max(totalRoots, ar.count)) folders")
+            }
+        }
+        if !deniedPaths.isEmpty {
+            parts.append("\(deniedPaths.count) blocked")
+        }
+        return parts.isEmpty ? "All folders" : parts.joined(separator: " · ")
+    }
+}
+
+struct FolderPermissionItem: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let path: String
+    var status: String // "granted" | "denied" | "missing" | "unknown"
 }
 
 struct BundledHubConfig: Codable {
@@ -156,6 +317,11 @@ struct PeerInfo: Identifiable, Equatable {
     let mountError: String?
     let isBrowserBridge: Bool
     let readonly: Bool
+    let deviceModel: String?
+    let clientType: String?
+    let hardwareId: String?
+    let lastIp: String?
+    let accessPolicy: DeviceAccessPolicy
 }
 
 struct PairingInfo: Equatable {
@@ -191,6 +357,9 @@ final class NoBordersHubClient: ObservableObject {
     @Published var pairing: PairingInfo? = nil
     @Published var peers: [PeerInfo] = []
     @Published var macRoots: [MacRootInfo] = []
+    @Published var defaultAccessPolicy: DeviceAccessPolicy = DeviceAccessPolicy()
+    @Published var folderPermissions: [FolderPermissionItem] = []
+    @Published var requestingPermissions: Bool = false
     @Published var latestClipboard: String = ""
     @Published var latestClipboardKind: String = "text"
     @Published var latestClipboardImage: NSImage? = nil
@@ -225,6 +394,7 @@ final class NoBordersHubClient: ObservableObject {
     private let lastNotifiedUpdateDefaultsKey = "noborders.lastNotifiedUpdateVersion"
     private let dismissedUpdatePromptDefaultsKey = "noborders.dismissedUpdatePromptVersion"
     private let skippedUpdateDefaultsKey = "noborders.skippedUpdateVersion"
+    private let initialFolderPermDefaultsKey = "noborders.didRequestInitialFolderPermissions.v1"
     private let autoUpdateIntervalSeconds: TimeInterval = 15 * 60
     private let foregroundUpdateStaleSeconds: TimeInterval = 5 * 60
     private let defaultManifestURL = "https://github.com/devshub37/NoBorders/releases/latest/download/noborders-release.json"
@@ -282,6 +452,133 @@ final class NoBordersHubClient: ObservableObject {
             startPolling()
         }
         scheduleBackgroundUpdateCheck()
+        Task {
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            await requestAllFolderPermissionsUpfront(force: false)
+        }
+    }
+
+    func recordRecentOption(_ optionId: String) {
+        var list = settings.recentlyUsedOptions.filter { $0 != optionId }
+        list.insert(optionId, at: 0)
+        if list.count > 6 {
+            list = Array(list.prefix(6))
+        }
+        settings.recentlyUsedOptions = list
+        saveSettings()
+    }
+
+    private func defaultPermissionTargets() -> [(id: String, name: String, path: String)] {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        var targets: [(String, String, String)] = [
+            ("desktop", "Desktop", home.appendingPathComponent("Desktop").path),
+            ("documents", "Documents", home.appendingPathComponent("Documents").path),
+            ("downloads", "Downloads", home.appendingPathComponent("Downloads").path),
+            ("pictures", "Pictures", home.appendingPathComponent("Pictures").path),
+            ("movies", "Movies", home.appendingPathComponent("Movies").path),
+            ("music", "Music", home.appendingPathComponent("Music").path),
+        ]
+        if let vols = try? FileManager.default.contentsOfDirectory(atPath: "/Volumes") {
+            for vol in vols.sorted() {
+                let full = "/Volumes/\(vol)"
+                var isDir: ObjCBool = false
+                if FileManager.default.fileExists(atPath: full, isDirectory: &isDir), isDir.boolValue {
+                    let safeId = "vol_" + vol.lowercased().filter { $0.isLetter || $0.isNumber }
+                    targets.append((safeId, "Drive: \(vol)", full))
+                }
+            }
+        }
+        for custom in settings.customRoots {
+            if !targets.contains(where: { $0.2 == custom.path }) {
+                targets.append((custom.id, custom.name, custom.path))
+            }
+        }
+        return targets
+    }
+
+    /// Upfront permission probe for all standard shareable folders so macOS prompts once at launch
+    /// instead of interrupting later when a connected device accesses a folder.
+    func requestAllFolderPermissionsUpfront(force: Bool = false) async {
+        guard !requestingPermissions else { return }
+        let alreadyPrompted = UserDefaults.standard.bool(forKey: initialFolderPermDefaultsKey)
+        if !force && alreadyPrompted {
+            // Quietly refresh cached statuses without blocking launch
+            let targets = defaultPermissionTargets()
+            let checked = await Task.detached(priority: .utility) { () -> [FolderPermissionItem] in
+                targets.map { t in
+                    var isDir: ObjCBool = false
+                    guard FileManager.default.fileExists(atPath: t.path, isDirectory: &isDir), isDir.boolValue else {
+                        return FolderPermissionItem(id: t.id, name: t.name, path: t.path, status: "missing")
+                    }
+                    do {
+                        _ = try FileManager.default.contentsOfDirectory(atPath: t.path)
+                        return FolderPermissionItem(id: t.id, name: t.name, path: t.path, status: "granted")
+                    } catch {
+                        return FolderPermissionItem(id: t.id, name: t.name, path: t.path, status: "denied")
+                    }
+                }
+            }.value
+            folderPermissions = checked
+            return
+        }
+
+        requestingPermissions = true
+        defer { requestingPermissions = false }
+
+        if force {
+            recordRecentOption("permissions")
+        }
+
+        let targets = defaultPermissionTargets()
+        folderPermissions = targets.map { FolderPermissionItem(id: $0.id, name: $0.name, path: $0.path, status: "unknown") }
+
+        // Sequentially touch each expected shareable folder so macOS TCC presents all dialogs upfront
+        let results = await Task.detached(priority: .userInitiated) { () -> [FolderPermissionItem] in
+            var out: [FolderPermissionItem] = []
+            for t in targets {
+                var isDir: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: t.path, isDirectory: &isDir), isDir.boolValue else {
+                    out.append(FolderPermissionItem(id: t.id, name: t.name, path: t.path, status: "missing"))
+                    continue
+                }
+                do {
+                    _ = try FileManager.default.contentsOfDirectory(atPath: t.path)
+                    out.append(FolderPermissionItem(id: t.id, name: t.name, path: t.path, status: "granted"))
+                } catch {
+                    out.append(FolderPermissionItem(id: t.id, name: t.name, path: t.path, status: "denied"))
+                }
+            }
+            return out
+        }.value
+
+        folderPermissions = results
+        UserDefaults.standard.set(true, forKey: initialFolderPermDefaultsKey)
+
+        if isRunningAsAppBundle {
+            let center = UNUserNotificationCenter.current()
+            center.getNotificationSettings { s in
+                if s.authorizationStatus == .notDetermined {
+                    center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+                }
+            }
+        }
+
+        if force {
+            let grantedCount = results.filter { $0.status == "granted" }.count
+            let deniedCount = results.filter { $0.status == "denied" }.count
+            if deniedCount > 0 {
+                showToast("\(grantedCount) folders granted · \(deniedCount) denied (open Privacy Settings)")
+            } else {
+                showToast("All \(grantedCount) shareable folders granted")
+            }
+        }
+    }
+
+    func openPrivacySettings(fullDisk: Bool = false) {
+        let pane = fullDisk ? "Privacy_AllFiles" : "Privacy_FilesAndFolders"
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     func showToast(_ message: String) {
@@ -602,6 +899,9 @@ final class NoBordersHubClient: ObservableObject {
             if let rootArr = data["roots"] as? [[String: Any]] {
                 parseRoots(rootArr)
             }
+            if let defPol = data["default_access_policy"] as? [String: Any] {
+                defaultAccessPolicy = DeviceAccessPolicy.from(dict: defPol)
+            }
         case "peers.changed":
             if let list = data["peers"] as? [[String: Any]] {
                 parsePeers(list)
@@ -619,9 +919,15 @@ final class NoBordersHubClient: ObservableObject {
             if let auto = data["auto_mount_finder"] as? Bool {
                 autoMountFinder = auto
             }
+            if let defPol = data["default_access_policy"] as? [String: Any] {
+                defaultAccessPolicy = DeviceAccessPolicy.from(dict: defPol)
+            }
         case "roots.changed":
             if let rootArr = data["roots"] as? [[String: Any]] {
                 parseRoots(rootArr)
+            }
+            if let defPol = data["default_access_policy"] as? [String: Any] {
+                defaultAccessPolicy = DeviceAccessPolicy.from(dict: defPol)
             }
         default:
             break
@@ -689,6 +995,9 @@ final class NoBordersHubClient: ObservableObject {
             if let rootArr = j["roots"] as? [[String: Any]] {
                 parseRoots(rootArr)
             }
+            if let defPol = j["default_access_policy"] as? [String: Any] {
+                defaultAccessPolicy = DeviceAccessPolicy.from(dict: defPol)
+            }
             if let p = j["pairing"] as? [String: Any] {
                 pairing = PairingInfo(
                     macId: (p["mac_id"] as? String) ?? macId,
@@ -744,7 +1053,7 @@ final class NoBordersHubClient: ObservableObject {
     }
 
     private func parsePeers(_ arr: [[String: Any]]) {
-        peers = arr.map { item in
+        let mapped = arr.map { item -> PeerInfo in
             let info = item["device_info"] as? [String: Any] ?? [:]
             return PeerInfo(
                 peerId: (item["peer_id"] as? String) ?? "",
@@ -756,9 +1065,28 @@ final class NoBordersHubClient: ObservableObject {
                 mountedPath: item["mounted_path"] as? String,
                 mountError: item["mount_error"] as? String,
                 isBrowserBridge: (info["browser_bridge"] as? Bool) ?? false,
-                readonly: (item["readonly"] as? Bool) ?? false
+                readonly: (item["readonly"] as? Bool) ?? false,
+                deviceModel: item["device_model"] as? String,
+                clientType: item["client_type"] as? String,
+                hardwareId: item["hardware_id"] as? String,
+                lastIp: item["last_ip"] as? String,
+                accessPolicy: DeviceAccessPolicy.from(dict: item)
             )
         }
+        // Client-side dedup safeguard so identical devices never appear twice
+        var seenIds = Set<String>()
+        var seenHw = Set<String>()
+        var unique: [PeerInfo] = []
+        for p in mapped.sorted(by: { ($0.connected ? 0 : 1) < ($1.connected ? 0 : 1) }) {
+            if !p.peerId.isEmpty && !seenIds.insert(p.peerId).inserted {
+                continue
+            }
+            if let hw = p.hardwareId, !hw.isEmpty && !seenHw.insert(hw).inserted {
+                continue
+            }
+            unique.append(p)
+        }
+        peers = unique
     }
 
     private func parseRoots(_ arr: [[String: Any]]) {
@@ -829,6 +1157,7 @@ final class NoBordersHubClient: ObservableObject {
     }
 
     func openDrivesFolderInFinder() {
+        recordRecentOption("drives_finder")
         let dirURL = URL(fileURLWithPath: drivesDir, isDirectory: true)
         try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
         let proc = Process()
@@ -851,10 +1180,48 @@ final class NoBordersHubClient: ObservableObject {
         showToast(readonly ? "Set device to View Only" : "Enabled Full Access")
     }
 
+    func updatePeerAccessPolicy(peerId: String, policy: DeviceAccessPolicy, readonly: Bool? = nil) async {
+        var payload = policy.toPayload()
+        if let readonly {
+            payload["readonly"] = readonly
+        }
+        guard let req = authorizedRequest(path: "/api/peers/\(peerId)/access", method: "POST", body: payload) else { return }
+        _ = try? await URLSession.shared.data(for: req)
+        await refreshPeers()
+        recordRecentOption("access_control")
+    }
+
+    func updateDefaultAccessPolicy(_ policy: DeviceAccessPolicy, applyToExisting: Bool = false) async {
+        defaultAccessPolicy = policy
+        var payload = policy.toPayload()
+        payload["apply_to_existing"] = applyToExisting
+        guard let req = authorizedRequest(path: "/api/access/default", method: "POST", body: payload) else { return }
+        _ = try? await URLSession.shared.data(for: req)
+        if applyToExisting {
+            await refreshPeers()
+        }
+        recordRecentOption("default_access")
+        showToast(applyToExisting ? "Applied folder access to all devices" : "Saved default folder access")
+    }
+
+    func clearOfflinePeers() async {
+        guard let req = authorizedRequest(path: "/api/peers/offline", method: "DELETE") else { return }
+        if let (data, resp) = try? await URLSession.shared.data(for: req),
+           let http = resp as? HTTPURLResponse, http.statusCode == 200,
+           let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let list = j["peers"] as? [[String: Any]] {
+                parsePeers(list)
+            }
+            let removed = (j["removed"] as? Int) ?? 0
+            showToast(removed > 0 ? "Removed \(removed) offline device(s)" : "No offline devices to remove")
+        }
+    }
+
     func setAutoMountFinder(_ enabled: Bool) async {
         autoMountFinder = enabled
         settings.autoMountFinder = enabled
         saveSettings()
+        recordRecentOption("auto_mount")
         if let req = authorizedRequest(path: "/api/finder/settings", method: "POST", body: ["auto_mount_finder": enabled]) {
             _ = try? await URLSession.shared.data(for: req)
         }
@@ -862,6 +1229,7 @@ final class NoBordersHubClient: ObservableObject {
     }
 
     func saveRelay(urlText: String) async {
+        recordRecentOption("relay")
         let clean = urlText.trimmingCharacters(in: .whitespacesAndNewlines)
         settings.relayUrl = clean
         settings.publicRelayUrl = clean
@@ -870,6 +1238,7 @@ final class NoBordersHubClient: ObservableObject {
     }
 
     func addSharedFolder() {
+        recordRecentOption("shared_folders")
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -1028,6 +1397,7 @@ final class NoBordersHubClient: ObservableObject {
     }
 
     func setLaunchAtLogin(_ enabled: Bool) {
+        recordRecentOption("launch_login")
         if enabled {
             let launchDir = launchAgentURL.deletingLastPathComponent()
             try? FileManager.default.createDirectory(at: launchDir, withIntermediateDirectories: true)
@@ -1160,6 +1530,7 @@ final class NoBordersHubClient: ObservableObject {
 
         updateChecking = true
         if userInitiated {
+            recordRecentOption("updates")
             updateStatusText = "Checking for updates…"
         }
         defer { updateChecking = false }

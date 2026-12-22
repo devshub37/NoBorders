@@ -28,6 +28,8 @@
     mobileTab: 'mac',
     clipboardOpen: false,
     peerReadonly: false,
+    defaultAccessPolicy: { allowed_roots: null, allowed_paths: null, denied_paths: [] },
+    browserAccessPolicy: { allowed_roots: null, allowed_paths: null, denied_paths: [] },
     networkInfo: null,
     qrBaseUrl: '',
     qrScannerStream: null,
@@ -38,6 +40,188 @@
     writeBuffers: new Map(),
     uiFreq: {},
   };
+
+  function getCookie(name) {
+    const m = document.cookie.match(new RegExp('(?:^|;\\s*)' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '=([^;]*)'));
+    return m ? decodeURIComponent(m[1]) : '';
+  }
+
+  function setCookie(name, value, days = 730) {
+    const exp = new Date(Date.now() + days * 864e5).toUTCString();
+    document.cookie = `${encodeURIComponent(name)}=${encodeURIComponent(value)}; expires=${exp}; path=/; SameSite=Lax`;
+  }
+
+  function getOrCreateClientDeviceId() {
+    let id = '';
+    try { id = localStorage.getItem('nb_client_device_id') || ''; } catch (_) {}
+    if (!id) id = getCookie('nb_device_id');
+    if (!id || !/^[a-zA-Z0-9_-]{8,64}$/.test(id)) {
+      const bytes = new Uint8Array(8);
+      if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(bytes);
+      else for (let i = 0; i < 8; i++) bytes[i] = Math.floor(Math.random() * 256);
+      id = 'web_' + Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    }
+    try { localStorage.setItem('nb_client_device_id', id); } catch (_) {}
+    try { setCookie('nb_device_id', id); } catch (_) {}
+    return id;
+  }
+
+  function computeBrowserFingerprint() {
+    const raw = [
+      navigator.platform || '',
+      navigator.language || '',
+      String(screen.width || 0) + 'x' + String(screen.height || 0),
+      String(Intl.DateTimeFormat().resolvedOptions().timeZone || ''),
+      String(navigator.hardwareConcurrency || 0),
+      String(navigator.maxTouchPoints || 0),
+    ].join('|');
+    let h = 2166136261;
+    for (let i = 0; i < raw.length; i++) {
+      h ^= raw.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return 'fp_' + (h >>> 0).toString(16).padStart(8, '0');
+  }
+
+  function getSavedClientDeviceName() {
+    try { return (localStorage.getItem('nb_client_device_name') || '').trim(); } catch (_) { return ''; }
+  }
+
+  function saveClientDeviceName(name) {
+    try { localStorage.setItem('nb_client_device_name', String(name || '').trim()); } catch (_) {}
+  }
+
+  function getBrowserDeviceModel() {
+    const ua = navigator.userAgent || '';
+    if (/iPhone/i.test(ua)) return 'iPhone Web';
+    if (/iPad/i.test(ua)) return 'iPad Web';
+    const m = ua.match(/Android\s+[^;)]*;\s*([^;)]+)/i);
+    if (m && m[1]) return m[1].trim().slice(0, 48);
+    if (/Android/i.test(ua)) return 'Android Web';
+    return (navigator.platform || 'Desktop') + ' Browser';
+  }
+
+  function clientIdentityPayload(overrideName) {
+    const saved = getSavedClientDeviceName();
+    const chosen = (overrideName && String(overrideName).trim()) || saved || defaultDeviceLabel();
+    if (overrideName && String(overrideName).trim()) saveClientDeviceName(chosen);
+    return {
+      device_id: getOrCreateClientDeviceId(),
+      device_name: chosen,
+      platform: detectedPlatform(),
+      device_model: getBrowserDeviceModel(),
+      client_type: 'web',
+      device_fingerprint: computeBrowserFingerprint(),
+    };
+  }
+
+  function loadBrowserAccessPolicy() {
+    try {
+      const raw = JSON.parse(localStorage.getItem('nb_browser_access_policy') || 'null');
+      if (raw && typeof raw === 'object') {
+        state.browserAccessPolicy = {
+          allowed_roots: Array.isArray(raw.allowed_roots) ? raw.allowed_roots : null,
+          allowed_paths: Array.isArray(raw.allowed_paths) ? raw.allowed_paths : null,
+          denied_paths: Array.isArray(raw.denied_paths) ? raw.denied_paths : [],
+        };
+      }
+    } catch (_) {}
+  }
+
+  function saveBrowserAccessPolicy(pol) {
+    state.browserAccessPolicy = {
+      allowed_roots: Array.isArray(pol.allowed_roots) ? [...pol.allowed_roots] : null,
+      allowed_paths: Array.isArray(pol.allowed_paths) ? [...pol.allowed_paths] : null,
+      denied_paths: Array.isArray(pol.denied_paths) ? [...pol.denied_paths] : [],
+    };
+    try { localStorage.setItem('nb_browser_access_policy', JSON.stringify(state.browserAccessPolicy)); } catch (_) {}
+  }
+
+  function recordRecentOption(label) {
+    const clean = String(label || '').trim();
+    if (!clean) return;
+    let list = [];
+    try { list = JSON.parse(localStorage.getItem('nb_recent_options') || '[]'); } catch (_) {}
+    if (!Array.isArray(list)) list = [];
+    list = [clean, ...list.filter((x) => x !== clean)].slice(0, 8);
+    try { localStorage.setItem('nb_recent_options', JSON.stringify(list)); } catch (_) {}
+  }
+
+  function getRecentOptions() {
+    try {
+      const list = JSON.parse(localStorage.getItem('nb_recent_options') || '[]');
+      return Array.isArray(list) ? list : [];
+    } catch (_) { return []; }
+  }
+
+  function isPathAllowedByPolicy(vpath, policy) {
+    const clean = normalizePath(vpath);
+    if (!clean) return true;
+    const pol = policy || {};
+    const dp = Array.isArray(pol.denied_paths) ? pol.denied_paths : [];
+    for (const d of dp) {
+      const dc = normalizePath(d);
+      if (dc && (clean === dc || clean.startsWith(dc + '/'))) return false;
+    }
+    const ap = Array.isArray(pol.allowed_paths) ? pol.allowed_paths : null;
+    if (ap) {
+      for (const a of ap) {
+        const ac = normalizePath(a);
+        if (ac && (clean === ac || clean.startsWith(ac + '/'))) return true;
+      }
+    }
+    const ar = Array.isArray(pol.allowed_roots) ? pol.allowed_roots : null;
+    if (ar) return ar.includes(clean.split('/')[0]);
+    return true;
+  }
+
+  function isRootVisibleByPolicy(rootId, policy) {
+    const pol = policy || {};
+    const ar = Array.isArray(pol.allowed_roots) ? pol.allowed_roots : null;
+    const ap = Array.isArray(pol.allowed_paths) ? pol.allowed_paths : null;
+    if (ar === null && ap === null) return isPathAllowedByPolicy(rootId, pol);
+    if (ar && ar.includes(rootId) && isPathAllowedByPolicy(rootId, pol)) return true;
+    if (ap && ap.some((p) => { const c = normalizePath(p); return c === rootId || c.startsWith(rootId + '/'); })) return true;
+    return false;
+  }
+
+  function isBrowserPathAllowed(vpath) {
+    return isPathAllowedByPolicy(vpath, state.browserAccessPolicy);
+  }
+
+  function policySummaryText(policy, readonly = false) {
+    const pol = policy || {};
+    const ar = Array.isArray(pol.allowed_roots) ? pol.allowed_roots : null;
+    const ap = Array.isArray(pol.allowed_paths) ? pol.allowed_paths : null;
+    const dp = Array.isArray(pol.denied_paths) ? pol.denied_paths : [];
+    const parts = [];
+    if (readonly) parts.push('View Only');
+    if (ar && ar.length === 0 && (!ap || ap.length === 0)) parts.push('Blocked');
+    else if (ar !== null || ap !== null || dp.length > 0) parts.push('Custom');
+    else parts.push(readonly ? 'All Folders' : 'Full Access');
+    return parts.join(' · ');
+  }
+
+  function dedupePeers(rawPeers) {
+    const map = new Map();
+    const order = [];
+    for (const p of (rawPeers || [])) {
+      const hw = String(p.hardware_id || '').trim().toLowerCase();
+      const key = hw ? `hw:${hw}` : `id:${String(p.peer_id || '')}`;
+      if (!map.has(key)) {
+        map.set(key, p);
+        order.push(key);
+      } else {
+        const prev = map.get(key);
+        const prevScore = (prev.connected ? 1e12 : 0) + Number(prev.last_seen || 0);
+        const curScore = (p.connected ? 1e12 : 0) + Number(p.last_seen || 0);
+        if (curScore >= prevScore) map.set(key, p);
+      }
+    }
+    return order.map((k) => map.get(k));
+  }
+
+  loadBrowserAccessPolicy();
 
   const $ = (id) => document.getElementById(id);
   const prefersReducedMotion = () => window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -74,7 +258,7 @@
 
   /* 06 Stage the focus + 02 Expand the same element from its trigger */
   function syncModalFocus() {
-    const anyOpen = ['pairOverlay', 'editorModal', 'previewModal'].some((id) => {
+    const anyOpen = ['pairOverlay', 'settingsModal', 'accessModal', 'editorModal', 'previewModal'].some((id) => {
       const el = $(id);
       return el && !el.classList.contains('hidden');
     });
@@ -394,8 +578,7 @@
       try {
         await completePairRequest({
           pair_token: qrPairToken,
-          device_name: defaultDeviceLabel(),
-          platform: detectedPlatform(),
+          ...clientIdentityPayload(),
         });
         history.replaceState(null, '', location.pathname);
         return;
@@ -505,11 +688,19 @@
     };
 
     ws.onopen = () => {
+      const ident = clientIdentityPayload();
       ws.send(JSON.stringify({
         type: 'peer_auth',
         token: state.token,
         e2ee: false,
-        device_info: { platform: detectedPlatform(), browser_bridge: true },
+        device_info: {
+          platform: ident.platform,
+          device_name: ident.device_name,
+          device_model: ident.device_model,
+          client_type: 'web',
+          device_fingerprint: ident.device_fingerprint,
+          browser_bridge: true,
+        },
       }));
     };
 
@@ -656,20 +847,35 @@
     setTimeout(() => URL.revokeObjectURL(url), 15000);
   }
 
+  function assertBrowserAllowed(vpath) {
+    const norm = normalizePath(vpath || '');
+    if (!norm) return;
+    if (!isBrowserPathAllowed(norm)) {
+      const err = new Error('Access blocked by device owner: ' + norm);
+      err.status = 403;
+      throw err;
+    }
+  }
+
+  function visibleBrowserRoots() {
+    return browserRoots().filter((r) => isRootVisibleByPolicy(r.root_id || r.path, state.browserAccessPolicy));
+  }
+
   async function handleBrowserStorageRpc(method, params) {
     if (method === 'device.info') {
       return {
-        device_name: defaultDeviceLabel(),
+        device_name: getSavedClientDeviceName() || defaultDeviceLabel(),
         platform: detectedPlatform(),
-        roots: browserRoots(),
+        roots: visibleBrowserRoots(),
       };
     }
     if (method === 'fs.roots') {
-      return { roots: browserRoots() };
+      return { roots: visibleBrowserRoots() };
     }
     if (method === 'fs.list') {
       const norm = normalizePath(params.path || '');
-      if (!norm) return { path: '', name: 'Phone Storage', entries: browserRoots() };
+      if (!norm) return { path: '', name: 'Phone Storage', entries: visibleBrowserRoots() };
+      assertBrowserAllowed(norm);
 
       const rootId = norm.split('/')[0];
       if (state.writableDirHandles.has(rootId)) {
@@ -681,6 +887,7 @@
         const entries = [];
         for await (const [name, handle] of dir.entries()) {
           const vp = `${norm}/${name}`;
+          if (!isBrowserPathAllowed(vp)) continue;
           if (handle.kind === 'directory') {
             entries.push({ name, path: vp, is_dir: true, size: 0, mtime: Date.now() / 1000, mime: 'inode/directory', ext: '', has_thumb: false, editable: false });
           } else {
@@ -703,9 +910,10 @@
           if (d.startsWith(prefix)) {
             const rest = d.slice(prefix.length);
             const first = rest.split('/')[0];
-            if (first && !seenDirs.has(first)) {
+            const vp = `${norm}/${first}`;
+            if (first && !seenDirs.has(first) && isBrowserPathAllowed(vp)) {
               seenDirs.add(first);
-              entries.push({ name: first, path: `${norm}/${first}`, is_dir: true, size: 0, mtime: Date.now() / 1000, mime: 'inode/directory', ext: '', has_thumb: false, editable: false });
+              entries.push({ name: first, path: vp, is_dir: true, size: 0, mtime: Date.now() / 1000, mime: 'inode/directory', ext: '', has_thumb: false, editable: false });
             }
           }
         }
@@ -716,11 +924,12 @@
         if (!rest) continue;
         if (rest.includes('/')) {
           const folder = rest.split('/')[0];
-          if (!seenDirs.has(folder)) {
+          const dvp = `${norm}/${folder}`;
+          if (!seenDirs.has(folder) && isBrowserPathAllowed(dvp)) {
             seenDirs.add(folder);
-            entries.push({ name: folder, path: `${norm}/${folder}`, is_dir: true, size: 0, mtime: item.mtime, mime: 'inode/directory', ext: '', has_thumb: false, editable: false });
+            entries.push({ name: folder, path: dvp, is_dir: true, size: 0, mtime: item.mtime, mime: 'inode/directory', ext: '', has_thumb: false, editable: false });
           }
-        } else {
+        } else if (isBrowserPathAllowed(vp)) {
           entries.push({
             name: item.name,
             path: vp,
@@ -742,6 +951,7 @@
     if (method === 'fs.stat') {
       const norm = normalizePath(params.path || '');
       if (!norm) return { name: 'Phone Storage', path: '', is_dir: true };
+      assertBrowserAllowed(norm);
       const r = browserRoots().find((x) => x.path === norm);
       if (r) return r;
       const rootId = norm.split('/')[0];
@@ -772,6 +982,7 @@
 
     if (method === 'fs.read_chunk') {
       const norm = normalizePath(params.path || '');
+      assertBrowserAllowed(norm);
       const offset = Number(params.offset || 0);
       const length = Number(params.length || 262144);
       let blob;
@@ -798,6 +1009,7 @@
 
     if (method === 'fs.read_text') {
       const norm = normalizePath(params.path || '');
+      assertBrowserAllowed(norm);
       let blob;
       const rootId = norm.split('/')[0];
       if (state.writableDirHandles.has(rootId)) {
@@ -813,6 +1025,7 @@
 
     if (method === 'fs.thumbnail') {
       const norm = normalizePath(params.path || '');
+      assertBrowserAllowed(norm);
       let blob;
       const rootId = norm.split('/')[0];
       if (state.writableDirHandles.has(rootId)) {
@@ -837,6 +1050,7 @@
 
     if (method === 'fs.write_chunk') {
       const norm = normalizePath(params.path || '');
+      assertBrowserAllowed(norm);
       const rootId = norm.split('/')[0];
       const bytes = base64ToBytes(params.data_b64 || '');
       if (state.writableDirHandles.has(rootId)) {
@@ -876,6 +1090,7 @@
 
     if (method === 'fs.write_text') {
       const norm = normalizePath(params.path || '');
+      assertBrowserAllowed(norm);
       const text = params.text || '';
       const bytes = new TextEncoder().encode(text);
       const rootId = norm.split('/')[0];
@@ -899,6 +1114,7 @@
 
     if (method === 'fs.mkdir') {
       const norm = normalizePath(params.path || '');
+      assertBrowserAllowed(norm);
       const rootId = norm.split('/')[0];
       if (state.writableDirHandles.has(rootId)) {
         const info = state.writableDirHandles.get(rootId);
@@ -914,6 +1130,7 @@
 
     if (method === 'fs.delete') {
       const norm = normalizePath(params.path || '');
+      assertBrowserAllowed(norm);
       state.sharedFiles.delete(norm);
       state.inboxFiles.delete(norm);
       renderLocalShareLists();
@@ -925,7 +1142,7 @@
       const out = [];
       if (q) {
         for (const item of [...state.sharedFiles.values(), ...state.inboxFiles.values()]) {
-          if (item.name.toLowerCase().includes(q)) {
+          if (item.name.toLowerCase().includes(q) && isBrowserPathAllowed(item.path)) {
             out.push({ name: item.name, path: item.path, is_dir: false, size: item.size, mtime: item.mtime, mime: item.mime, has_thumb: isImageExt(item.name) });
           }
         }
@@ -1040,6 +1257,7 @@
     try {
       const info = await apiFetch('/api/network/status');
       state.networkInfo = info;
+      if (info.default_access_policy) state.defaultAccessPolicy = info.default_access_policy;
       state.apkAvailable = Boolean(info.apk_available);
       $('activePinValue').textContent = info.pairing.pin;
       if (state.apkAvailable) {
@@ -1106,24 +1324,17 @@
           const row = document.createElement('div');
           row.className = 'paired-item';
           const statusTxt = p.connected ? (p.transport === 'relay' ? 'Online · Relay' : 'Online · Same Wi-Fi') : 'Offline';
-          const roBadge = p.readonly ? ' · View Only' : '';
+          const accessLabel = policySummaryText(p.access_policy, p.readonly);
           const actionsHtml = isAdmin
             ? `<div class="peer-actions">
-              <button class="icon-btn" data-act="access" type="button">${p.readonly ? 'Allow Edits' : 'View Only'}</button>
+              <button class="icon-btn" data-act="access" type="button">Access ▾</button>
               <button class="icon-btn" data-act="revoke" type="button">Unlink</button>
             </div>`
             : '';
-          row.innerHTML = `<span><strong>${escapeHtml(p.name)}</strong> · ${escapeHtml(p.platform)} · ${escapeHtml(statusTxt)}${escapeHtml(roBadge)}</span>${actionsHtml}`;
+          row.innerHTML = `<span><strong>${escapeHtml(p.name)}</strong> · ${escapeHtml(p.platform)} · ${escapeHtml(statusTxt)} · ${escapeHtml(accessLabel)}</span>${actionsHtml}`;
           if (isAdmin) {
-            row.querySelector('[data-act="access"]').onclick = async () => {
-              await apiFetch('/api/peers/' + encodeURIComponent(p.peer_id) + '/access', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ readonly: !p.readonly }),
-              });
-              toast(p.readonly ? `${p.name}: Full Access` : `${p.name}: View Only`);
-              await refreshPeers();
-              loadNetworkInfo();
+            row.querySelector('[data-act="access"]').onclick = (ev) => {
+              openPeerAccessModal(p, ev.currentTarget);
             };
             row.querySelector('[data-act="revoke"]').onclick = async () => {
               await apiFetch('/api/peers/' + encodeURIComponent(p.peer_id), { method: 'DELETE' });
@@ -1162,8 +1373,7 @@
               if (pt) {
                 await completePairRequest({
                   pair_token: pt,
-                  device_name: $('inputDeviceName').value.trim() || defaultDeviceLabel(),
-                  platform: detectedPlatform(),
+                  ...clientIdentityPayload($('inputDeviceName').value.trim()),
                 });
                 return;
               }
@@ -1197,8 +1407,11 @@
       try {
         const msg = JSON.parse(ev.data);
         if (msg.event === 'init') {
+          if (msg.data.default_access_policy) state.defaultAccessPolicy = msg.data.default_access_policy;
           if (msg.data.peers) updatePeersList(msg.data.peers);
           if (msg.data.clipboard) renderClipboard(msg.data.clipboard);
+        } else if (msg.event === 'settings.changed' && msg.data && msg.data.default_access_policy) {
+          state.defaultAccessPolicy = msg.data.default_access_policy;
         } else if (msg.event === 'peers.changed') {
           updatePeersList(msg.data.peers || []);
         } else if (msg.event === 'clipboard.changed' && msg.data.history) {
@@ -1240,8 +1453,8 @@
   }
 
   function updatePeersList(peers) {
-    state.peers = peers;
-    const online = peers.filter((p) => p.connected);
+    state.peers = dedupePeers(peers);
+    const online = state.peers.filter((p) => p.connected);
     $('peerCountPill').textContent = `${online.length} online`;
 
     const sel = $('peerSelect');
@@ -1928,8 +2141,7 @@
       try {
         await completePairRequest({
           pin,
-          device_name: deviceName,
-          platform: detectedPlatform(),
+          ...clientIdentityPayload(deviceName),
         });
       } catch (err) {
         $('pairError').textContent = err.message;
@@ -2035,7 +2247,11 @@
         e.preventDefault();
         saveEditor();
       } else if (e.key === 'Escape') {
-        if (!$('previewModal').classList.contains('hidden')) {
+        if (!$('accessModal').classList.contains('hidden')) {
+          closeModal('accessModal');
+        } else if (!$('settingsModal').classList.contains('hidden')) {
+          closeModal('settingsModal');
+        } else if (!$('previewModal').classList.contains('hidden')) {
           closePreviewModal();
         } else if (!$('editorModal').classList.contains('hidden')) {
           closeModal('editorModal');
@@ -2097,10 +2313,417 @@
         body: JSON.stringify({ auto_sync: e.target.checked }),
       });
     };
+    if ($('btnOpenSettings')) $('btnOpenSettings').onclick = () => openSettingsModal($('btnOpenSettings'));
+    if ($('btnCloseSettings')) $('btnCloseSettings').onclick = () => closeModal('settingsModal');
+    if ($('btnCloseAccessModal')) $('btnCloseAccessModal').onclick = () => closeModal('accessModal');
+    if ($('btnCancelAccess')) $('btnCancelAccess').onclick = () => closeModal('accessModal');
+    if ($('btnPeerAccess')) {
+      $('btnPeerAccess').onclick = (ev) => {
+        const peer = state.peers.find((p) => p.peer_id === state.selectedPeerId);
+        if (!peer) return toast('Link a phone first');
+        openPeerAccessModal(peer, ev.currentTarget);
+      };
+    }
+    if ($('btnBrowserAccess')) {
+      $('btnBrowserAccess').onclick = (ev) => openBrowserAccessModal(ev.currentTarget);
+    }
+
     // 04 Rubber band scrollable containers past bounds
     ['dropMac', 'dropPhone', 'clipHistory'].forEach((id) => attachRubberBand($(id)));
     const shareScroll = document.querySelector('#paneShare .share-scroll');
     if (shareScroll) attachRubberBand(shareScroll);
+  }
+
+  let activeAccessCtx = null;
+
+  function openAccessModal(opts) {
+    const draft = {
+      allowed_roots: Array.isArray(opts.policy?.allowed_roots) ? [...opts.policy.allowed_roots] : null,
+      allowed_paths: Array.isArray(opts.policy?.allowed_paths) ? [...opts.policy.allowed_paths] : null,
+      denied_paths: Array.isArray(opts.policy?.denied_paths) ? [...opts.policy.denied_paths] : [],
+    };
+    const ctx = {
+      draft,
+      readonly: Boolean(opts.readonly),
+      expanded: new Set(),
+      cache: new Map(),
+      loadChildren: opts.loadChildren,
+      onSave: opts.onSave,
+    };
+    activeAccessCtx = ctx;
+
+    $('accessModalTitle').textContent = opts.title || 'Access Control';
+    $('accessModalSub').textContent = opts.subtitle || 'Expand folders with ▸ to allow or block individual files';
+    $('accessReadonlyGroup').classList.toggle('hidden', !opts.showReadonly);
+    $('accessApplyExistingWrap').classList.toggle('hidden', !opts.showApplyExisting);
+    $('chkAccessApplyExisting').checked = false;
+
+    const syncRoBtns = () => {
+      $('btnAccessFull').classList.toggle('btn-brown', !ctx.readonly);
+      $('btnAccessViewOnly').classList.toggle('btn-brown', ctx.readonly);
+    };
+    syncRoBtns();
+    $('btnAccessFull').onclick = () => { ctx.readonly = false; syncRoBtns(); };
+    $('btnAccessViewOnly').onclick = () => { ctx.readonly = true; syncRoBtns(); };
+    $('btnAccessAllowAll').onclick = () => {
+      ctx.draft = { allowed_roots: null, allowed_paths: null, denied_paths: [] };
+      renderAccessTree();
+    };
+    $('btnAccessBlockAll').onclick = () => {
+      ctx.draft = { allowed_roots: [], allowed_paths: [], denied_paths: [] };
+      renderAccessTree();
+    };
+    $('btnSaveAccess').onclick = async () => {
+      const applyExisting = Boolean($('chkAccessApplyExisting').checked);
+      closeModal('accessModal');
+      if (ctx.onSave) await ctx.onSave(ctx.draft, ctx.readonly, applyExisting);
+    };
+
+    const toggleNode = async (path, isRoot) => {
+      const clean = normalizePath(path);
+      const allowed = isPathAllowedByPolicy(clean, ctx.draft);
+      if (isRoot) {
+        const roots = await ensureChildren('');
+        const allIds = roots.map((r) => normalizePath(r.root_id || r.path));
+        if (ctx.draft.allowed_roots === null) ctx.draft.allowed_roots = [...allIds];
+        if (allowed) {
+          ctx.draft.allowed_roots = ctx.draft.allowed_roots.filter((r) => r !== clean);
+          ctx.draft.denied_paths = ctx.draft.denied_paths.filter((d) => d !== clean && !d.startsWith(clean + '/'));
+          if (ctx.draft.allowed_paths) ctx.draft.allowed_paths = ctx.draft.allowed_paths.filter((a) => a !== clean && !a.startsWith(clean + '/'));
+        } else {
+          if (!ctx.draft.allowed_roots.includes(clean)) ctx.draft.allowed_roots.push(clean);
+          ctx.draft.denied_paths = ctx.draft.denied_paths.filter((d) => d !== clean && !d.startsWith(clean + '/'));
+        }
+      } else if (allowed) {
+        if (!ctx.draft.denied_paths.includes(clean)) ctx.draft.denied_paths.push(clean);
+        ctx.draft.denied_paths = ctx.draft.denied_paths.filter((d) => d === clean || !d.startsWith(clean + '/'));
+        if (ctx.draft.allowed_paths) ctx.draft.allowed_paths = ctx.draft.allowed_paths.filter((a) => a !== clean && !a.startsWith(clean + '/'));
+      } else {
+        ctx.draft.denied_paths = ctx.draft.denied_paths.filter((d) => d !== clean && !d.startsWith(clean + '/'));
+        const rid = clean.split('/')[0];
+        if (ctx.draft.allowed_roots !== null && !ctx.draft.allowed_roots.includes(rid)) {
+          const ap = ctx.draft.allowed_paths || [];
+          if (!ap.includes(clean)) ap.push(clean);
+          ctx.draft.allowed_paths = ap;
+        }
+      }
+      renderAccessTree();
+    };
+
+    const ensureChildren = async (path) => {
+      if (ctx.cache.has(path)) return ctx.cache.get(path);
+      const list = await ctx.loadChildren(path);
+      ctx.cache.set(path, list || []);
+      return list || [];
+    };
+
+    const renderAccessTree = async () => {
+      const box = $('accessTreeContainer');
+      if (!box || activeAccessCtx !== ctx) return;
+      box.innerHTML = '';
+      const roots = await ensureChildren('');
+      if (!roots.length) {
+        box.innerHTML = '<div class="muted small" style="padding:10px;">No shareable folders available yet.</div>';
+        return;
+      }
+      const appendNode = (entry, depth, isRoot) => {
+        const vp = normalizePath(isRoot ? (entry.root_id || entry.path) : entry.path);
+        const isDir = Boolean(entry.is_dir || isRoot);
+        const allowed = isPathAllowedByPolicy(vp, ctx.draft);
+        const hasDeniedChild = isDir && allowed && ctx.draft.denied_paths.some((d) => normalizePath(d).startsWith(vp + '/'));
+        const mark = hasDeniedChild ? '◐' : (allowed ? '☑' : '☐');
+        const row = document.createElement('div');
+        row.className = 'access-node' + (allowed ? '' : ' blocked');
+        row.style.paddingLeft = (6 + depth * 18) + 'px';
+
+        const exp = document.createElement('button');
+        exp.type = 'button';
+        exp.className = 'access-exp-btn';
+        if (isDir) {
+          exp.textContent = ctx.expanded.has(vp) ? '▾' : '▸';
+          exp.onclick = async () => {
+            if (ctx.expanded.has(vp)) ctx.expanded.delete(vp);
+            else {
+              ctx.expanded.add(vp);
+              await ensureChildren(vp);
+            }
+            renderAccessTree();
+          };
+        } else {
+          exp.style.visibility = 'hidden';
+        }
+        const chk = document.createElement('button');
+        chk.type = 'button';
+        chk.className = 'access-chk-btn';
+        chk.textContent = mark;
+        chk.onclick = () => toggleNode(vp, isRoot);
+
+        const nm = document.createElement('span');
+        nm.className = 'access-name' + (isRoot ? ' root' : '');
+        nm.textContent = entry.name || vp;
+        nm.onclick = () => toggleNode(vp, isRoot);
+        nm.style.cursor = 'pointer';
+
+        row.append(exp, chk, nm);
+        box.appendChild(row);
+        if (isDir && ctx.expanded.has(vp) && ctx.cache.has(vp)) {
+          for (const child of ctx.cache.get(vp)) appendNode(child, depth + 1, false);
+        }
+      };
+      for (const r of roots) appendNode(r, 0, true);
+    };
+
+    openModalFrom('accessModal', opts.triggerEl, 'modal_access');
+    renderAccessTree();
+  }
+
+  async function loadMacAccessChildren(path) {
+    if (!path) {
+      const res = await apiFetch('/api/mac/fs/roots');
+      return res.roots || [];
+    }
+    const res = await apiFetch('/api/mac/fs/list?path=' + encodeURIComponent(path));
+    return res.entries || [];
+  }
+
+  async function loadBrowserAccessChildren(path) {
+    if (!path) return browserRoots();
+    const norm = normalizePath(path);
+    const rootId = norm.split('/')[0];
+    if (state.writableDirHandles.has(rootId)) {
+      try {
+        const info = state.writableDirHandles.get(rootId);
+        let dir = info.handle;
+        for (const seg of norm.split('/').slice(1)) dir = await dir.getDirectoryHandle(seg);
+        const out = [];
+        for await (const [name, handle] of dir.entries()) {
+          out.push({ name, path: `${norm}/${name}`, is_dir: handle.kind === 'directory' });
+        }
+        out.sort((a, b) => (a.is_dir === b.is_dir ? a.name.localeCompare(b.name) : a.is_dir ? -1 : 1));
+        return out;
+      } catch (_) { return []; }
+    }
+    const map = rootId === 'inbox' ? state.inboxFiles : state.sharedFiles;
+    const prefix = norm + '/';
+    const seen = new Set();
+    const out = [];
+    for (const [vp, item] of map.entries()) {
+      if (!vp.startsWith(prefix)) continue;
+      const rest = vp.slice(prefix.length);
+      if (rest.includes('/')) {
+        const folder = rest.split('/')[0];
+        if (!seen.has(folder)) { seen.add(folder); out.push({ name: folder, path: `${norm}/${folder}`, is_dir: true }); }
+      } else {
+        out.push({ name: item.name, path: vp, is_dir: false });
+      }
+    }
+    return out;
+  }
+
+  function openPeerAccessModal(peer, triggerEl) {
+    openAccessModal({
+      title: `Access for ${peer.name}`,
+      subtitle: 'Control which folders & files this device can view or edit',
+      policy: peer.access_policy || {},
+      readonly: Boolean(peer.readonly),
+      showReadonly: true,
+      showApplyExisting: false,
+      triggerEl,
+      loadChildren: loadMacAccessChildren,
+      onSave: async (pol, readonly) => {
+        await apiFetch('/api/peers/' + encodeURIComponent(peer.peer_id) + '/access', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ readonly, ...pol }),
+        });
+        recordRecentOption('Device Access Control');
+        toast(`${peer.name}: ${policySummaryText(pol, readonly)}`);
+        await refreshPeers();
+        loadNetworkInfo();
+      },
+    });
+  }
+
+  function openDefaultAccessModal(triggerEl) {
+    openAccessModal({
+      title: 'Default Access for New Devices',
+      subtitle: 'Applies to newly paired devices (optionally apply to existing)',
+      policy: state.defaultAccessPolicy || {},
+      readonly: false,
+      showReadonly: false,
+      showApplyExisting: true,
+      triggerEl,
+      loadChildren: loadMacAccessChildren,
+      onSave: async (pol, _ro, applyExisting) => {
+        const res = await apiFetch('/api/access/default', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...pol, apply_to_existing: applyExisting }),
+        });
+        state.defaultAccessPolicy = res.default_access_policy || pol;
+        recordRecentOption('Default Device Access');
+        toast('Default device access updated');
+        updateSettingsSummaries();
+        await refreshPeers();
+      },
+    });
+  }
+
+  function openBrowserAccessModal(triggerEl) {
+    openAccessModal({
+      title: `Host Access to My Shared Items`,
+      subtitle: `Choose which shared folders & files ${hostLabel()} can read`,
+      policy: state.browserAccessPolicy,
+      readonly: false,
+      showReadonly: false,
+      showApplyExisting: false,
+      triggerEl,
+      loadChildren: loadBrowserAccessChildren,
+      onSave: async (pol) => {
+        saveBrowserAccessPolicy(pol);
+        recordRecentOption('Shared File Access');
+        toast(`Host access: ${policySummaryText(pol, false)}`);
+        updateSettingsSummaries();
+      },
+    });
+  }
+
+  async function refreshBrowserPermissionsStatus() {
+    const list = $('settingsPermList');
+    if (!list) return;
+    const rows = [];
+    if ('Notification' in window) {
+      const st = Notification.permission;
+      rows.push({ name: 'Notifications', status: st === 'granted' ? 'ok' : (st === 'denied' ? 'bad' : 'warn'), label: st === 'granted' ? 'Allowed' : (st === 'denied' ? 'Blocked' : 'Ask') });
+    }
+    if (navigator.permissions && navigator.permissions.query) {
+      try {
+        const c = await navigator.permissions.query({ name: 'clipboard-read' });
+        rows.push({ name: 'Clipboard Read', status: c.state === 'granted' ? 'ok' : (c.state === 'denied' ? 'bad' : 'warn'), label: c.state });
+      } catch (_) {}
+      try {
+        const cam = await navigator.permissions.query({ name: 'camera' });
+        rows.push({ name: 'Camera (QR Scan)', status: cam.state === 'granted' ? 'ok' : (cam.state === 'denied' ? 'bad' : 'warn'), label: cam.state });
+      } catch (_) {}
+    }
+    rows.push({
+      name: 'Shared Folders',
+      status: state.writableDirHandles.size > 0 || state.sharedFiles.size > 0 ? 'ok' : 'warn',
+      label: state.writableDirHandles.size > 0 ? `${state.writableDirHandles.size} writable` : (state.sharedFiles.size > 0 ? `${state.sharedFiles.size} file(s)` : 'None yet'),
+    });
+    list.innerHTML = rows.map((r) => `<div class="settings-perm-item"><span>${escapeHtml(r.name)}</span><span class="perm-badge ${r.status}">${escapeHtml(r.label)}</span></div>`).join('');
+  }
+
+  function updateSettingsSummaries() {
+    const isAdmin = state.role === 'mac_admin';
+    $('settingsAdminAccessRow').classList.toggle('hidden', !isAdmin);
+    $('settingsDevicesCard').classList.toggle('hidden', !isAdmin);
+    $('settingsPeerAccessRow').classList.toggle('hidden', isAdmin || !state.token);
+    if ($('settingsDefaultAccessSummary')) $('settingsDefaultAccessSummary').textContent = policySummaryText(state.defaultAccessPolicy, false);
+    if ($('settingsPeerAccessSummary')) $('settingsPeerAccessSummary').textContent = policySummaryText(state.browserAccessPolicy, false);
+    if ($('settingsDevicesSummary')) {
+      const offline = state.peers.filter((p) => !p.connected).length;
+      $('settingsDevicesSummary').textContent = `${state.peers.length} remembered · ${offline} offline`;
+    }
+    if ($('settingsRelaySummary')) {
+      $('settingsRelaySummary').textContent = IS_RELAY ? 'Connected via Private Relay' : (state.networkInfo?.pairing?.relay_web_url ? 'Wi-Fi + Relay Ready' : 'Same Wi-Fi / Hotspot');
+    }
+  }
+
+  function renderRecentChips() {
+    const sec = $('settingsRecentSection');
+    const box = $('settingsRecentChips');
+    if (!sec || !box) return;
+    const recent = getRecentOptions();
+    sec.classList.toggle('hidden', !recent.length);
+    box.innerHTML = '';
+    for (const lbl of recent.slice(0, 6)) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'settings-chip';
+      b.textContent = lbl;
+      b.onclick = () => {
+        if (lbl === 'Default Device Access' && state.role === 'mac_admin') openDefaultAccessModal(b);
+        else if (lbl === 'Shared File Access') openBrowserAccessModal(b);
+        else if (lbl === 'Clear Offline Devices' && $('btnClearOfflinePeers')) $('btnClearOfflinePeers').click();
+        else if (lbl === 'Grant All Permissions' && $('btnGrantAllPerms')) $('btnGrantAllPerms').click();
+        else if (lbl === 'Connect / QR') { closeModal('settingsModal'); showPairModal(Boolean(state.token), b); }
+        else toast(lbl);
+      };
+      box.appendChild(b);
+    }
+  }
+
+  function openSettingsModal(triggerEl) {
+    $('settingsDeviceName').value = getSavedClientDeviceName() || defaultDeviceLabel();
+    $('settingsAutoClip').checked = Boolean($('chkAutoClip').checked);
+    try { $('settingsShowHidden').checked = localStorage.getItem('nb_show_hidden') === '1'; } catch (_) {}
+    renderRecentChips();
+    updateSettingsSummaries();
+    refreshBrowserPermissionsStatus();
+
+    $('btnSaveDeviceName').onclick = () => {
+      const val = $('settingsDeviceName').value.trim();
+      if (!val) return;
+      saveClientDeviceName(val);
+      recordRecentOption('Device Display Name');
+      toast('Saved device name: ' + val);
+      renderRecentChips();
+    };
+    $('settingsShowHidden').onchange = (e) => {
+      try { localStorage.setItem('nb_show_hidden', e.target.checked ? '1' : '0'); } catch (_) {}
+      state.panes.mac.includeHidden = e.target.checked;
+      state.panes.phone.includeHidden = e.target.checked;
+      $('hiddenMac').checked = e.target.checked;
+      $('hiddenPhone').checked = e.target.checked;
+      recordRecentOption('Show Hidden Files');
+      loadPane('mac', state.panes.mac.path);
+    };
+    $('settingsAutoClip').onchange = (e) => {
+      $('chkAutoClip').checked = e.target.checked;
+      $('chkAutoClip').dispatchEvent(new Event('change'));
+      recordRecentOption('Auto-sync Clipboard');
+    };
+    $('btnSettingsDefaultAccess').onclick = (ev) => openDefaultAccessModal(ev.currentTarget);
+    $('btnSettingsPeerAccess').onclick = (ev) => openBrowserAccessModal(ev.currentTarget);
+    $('btnSettingsOpenPair').onclick = () => {
+      recordRecentOption('Connect / QR');
+      closeModal('settingsModal');
+      showPairModal(Boolean(state.token), $('btnOpenPair'));
+    };
+    $('btnClearOfflinePeers').onclick = async () => {
+      try {
+        const res = await apiFetch('/api/peers/offline', { method: 'DELETE' });
+        recordRecentOption('Clear Offline Devices');
+        await refreshPeers();
+        updateSettingsSummaries();
+        renderRecentChips();
+        toast(res.removed ? `Cleared ${res.removed} offline device(s)` : 'No offline devices to clear');
+      } catch (err) {
+        toast('Error: ' + err.message);
+      }
+    };
+    $('btnGrantAllPerms').onclick = async () => {
+      recordRecentOption('Grant All Permissions');
+      if ('Notification' in window && Notification.permission === 'default') {
+        try { await Notification.requestPermission(); } catch (_) {}
+      }
+      if (navigator.clipboard && navigator.clipboard.readText) {
+        try { await navigator.clipboard.readText(); } catch (_) {}
+      }
+      if (window.showDirectoryPicker && state.role === 'peer' && state.writableDirHandles.size === 0) {
+        try {
+          const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
+          state.writableDirHandles.set('dir_' + (state.writableDirHandles.size + 1), { name: handle.name, handle });
+          renderLocalShareLists();
+        } catch (_) {}
+      }
+      await refreshBrowserPermissionsStatus();
+      renderRecentChips();
+      toast('Permissions checked');
+    };
+
+    openModalFrom('settingsModal', triggerEl, 'modal_settings');
   }
 
   bindEvents();

@@ -123,6 +123,18 @@ cat > "$CONTENTS/Info.plist" <<EOF
   <true/>
   <key>NSLocalNetworkUsageDescription</key>
   <string>NoBorders discovers and pairs with your phone over local Wi-Fi and mobile hotspots.</string>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>NoBorders needs access to your Desktop folder to share it with your paired devices when you allow it.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>NoBorders needs access to your Documents folder to share it with your paired devices when you allow it.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>NoBorders needs access to your Downloads folder to share it with your paired devices when you allow it.</string>
+  <key>NSPhotoLibraryUsageDescription</key>
+  <string>NoBorders needs access to your Photos library to share photos and videos with your paired devices when you allow it.</string>
+  <key>NSRemovableVolumesUsageDescription</key>
+  <string>NoBorders needs access to removable drives so you can share files on external storage with your paired devices.</string>
+  <key>NSNetworkVolumesUsageDescription</key>
+  <string>NoBorders needs access to network volumes so you can share files with your paired devices when you allow it.</string>
 </dict>
 </plist>
 EOF

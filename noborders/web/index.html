@@ -45,6 +45,10 @@
           <span>Clipboard</span>
           <span class="badge hidden" id="clipBadge">New</span>
         </button>
+        <button class="btn btn-dark" id="btnOpenSettings" type="button">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span>Settings</span>
+        </button>
         <button class="btn btn-light" id="btnOpenPair" type="button">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM18 18h3v3h-3zM14 20h2"/></svg>
           <span>Connect / QR</span>
@@ -117,6 +121,7 @@
             </div>
             <div class="pane-heading">
               <select class="peer-select" id="peerSelect"></select>
+              <button class="btn btn-sm" id="btnPeerAccess" type="button">Access ▾</button>
               <button class="btn btn-sm btn-brown" id="btnMountFinder" type="button">Open in Finder</button>
               <span class="sel-pill hidden" id="selCountPhone">0 selected</span>
             </div>
@@ -201,7 +206,10 @@
           <div class="share-section">
             <div class="share-sec-head">
               <h4>Shared (<span id="sharedCountLabel">0</span>)</h4>
-              <button class="btn btn-sm btn-ghost" id="btnClearShared" type="button">Clear</button>
+              <div style="display:flex;gap:6px;align-items:center;">
+                <button class="btn btn-sm" id="btnBrowserAccess" type="button">Access ▾</button>
+                <button class="btn btn-sm btn-ghost" id="btnClearShared" type="button">Clear</button>
+              </div>
             </div>
             <div class="share-list" id="localSharedList"></div>
           </div>
@@ -337,6 +345,114 @@
               </details>
             </div>
           </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div class="modal-backdrop hidden" id="settingsModal">
+    <div class="modal modal-md">
+      <div class="modal-header">
+        <h3>Settings</h3>
+        <button class="btn btn-sm btn-ghost" id="btnCloseSettings" type="button">✕</button>
+      </div>
+      <div class="modal-body settings-body">
+        <div id="settingsRecentSection" class="settings-card hidden">
+          <h4>Recently Used</h4>
+          <div class="settings-chips" id="settingsRecentChips"></div>
+        </div>
+
+        <div class="settings-card">
+          <h4>Device &amp; Workspace Setup</h4>
+          <label class="settings-field">
+            <span>Device Display Name</span>
+            <div style="display:flex;gap:6px;">
+              <input id="settingsDeviceName" type="text" placeholder="My Browser / Phone" />
+              <button class="btn btn-sm btn-black" id="btnSaveDeviceName" type="button">Save</button>
+            </div>
+          </label>
+          <label class="chk-inline settings-chk">
+            <input type="checkbox" id="settingsShowHidden" /> Show hidden files by default
+          </label>
+          <label class="chk-inline settings-chk">
+            <input type="checkbox" id="settingsAutoClip" checked /> Auto-sync clipboard
+          </label>
+          <div class="settings-row hidden" id="settingsAdminAccessRow">
+            <div>
+              <strong>Default Access for New Devices</strong>
+              <div class="muted small" id="settingsDefaultAccessSummary">All folders &amp; files allowed</div>
+            </div>
+            <button class="btn btn-sm btn-brown" id="btnSettingsDefaultAccess" type="button">Access ▾</button>
+          </div>
+          <div class="settings-row hidden" id="settingsPeerAccessRow">
+            <div>
+              <strong>Host Access to My Shared Files</strong>
+              <div class="muted small" id="settingsPeerAccessSummary">All shared items allowed</div>
+            </div>
+            <button class="btn btn-sm btn-brown" id="btnSettingsPeerAccess" type="button">Access ▾</button>
+          </div>
+        </div>
+
+        <div class="settings-card">
+          <div class="settings-card-head">
+            <h4>Permissions</h4>
+            <button class="btn btn-sm btn-brown" id="btnGrantAllPerms" type="button">Grant All</button>
+          </div>
+          <div class="settings-perm-list" id="settingsPermList"></div>
+        </div>
+
+        <div class="settings-card hidden" id="settingsDevicesCard">
+          <div class="settings-card-head">
+            <div>
+              <h4>Remembered Devices</h4>
+              <div class="muted small" id="settingsDevicesSummary">0 remembered</div>
+            </div>
+            <button class="btn btn-sm" id="btnClearOfflinePeers" type="button">Clear Offline</button>
+          </div>
+        </div>
+
+        <div class="settings-card">
+          <div class="settings-card-head">
+            <div>
+              <h4>Connection &amp; Pairing</h4>
+              <div class="muted small" id="settingsRelaySummary">Same Wi-Fi / Hotspot</div>
+            </div>
+            <button class="btn btn-sm" id="btnSettingsOpenPair" type="button">Connect / QR</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Reusable Expandable Access Control Modal / Dropdown -->
+  <div class="modal-backdrop hidden" id="accessModal">
+    <div class="modal modal-md access-modal">
+      <div class="modal-header">
+        <div>
+          <h3 id="accessModalTitle">Access Control</h3>
+          <div class="muted small" id="accessModalSub">Choose which folders and files can be accessed</div>
+        </div>
+        <button class="btn btn-sm btn-ghost" id="btnCloseAccessModal" type="button">✕</button>
+      </div>
+      <div class="modal-body access-modal-body">
+        <div class="access-controls-row">
+          <div id="accessReadonlyGroup" class="access-ro-group">
+            <button class="btn btn-sm" id="btnAccessFull" type="button">Full Access</button>
+            <button class="btn btn-sm" id="btnAccessViewOnly" type="button">View Only</button>
+          </div>
+          <div style="display:flex;gap:6px;margin-left:auto;">
+            <button class="btn btn-sm" id="btnAccessAllowAll" type="button">Allow All</button>
+            <button class="btn btn-sm" id="btnAccessBlockAll" type="button">Block All</button>
+          </div>
+        </div>
+        <div class="access-tree" id="accessTreeContainer"></div>
+        <label class="chk-inline hidden" id="accessApplyExistingWrap">
+          <input type="checkbox" id="chkAccessApplyExisting" /> Apply to all existing remembered devices
+        </label>
+        <div class="row-actions" style="justify-content:flex-end;margin-top:8px;">
+          <button class="btn btn-sm" id="btnCancelAccess" type="button">Cancel</button>
+          <button class="btn btn-sm btn-brown" id="btnSaveAccess" type="button">Save Access</button>
         </div>
       </div>
     </div>

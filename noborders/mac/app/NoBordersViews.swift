@@ -8,6 +8,9 @@ final class NoBordersUIState: ObservableObject {
     @Published var clipDraft: String = ""
     @Published var showingRelaySheet: Bool = false
     @Published var showingFoldersSheet: Bool = false
+    @Published var showingSettingsSheet: Bool = false
+    @Published var openAccessPopoverPeerId: String? = nil
+    @Published var showingDefaultAccessPopover: Bool = false
     @Published var relayDraft: String = ""
     @Published var modeSwitchCount: Int = 0
     let confirmStore = NBConfirmStore()
@@ -61,7 +64,7 @@ struct NoBordersMainView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(NBTheme.ivory)
         }
-        .nbStageFocus(ui.showingRelaySheet || ui.showingFoldersSheet)
+        .nbStageFocus(ui.showingRelaySheet || ui.showingFoldersSheet || ui.showingSettingsSheet)
         .overlay(alignment: .bottom) {
             if let toast = client.toastMessage {
                 Text(toast)
@@ -90,6 +93,9 @@ struct NoBordersMainView: View {
         }
         .sheet(isPresented: $ui.showingFoldersSheet) {
             sharedFoldersSheet
+        }
+        .sheet(isPresented: $ui.showingSettingsSheet) {
+            settingsSheet
         }
         .alert("Update Available · v\(client.latestVersion ?? "")", isPresented: $client.updatePromptPending) {
             Button("Update Now") {
@@ -184,6 +190,13 @@ struct NoBordersMainView: View {
                     client.openDrivesFolderInFinder()
                 } label: {
                     Label("Drives in Finder", systemImage: "folder.fill")
+                }
+                .buttonStyle(NBActionButtonStyle(variant: .subtleDark, compact: true))
+
+                Button {
+                    ui.showingSettingsSheet = true
+                } label: {
+                    Label("Settings", systemImage: "gearshape.fill")
                 }
                 .buttonStyle(NBActionButtonStyle(variant: .subtleDark, compact: true))
             }
@@ -440,8 +453,34 @@ struct NoBordersMainView: View {
     private var rightWorkspacePane: some View {
         ScrollView {
             VStack(spacing: 14) {
+                if client.folderPermissions.contains(where: { $0.status == "denied" }) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "lock.shield")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(NBTheme.brown)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Some shareable folders are blocked in macOS Privacy")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(NBTheme.ink)
+                            Text("Open Settings to review or grant all folders at once.")
+                                .font(.system(size: 11))
+                                .foregroundStyle(NBTheme.muted)
+                        }
+                        Spacer()
+                        Button("Open Settings") {
+                            ui.showingSettingsSheet = true
+                        }
+                        .buttonStyle(NBActionButtonStyle(variant: .brown, compact: true))
+                    }
+                    .padding(12)
+                    .background(NBTheme.brownSoft)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(NBTheme.brown.opacity(0.28), lineWidth: 1)
+                    )
+                }
                 phonesCard
-                automationCard
                 clipboardCard
             }
         }
@@ -539,8 +578,8 @@ struct NoBordersMainView: View {
 
                     Text(
                         peer.connected
-                            ? (peer.finderMounted ? "Mounted in Finder · \(peer.mountedPath ?? client.drivesDir)" : "Connected · Ready for Finder")
-                            : "Paired · Auto-opens Finder when online"
+                            ? (peer.finderMounted ? "Mounted in Finder · \(peer.mountedPath ?? client.drivesDir)" : "Connected · \(peer.accessPolicy.summaryText(totalRoots: client.macRoots.count, readonly: peer.readonly))")
+                            : "Paired · \(peer.accessPolicy.summaryText(totalRoots: client.macRoots.count, readonly: peer.readonly))"
                     )
                     .font(.system(size: 11.5))
                     .foregroundStyle(NBTheme.muted)
@@ -572,10 +611,49 @@ struct NoBordersMainView: View {
                     .buttonStyle(NBActionButtonStyle(variant: .brown, compact: true))
                 }
 
-                Button(peer.readonly ? "Allow Edits" : "View Only") {
-                    Task { await client.setPeerAccess(peerId: peer.peerId, readonly: !peer.readonly) }
+                Button {
+                    ui.openAccessPopoverPeerId = (ui.openAccessPopoverPeerId == peer.peerId) ? nil : peer.peerId
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "folder.badge.gearshape")
+                        Text("Access")
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9, weight: .bold))
+                    }
                 }
                 .buttonStyle(NBActionButtonStyle(variant: .outline, compact: true))
+                .popover(
+                    isPresented: Binding(
+                        get: { ui.openAccessPopoverPeerId == peer.peerId },
+                        set: { isOpen in
+                            if !isOpen && ui.openAccessPopoverPeerId == peer.peerId {
+                                ui.openAccessPopoverPeerId = nil
+                            }
+                        }
+                    ),
+                    arrowEdge: .bottom
+                ) {
+                    NBAccessControlPopover(
+                        title: "\(peer.name) Access",
+                        client: client,
+                        policy: peer.accessPolicy,
+                        showReadonlyToggle: true,
+                        readonly: peer.readonly,
+                        showApplyAll: false,
+                        onToggleReadonly: { ro in
+                            Task {
+                                await client.updatePeerAccessPolicy(peerId: peer.peerId, policy: peer.accessPolicy, readonly: ro)
+                            }
+                        },
+                        onPolicyChange: { updated in
+                            Task {
+                                await client.updatePeerAccessPolicy(peerId: peer.peerId, policy: updated)
+                            }
+                        },
+                        onApplyAll: nil,
+                        onClose: { ui.openAccessPopoverPeerId = nil }
+                    )
+                }
 
                 Button("Unlink") {
                     Task { await client.unlinkPeer(peerId: peer.peerId) }
@@ -918,6 +996,524 @@ struct NoBordersMainView: View {
         }
         .padding(20)
         .frame(width: 480)
+        .background(NBTheme.ivory)
+    }
+
+    private var effectiveRecentOptionIds: [String] {
+        let fallback = ["auto_mount", "permissions", "default_access", "shared_folders", "relay", "launch_login"]
+        var combined = client.settings.recentlyUsedOptions
+        for id in fallback where !combined.contains(id) && combined.count < 6 {
+            combined.append(id)
+        }
+        return combined
+    }
+
+    private func recentOptionMeta(_ id: String) -> (title: String, icon: String, action: () -> Void)? {
+        switch id {
+        case "auto_mount":
+            return (client.autoMountFinder ? "Auto-Finder: On" : "Auto-Finder: Off", "macwindow.on.rectangle", {
+                Task { await client.setAutoMountFinder(!client.autoMountFinder) }
+            })
+        case "launch_login":
+            return (client.launchAtLogin ? "At Login: On" : "At Login: Off", "power", {
+                client.setLaunchAtLogin(!client.launchAtLogin)
+            })
+        case "permissions":
+            return ("Grant Folder Access", "lock.shield", {
+                Task { await client.requestAllFolderPermissionsUpfront(force: true) }
+            })
+        case "default_access":
+            return ("Default Access ▾", "folder.badge.gearshape", {
+                ui.showingDefaultAccessPopover = true
+            })
+        case "access_control":
+            return ("Connected Phones", "iphone.and.arrow.forward", {
+                ui.showingSettingsSheet = false
+            })
+        case "shared_folders":
+            return ("Shared Folders", "folder.badge.plus", {
+                ui.showingSettingsSheet = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    ui.showingFoldersSheet = true
+                }
+            })
+        case "relay":
+            return ("Relay Setup", "network", {
+                ui.relayDraft = client.settings.relayUrl
+                ui.showingSettingsSheet = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    ui.showingRelaySheet = true
+                }
+            })
+        case "updates":
+            return ("Check Updates", "arrow.down.circle", {
+                Task { await client.checkForUpdates(userInitiated: true) }
+            })
+        case "drives_finder":
+            return ("Open Drives", "folder.fill", {
+                client.openDrivesFolderInFinder()
+            })
+        default:
+            return nil
+        }
+    }
+
+    private var settingsSheet: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Settings")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundStyle(NBTheme.ink)
+                    Text("Recently used options, Mac setup, permissions & default access")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(NBTheme.muted)
+                }
+                Spacer()
+                Button("Done") { ui.showingSettingsSheet = false }
+                    .buttonStyle(NBActionButtonStyle(variant: .black, compact: true))
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
+            .background(NBTheme.white)
+            .overlay(Rectangle().frame(height: 1).foregroundStyle(NBTheme.border), alignment: .bottom)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    // Recently Used quick bar
+                    NBCard(padding: 14) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Recently Used")
+                                .font(.system(size: 13.5, weight: .bold))
+                                .foregroundStyle(NBTheme.ink)
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], spacing: 8) {
+                                ForEach(effectiveRecentOptionIds, id: \.self) { optId in
+                                    if let meta = recentOptionMeta(optId) {
+                                        Button(action: meta.action) {
+                                            HStack(spacing: 6) {
+                                                Image(systemName: meta.icon)
+                                                    .font(.system(size: 11.5, weight: .semibold))
+                                                    .foregroundStyle(NBTheme.brown)
+                                                Text(meta.title)
+                                                    .font(.system(size: 11.5, weight: .semibold))
+                                                    .foregroundStyle(NBTheme.ink)
+                                                    .lineLimit(1)
+                                                Spacer(minLength: 0)
+                                            }
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 7)
+                                            .background(NBTheme.ivory)
+                                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                    .stroke(NBTheme.border, lineWidth: 1)
+                                            )
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Existing Mac Setup & Automation card
+                    automationCard
+
+                    // Default Folder & File Access Control
+                    NBCard(padding: 14) {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Default Device Access")
+                                    .font(.system(size: 13.5, weight: .bold))
+                                    .foregroundStyle(NBTheme.ink)
+                                Text("Applied to newly paired devices · \(client.defaultAccessPolicy.summaryText(totalRoots: client.macRoots.count))")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(NBTheme.muted)
+                            }
+                            Spacer()
+                            Button {
+                                ui.showingDefaultAccessPopover = true
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "folder.badge.gearshape")
+                                    Text("Control Folders & Files")
+                                    Image(systemName: "chevron.down")
+                                        .font(.system(size: 9, weight: .bold))
+                                }
+                            }
+                            .buttonStyle(NBActionButtonStyle(variant: .outline, compact: true))
+                            .popover(isPresented: $ui.showingDefaultAccessPopover, arrowEdge: .bottom) {
+                                NBAccessControlPopover(
+                                    title: "Default Folder & File Access",
+                                    client: client,
+                                    policy: client.defaultAccessPolicy,
+                                    showReadonlyToggle: false,
+                                    readonly: false,
+                                    showApplyAll: true,
+                                    onToggleReadonly: nil,
+                                    onPolicyChange: { updated in
+                                        Task { await client.updateDefaultAccessPolicy(updated, applyToExisting: false) }
+                                    },
+                                    onApplyAll: { updated in
+                                        Task { await client.updateDefaultAccessPolicy(updated, applyToExisting: true) }
+                                    },
+                                    onClose: { ui.showingDefaultAccessPopover = false }
+                                )
+                            }
+                        }
+                    }
+
+                    // Shareable Folder Permissions status
+                    NBCard(padding: 14) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Shareable Folder Permissions")
+                                        .font(.system(size: 13.5, weight: .bold))
+                                        .foregroundStyle(NBTheme.ink)
+                                    Text("Requested upfront so linked phones never trigger surprise prompts")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(NBTheme.muted)
+                                }
+                                Spacer()
+                                Button(client.requestingPermissions ? "Checking…" : "Grant All") {
+                                    Task { await client.requestAllFolderPermissionsUpfront(force: true) }
+                                }
+                                .buttonStyle(NBActionButtonStyle(variant: .brown, compact: true))
+                                .disabled(client.requestingPermissions)
+                            }
+
+                            if !client.folderPermissions.isEmpty {
+                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 155), spacing: 6)], spacing: 6) {
+                                    ForEach(client.folderPermissions) { item in
+                                        HStack(spacing: 6) {
+                                            Circle()
+                                                .fill(item.status == "granted" ? NBTheme.ok : (item.status == "denied" ? NBTheme.danger : NBTheme.borderStrong))
+                                                .frame(width: 7, height: 7)
+                                            Text(item.name)
+                                                .font(.system(size: 11.5, weight: .medium))
+                                                .foregroundStyle(NBTheme.ink)
+                                                .lineLimit(1)
+                                            Spacer(minLength: 0)
+                                            Text(item.status == "granted" ? "OK" : (item.status == "denied" ? "Denied" : (item.status == "missing" ? "N/A" : "…")))
+                                                .font(.system(size: 10, weight: .semibold))
+                                                .foregroundStyle(item.status == "granted" ? NBTheme.ok : (item.status == "denied" ? NBTheme.danger : NBTheme.muted))
+                                        }
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 5)
+                                        .background(NBTheme.ivory)
+                                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                    }
+                                }
+                            }
+
+                            HStack(spacing: 8) {
+                                Button("Open Files & Folders Privacy") {
+                                    client.openPrivacySettings(fullDisk: false)
+                                }
+                                .buttonStyle(NBActionButtonStyle(variant: .outline, compact: true))
+                                Button("Open Full Disk Access") {
+                                    client.openPrivacySettings(fullDisk: true)
+                                }
+                                .buttonStyle(NBActionButtonStyle(variant: .outline, compact: true))
+                            }
+                        }
+                    }
+
+                    // Remembered Devices & Diagnostics
+                    NBCard(padding: 14) {
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Remembered Devices & Diagnostics")
+                                    .font(.system(size: 13.5, weight: .bold))
+                                    .foregroundStyle(NBTheme.ink)
+                                Text("\(client.peers.count) remembered device(s) · duplicates auto-merged by hardware ID & key")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(NBTheme.muted)
+                            }
+                            Spacer()
+                            Button("Clear Offline") {
+                                Task { await client.clearOfflinePeers() }
+                            }
+                            .buttonStyle(NBActionButtonStyle(variant: .outline, compact: true))
+                            Button("View Log") {
+                                client.openHubLog()
+                            }
+                            .buttonStyle(NBActionButtonStyle(variant: .outline, compact: true))
+                        }
+                    }
+                }
+                .padding(18)
+            }
+            .background(NBTheme.ivory)
+        }
+        .frame(width: 610, height: 600)
+        .background(NBTheme.ivory)
+    }
+}
+
+private struct AccessNodeEntry: Identifiable {
+    var id: String { path }
+    let name: String
+    let path: String
+    let isDir: Bool
+    let isRoot: Bool
+    let depth: Int
+}
+
+@MainActor
+private final class NBAccessPopoverState: ObservableObject {
+    @Published var draft: DeviceAccessPolicy
+    @Published var draftReadonly: Bool
+    @Published var expandedPaths: Set<String> = []
+    @Published var childrenByPath: [String: [AccessNodeEntry]] = [:]
+    @Published var loadingPaths: Set<String> = []
+
+    init(policy: DeviceAccessPolicy, readonly: Bool) {
+        self.draft = policy
+        self.draftReadonly = readonly
+    }
+}
+
+struct NBAccessControlPopover: View {
+    let title: String
+    @ObservedObject var client: NoBordersHubClient
+    let policy: DeviceAccessPolicy
+    let showReadonlyToggle: Bool
+    let readonly: Bool
+    let showApplyAll: Bool
+    let onToggleReadonly: ((Bool) -> Void)?
+    let onPolicyChange: (DeviceAccessPolicy) -> Void
+    let onApplyAll: ((DeviceAccessPolicy) -> Void)?
+    let onClose: () -> Void
+
+    @StateObject private var vm: NBAccessPopoverState
+
+    init(
+        title: String,
+        client: NoBordersHubClient,
+        policy: DeviceAccessPolicy,
+        showReadonlyToggle: Bool,
+        readonly: Bool,
+        showApplyAll: Bool,
+        onToggleReadonly: ((Bool) -> Void)?,
+        onPolicyChange: @escaping (DeviceAccessPolicy) -> Void,
+        onApplyAll: ((DeviceAccessPolicy) -> Void)?,
+        onClose: @escaping () -> Void
+    ) {
+        self.title = title
+        self.client = client
+        self.policy = policy
+        self.showReadonlyToggle = showReadonlyToggle
+        self.readonly = readonly
+        self.showApplyAll = showApplyAll
+        self.onToggleReadonly = onToggleReadonly
+        self.onPolicyChange = onPolicyChange
+        self.onApplyAll = onApplyAll
+        self.onClose = onClose
+        _vm = StateObject(wrappedValue: NBAccessPopoverState(policy: policy, readonly: readonly))
+    }
+
+    private var allRootIds: [String] {
+        client.macRoots.map { $0.id }
+    }
+
+    private var visibleRows: [AccessNodeEntry] {
+        var rows: [AccessNodeEntry] = []
+        func appendChildren(of path: String, depth: Int) {
+            guard let kids = vm.childrenByPath[path] else { return }
+            for kid in kids {
+                rows.append(AccessNodeEntry(name: kid.name, path: kid.path, isDir: kid.isDir, isRoot: false, depth: depth))
+                if kid.isDir && vm.expandedPaths.contains(kid.path) {
+                    appendChildren(of: kid.path, depth: depth + 1)
+                }
+            }
+        }
+        for root in client.macRoots {
+            rows.append(AccessNodeEntry(name: root.name, path: root.id, isDir: true, isRoot: true, depth: 0))
+            if vm.expandedPaths.contains(root.id) {
+                appendChildren(of: root.id, depth: 1)
+            }
+        }
+        return rows
+    }
+
+    private func isChecked(_ node: AccessNodeEntry) -> Bool {
+        vm.draft.isPathAllowed(node.path)
+    }
+
+    private func isPartial(_ node: AccessNodeEntry) -> Bool {
+        guard node.isDir else { return false }
+        let allowed = vm.draft.isPathAllowed(node.path)
+        return (allowed && vm.draft.hasDeniedDescendant(under: node.path))
+            || (!allowed && vm.draft.hasAllowedDescendant(under: node.path))
+    }
+
+    private func toggleExpand(_ node: AccessNodeEntry) {
+        if vm.expandedPaths.contains(node.path) {
+            vm.expandedPaths.remove(node.path)
+            return
+        }
+        vm.expandedPaths.insert(node.path)
+        if vm.childrenByPath[node.path] == nil {
+            vm.loadingPaths.insert(node.path)
+            Task { @MainActor in
+                let raw = await client.listRemoteEntries(side: "mac", peerId: nil, path: node.path)
+                let parsed = raw.compactMap { e -> AccessNodeEntry? in
+                    guard let name = e["name"] as? String,
+                          let p = e["path"] as? String else { return nil }
+                    let isDir = (e["is_dir"] as? Bool) ?? false
+                    return AccessNodeEntry(name: name, path: p, isDir: isDir, isRoot: false, depth: node.depth + 1)
+                }
+                vm.childrenByPath[node.path] = parsed
+                vm.loadingPaths.remove(node.path)
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(title)
+                    .font(.system(size: 13.5, weight: .bold))
+                    .foregroundStyle(NBTheme.ink)
+                    .lineLimit(1)
+                Spacer()
+                Button("Done") { onClose() }
+                    .buttonStyle(NBActionButtonStyle(variant: .black, compact: true))
+            }
+
+            if showReadonlyToggle {
+                HStack(spacing: 6) {
+                    Button {
+                        vm.draftReadonly = false
+                        onToggleReadonly?(false)
+                    } label: {
+                        Text("Full Access (Edit)")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(NBActionButtonStyle(variant: !vm.draftReadonly ? .brown : .outline, compact: true))
+
+                    Button {
+                        vm.draftReadonly = true
+                        onToggleReadonly?(true)
+                    } label: {
+                        Text("View Only")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(NBActionButtonStyle(variant: vm.draftReadonly ? .brown : .outline, compact: true))
+                }
+            }
+
+            HStack(spacing: 6) {
+                Button("Allow All") {
+                    let next = DeviceAccessPolicy(allowedRoots: nil, allowedPaths: nil, deniedPaths: [])
+                    vm.draft = next
+                    onPolicyChange(next)
+                }
+                .buttonStyle(NBActionButtonStyle(variant: .outline, compact: true))
+
+                Button("Block All") {
+                    let next = DeviceAccessPolicy(allowedRoots: [], allowedPaths: nil, deniedPaths: [])
+                    vm.draft = next
+                    onPolicyChange(next)
+                }
+                .buttonStyle(NBActionButtonStyle(variant: .outline, compact: true))
+
+                Spacer()
+                Text(vm.draft.summaryText(totalRoots: client.macRoots.count, readonly: vm.draftReadonly))
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(NBTheme.muted)
+            }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(visibleRows) { node in
+                        let checked = isChecked(node)
+                        let partial = isPartial(node)
+                        HStack(spacing: 6) {
+                            Spacer().frame(width: CGFloat(node.depth) * 14)
+
+                            if node.isDir {
+                                Button {
+                                    toggleExpand(node)
+                                } label: {
+                                    if vm.loadingPaths.contains(node.path) {
+                                        ProgressView().controlSize(.mini).frame(width: 14, height: 14)
+                                    } else {
+                                        Image(systemName: vm.expandedPaths.contains(node.path) ? "chevron.down" : "chevron.right")
+                                            .font(.system(size: 9.5, weight: .bold))
+                                            .foregroundStyle(NBTheme.muted)
+                                            .frame(width: 14, height: 14)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                            } else {
+                                Spacer().frame(width: 14)
+                            }
+
+                            Button {
+                                let next = vm.draft.toggle(
+                                    vpath: node.path,
+                                    isRoot: node.isRoot,
+                                    allRootIds: allRootIds,
+                                    currentlyAllowed: checked
+                                )
+                                vm.draft = next
+                                onPolicyChange(next)
+                            } label: {
+                                Image(systemName: partial ? "minus.square.fill" : (checked ? "checkmark.square.fill" : "square"))
+                                    .font(.system(size: 13.5))
+                                    .foregroundStyle(partial || checked ? NBTheme.brown : NBTheme.borderStrong)
+                            }
+                            .buttonStyle(.plain)
+
+                            Image(systemName: node.isRoot ? "externaldrive.fill" : (node.isDir ? "folder.fill" : "doc"))
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(checked ? (node.isDir ? NBTheme.brown : NBTheme.ink) : NBTheme.muted.opacity(0.6))
+
+                            Text(node.name)
+                                .font(.system(size: 12, weight: node.isRoot ? .semibold : .regular))
+                                .foregroundStyle(checked ? NBTheme.ink : NBTheme.muted)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 4)
+                        .background(checked ? Color.clear : NBTheme.dangerBg.opacity(0.45))
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                }
+            }
+            .frame(maxHeight: 280)
+            .padding(6)
+            .background(NBTheme.white)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(NBTheme.border, lineWidth: 1)
+            )
+
+            if showApplyAll, let onApplyAll {
+                HStack {
+                    Text("Tip: expand folders to allow or block individual files.")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(NBTheme.muted)
+                    Spacer()
+                    Button("Apply to Existing Devices") {
+                        onApplyAll(vm.draft)
+                    }
+                    .buttonStyle(NBActionButtonStyle(variant: .brown, compact: true))
+                }
+            } else {
+                Text("Expand any folder with ▸ to control individual subfolders and files.")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(NBTheme.muted)
+            }
+        }
+        .padding(14)
+        .frame(width: 390)
         .background(NBTheme.ivory)
     }
 }

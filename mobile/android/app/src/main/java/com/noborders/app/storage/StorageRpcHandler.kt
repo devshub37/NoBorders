@@ -18,7 +18,148 @@ import java.util.Locale
 
 class StorageRpcException(val code: String, val status: Int, message: String) : Exception(message)
 
+data class AccessPolicy(
+    val allowedRoots: List<String>? = null,
+    val allowedPaths: List<String>? = null,
+    val deniedPaths: List<String> = emptyList()
+) {
+    private fun norm(p: String): String =
+        p.replace('\\', '/').trim().trim('/').split('/').filter { it.isNotEmpty() && it != "." && it != ".." }.joinToString("/")
+
+    fun isPathAllowed(vpath: String): Boolean {
+        val clean = norm(vpath)
+        if (clean.isEmpty()) return true
+        for (d in deniedPaths) {
+            val dc = norm(d)
+            if (dc.isNotEmpty() && (clean == dc || clean.startsWith("$dc/"))) return false
+        }
+        allowedPaths?.let { ap ->
+            for (a in ap) {
+                val ac = norm(a)
+                if (ac.isNotEmpty() && (clean == ac || clean.startsWith("$ac/"))) return true
+            }
+        }
+        allowedRoots?.let { ar ->
+            return ar.contains(clean.substringBefore('/'))
+        }
+        return true
+    }
+
+    fun isRootVisible(rootId: String): Boolean {
+        val rid = norm(rootId)
+        if (allowedRoots == null && allowedPaths == null) return isPathAllowed(rid)
+        if (allowedRoots?.contains(rid) == true && isPathAllowed(rid)) return true
+        if (allowedPaths?.any { val c = norm(it); c == rid || c.startsWith("$rid/") } == true) return true
+        return false
+    }
+
+    fun hasDeniedDescendant(vpath: String): Boolean {
+        val clean = norm(vpath)
+        return deniedPaths.any { norm(it).startsWith("$clean/") }
+    }
+
+    fun toggle(vpath: String, isRoot: Boolean, allRootIds: List<String>): AccessPolicy {
+        val clean = norm(vpath)
+        val currentlyAllowed = isPathAllowed(clean)
+        if (isRoot) {
+            val baseRoots = (allowedRoots ?: allRootIds).toMutableList()
+            var nextDenied = deniedPaths.filter { val d = norm(it); d != clean && !d.startsWith("$clean/") }
+            var nextAllowedPaths = allowedPaths?.toMutableList()
+            if (currentlyAllowed) {
+                baseRoots.removeAll { it == clean }
+                nextAllowedPaths?.removeAll { val a = norm(it); a == clean || a.startsWith("$clean/") }
+            } else {
+                if (!baseRoots.contains(clean)) baseRoots.add(clean)
+            }
+            return AccessPolicy(baseRoots, nextAllowedPaths, nextDenied)
+        }
+        return if (currentlyAllowed) {
+            val nextDenied = (deniedPaths.filter { val d = norm(it); d != clean && !d.startsWith("$clean/") } + clean)
+            val nextAllowedPaths = allowedPaths?.filter { val a = norm(it); a != clean && !a.startsWith("$clean/") }
+            AccessPolicy(allowedRoots, nextAllowedPaths, nextDenied)
+        } else {
+            val nextDenied = deniedPaths.filter { val d = norm(it); d != clean && !d.startsWith("$clean/") }
+            val rid = clean.substringBefore('/')
+            val nextAllowedPaths = if (allowedRoots != null && !allowedRoots.contains(rid)) {
+                ((allowedPaths ?: emptyList()) + clean).distinct()
+            } else {
+                allowedPaths
+            }
+            AccessPolicy(allowedRoots, nextAllowedPaths, nextDenied)
+        }
+    }
+
+    fun summaryText(): String {
+        val ar = allowedRoots
+        val ap = allowedPaths
+        return when {
+            ar != null && ar.isEmpty() && ap.isNullOrEmpty() -> "Blocked"
+            ar != null || ap != null || deniedPaths.isNotEmpty() -> "Custom"
+            else -> "All Folders"
+        }
+    }
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("allowed_roots", if (allowedRoots == null) JSONObject.NULL else JSONArray(allowedRoots))
+        put("allowed_paths", if (allowedPaths == null) JSONObject.NULL else JSONArray(allowedPaths))
+        put("denied_paths", JSONArray(deniedPaths))
+    }
+
+    companion object {
+        fun fromJson(raw: String?): AccessPolicy {
+            if (raw.isNullOrBlank()) return AccessPolicy()
+            return runCatching {
+                val obj = JSONObject(raw)
+                val ar = if (obj.isNull("allowed_roots")) null else obj.optJSONArray("allowed_roots")?.let { arr ->
+                    (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }
+                }
+                val ap = if (obj.isNull("allowed_paths")) null else obj.optJSONArray("allowed_paths")?.let { arr ->
+                    (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }
+                }
+                val dp = obj.optJSONArray("denied_paths")?.let { arr ->
+                    (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }
+                } ?: emptyList()
+                AccessPolicy(ar, ap, dp)
+            }.getOrDefault(AccessPolicy())
+        }
+    }
+}
+
 class StorageRpcHandler(private val context: Context) {
+
+    private val accessPrefs = context.getSharedPreferences("noborders_access_prefs", Context.MODE_PRIVATE)
+    @Volatile private var activeHostId: String? = null
+
+    fun setActiveHost(macId: String?) {
+        activeHostId = macId?.trim()?.ifBlank { null }
+    }
+
+    fun getDefaultPolicy(): AccessPolicy = AccessPolicy.fromJson(accessPrefs.getString("policy_default", null))
+
+    fun setDefaultPolicy(policy: AccessPolicy) {
+        accessPrefs.edit().putString("policy_default", policy.toJson().toString()).apply()
+    }
+
+    fun getHostPolicy(macId: String): AccessPolicy {
+        val raw = accessPrefs.getString("policy_$macId", null)
+        return if (!raw.isNullOrBlank()) AccessPolicy.fromJson(raw) else getDefaultPolicy()
+    }
+
+    fun setHostPolicy(macId: String, policy: AccessPolicy) {
+        accessPrefs.edit().putString("policy_$macId", policy.toJson().toString()).apply()
+    }
+
+    private fun currentPolicy(): AccessPolicy {
+        val id = activeHostId
+        return if (!id.isNullOrBlank()) getHostPolicy(id) else getDefaultPolicy()
+    }
+
+    private fun ensureAllowed(vpath: String) {
+        val norm = normalizeVPath(vpath)
+        if (norm.isNotEmpty() && !currentPolicy().isPathAllowed(norm)) {
+            throw StorageRpcException("permission_denied", 403, "Access blocked by phone owner: $norm")
+        }
+    }
 
     private val imageExts = setOf(".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp")
     private val videoExts = setOf(".mp4", ".mov", ".m4v", ".mkv", ".webm")
@@ -67,7 +208,8 @@ class StorageRpcHandler(private val context: Context) {
     }
 
     fun resolveReadableFile(vpath: String): File {
-        val (_, f) = resolve(vpath)
+        val (norm, f) = resolve(vpath)
+        ensureAllowed(norm)
         if (!f.exists() || f.isDirectory) {
             throw StorageRpcException("not_found", 404, "File not found")
         }
@@ -104,7 +246,7 @@ class StorageRpcHandler(private val context: Context) {
             .put("readonly", false)
     }
 
-    fun listRootsEntries(): JSONArray {
+    fun listAllRootsEntriesUnfiltered(): JSONArray {
         val arr = JSONArray()
         for ((id, dir) in roots()) {
             val label = if (id == "internal") "Phone Internal Storage" else "App Shared Folder"
@@ -128,6 +270,35 @@ class StorageRpcHandler(private val context: Context) {
         return arr
     }
 
+    fun listDirUnfiltered(vpath: String): List<Triple<String, String, Boolean>> {
+        val norm = normalizeVPath(vpath)
+        if (norm.isEmpty()) {
+            return roots().map { (id, _) ->
+                Triple(if (id == "internal") "Phone Internal Storage" else "App Shared Folder", id, true)
+            }
+        }
+        val (_, dir) = resolve(norm)
+        if (!dir.exists() || !dir.isDirectory) return emptyList()
+        return (dir.listFiles() ?: emptyArray())
+            .filter { !it.name.startsWith(".") }
+            .sortedWith(compareBy<File>({ !it.isDirectory }, { it.name.lowercase(Locale.ROOT) }))
+            .map { Triple(it.name, "$norm/${it.name}", it.isDirectory) }
+    }
+
+    fun listRootsEntries(): JSONArray {
+        val policy = currentPolicy()
+        val full = listAllRootsEntriesUnfiltered()
+        val arr = JSONArray()
+        for (i in 0 until full.length()) {
+            val obj = full.optJSONObject(i) ?: continue
+            val id = obj.optString("root_id", "")
+            if (policy.isRootVisible(id)) {
+                arr.put(obj)
+            }
+        }
+        return arr
+    }
+
     fun handle(method: String, params: JSONObject): Any {
         return when (method) {
             "fs.roots" -> JSONObject().put("roots", listRootsEntries())
@@ -135,17 +306,19 @@ class StorageRpcHandler(private val context: Context) {
             "fs.list" -> {
                 val path = normalizeVPath(params.optString("path", ""))
                 val includeHidden = params.optBoolean("include_hidden", false)
+                val policy = currentPolicy()
                 if (path.isEmpty()) {
                     JSONObject()
                         .put("path", "")
                         .put("name", "Phone Storage")
                         .put("entries", listRootsEntries())
                 } else {
+                    ensureAllowed(path)
                     val (norm, dir) = resolve(path)
                     if (!dir.exists()) throw StorageRpcException("not_found", 404, "Not found: $norm")
                     if (!dir.isDirectory) throw StorageRpcException("bad_request", 400, "Not a folder")
                     val children = (dir.listFiles() ?: emptyArray())
-                        .filter { includeHidden || !it.name.startsWith(".") }
+                        .filter { (includeHidden || !it.name.startsWith(".")) && policy.isPathAllowed("$norm/${it.name}") }
                         .sortedWith(compareBy<File>({ !it.isDirectory }, { it.name.lowercase(Locale.ROOT) }))
                     val arr = JSONArray()
                     for (c in children) {
@@ -163,6 +336,7 @@ class StorageRpcHandler(private val context: Context) {
                 if (path.isEmpty()) {
                     JSONObject().put("name", "Phone Storage").put("path", "").put("is_dir", true)
                 } else {
+                    ensureAllowed(path)
                     val (norm, f) = resolve(path)
                     if (!f.exists()) throw StorageRpcException("not_found", 404, "Not found: $norm")
                     entryJson(f, norm)
@@ -171,6 +345,7 @@ class StorageRpcHandler(private val context: Context) {
 
             "fs.read_chunk" -> {
                 val (norm, f) = resolve(params.getString("path"))
+                ensureAllowed(norm)
                 if (!f.exists() || f.isDirectory) throw StorageRpcException("not_found", 404, "File not found")
                 val offset = params.optLong("offset", 0L)
                 if (offset < 0L) throw StorageRpcException("bad_request", 400, "Offset must be non-negative")
@@ -209,6 +384,7 @@ class StorageRpcHandler(private val context: Context) {
 
             "fs.write_chunk" -> {
                 val (norm, f) = resolve(params.getString("path"))
+                ensureAllowed(norm)
                 val offset = params.optLong("offset", 0L)
                 if (offset < 0L) throw StorageRpcException("bad_request", 400, "Offset must be non-negative")
                 val truncate = params.optBoolean("truncate", false)
@@ -224,6 +400,7 @@ class StorageRpcHandler(private val context: Context) {
 
             "fs.read_text" -> {
                 val (norm, f) = resolve(params.getString("path"))
+                ensureAllowed(norm)
                 if (!f.exists() || f.isDirectory) throw StorageRpcException("not_found", 404, "File not found")
                 if (f.length() > 5 * 1024 * 1024) throw StorageRpcException("bad_request", 400, "File too large")
                 JSONObject().put("path", norm).put("text", f.readText(Charsets.UTF_8))
@@ -231,6 +408,7 @@ class StorageRpcHandler(private val context: Context) {
 
             "fs.write_text" -> {
                 val (norm, f) = resolve(params.getString("path"))
+                ensureAllowed(norm)
                 f.parentFile?.mkdirs()
                 f.writeText(params.getString("text"), Charsets.UTF_8)
                 entryJson(f, norm)
@@ -238,6 +416,7 @@ class StorageRpcHandler(private val context: Context) {
 
             "fs.mkdir" -> {
                 val (norm, f) = resolve(params.getString("path"))
+                ensureAllowed(norm)
                 val existOk = params.optBoolean("exist_ok", false)
                 if (f.exists()) {
                     if (!existOk || !f.isDirectory) {
@@ -251,6 +430,7 @@ class StorageRpcHandler(private val context: Context) {
 
             "fs.rename" -> {
                 val (srcNorm, src) = resolve(params.getString("path"))
+                ensureAllowed(srcNorm)
                 if (!src.exists()) throw StorageRpcException("not_found", 404, "Not found")
                 val newName = params.getString("new_name").trim()
                 if (newName.isEmpty() || '/' in newName || '\\' in newName || newName == ".." || newName == ".") {
@@ -269,8 +449,10 @@ class StorageRpcHandler(private val context: Context) {
             }
 
             "fs.move" -> {
-                val (_, src) = resolve(params.getString("src"))
+                val (srcNorm, src) = resolve(params.getString("src"))
                 val (dstNorm, dst) = resolve(params.getString("dst"))
+                ensureAllowed(srcNorm)
+                ensureAllowed(dstNorm)
                 if (!src.exists()) throw StorageRpcException("not_found", 404, "Not found")
                 val srcCanon = src.canonicalFile
                 val dstCanon = dst.canonicalFile
@@ -291,8 +473,10 @@ class StorageRpcHandler(private val context: Context) {
             }
 
             "fs.copy" -> {
-                val (_, src) = resolve(params.getString("src"))
+                val (srcNorm, src) = resolve(params.getString("src"))
                 val (dstNorm, dst) = resolve(params.getString("dst"))
+                ensureAllowed(srcNorm)
+                ensureAllowed(dstNorm)
                 if (!src.exists()) throw StorageRpcException("not_found", 404, "Not found")
                 val overwrite = params.optBoolean("overwrite", false)
                 dst.parentFile?.mkdirs()
@@ -305,6 +489,7 @@ class StorageRpcHandler(private val context: Context) {
 
             "fs.delete" -> {
                 val (norm, f) = resolve(params.getString("path"))
+                ensureAllowed(norm)
                 if ('/' !in norm) throw StorageRpcException("permission_denied", 403, "Cannot delete a top-level storage root")
                 if (!f.exists()) throw StorageRpcException("not_found", 404, "Not found")
                 val toTrash = params.optBoolean("to_trash", true)
@@ -346,7 +531,8 @@ class StorageRpcHandler(private val context: Context) {
             }
 
             "fs.thumbnail" -> {
-                val (_, f) = resolve(params.getString("path"))
+                val (norm, f) = resolve(params.getString("path"))
+                ensureAllowed(norm)
                 if (!f.exists() || f.isDirectory) {
                     throw StorageRpcException("not_found", 404, "File not found")
                 }
@@ -409,10 +595,13 @@ class StorageRpcHandler(private val context: Context) {
 
     private fun scanSearch(dir: File, vpath: String, query: String, out: JSONArray, limit: Int) {
         if (out.length() >= limit) return
+        val policy = currentPolicy()
+        if (!policy.isPathAllowed(vpath) && !policy.isRootVisible(vpath.substringBefore('/'))) return
         val files = dir.listFiles() ?: return
         for (f in files) {
             if (f.name.startsWith(".")) continue
             val childVp = "$vpath/${f.name}"
+            if (!policy.isPathAllowed(childVp)) continue
             if (query in f.name.lowercase(Locale.ROOT)) {
                 out.put(entryJson(f, childVp))
                 if (out.length() >= limit) return

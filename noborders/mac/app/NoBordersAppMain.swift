@@ -150,6 +150,10 @@ final class NoBordersAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         showWin.target = self
         menu.addItem(showWin)
 
+        let settingsItem = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
+        settingsItem.target = self
+        menu.addItem(settingsItem)
+
         let openDrives = NSMenuItem(title: "Open Drives Folder in Finder", action: #selector(openDrivesFolder), keyEquivalent: "f")
         openDrives.target = self
         menu.addItem(openDrives)
@@ -299,6 +303,11 @@ final class NoBordersAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
 
     @objc private func openDrivesFolder() {
         client.openDrivesFolderInFinder()
+    }
+
+    @objc private func openSettings() {
+        showMainWindow()
+        uiState.showingSettingsSheet = true
     }
 
     @objc private func openMediaPlayer() {

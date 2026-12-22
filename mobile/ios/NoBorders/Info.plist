@@ -24,6 +24,8 @@
   <true/>
   <key>NSCameraUsageDescription</key>
   <string>NoBorders uses your camera to scan QR pairing codes displayed on your Mac or Windows PC.</string>
+  <key>NSPhotoLibraryUsageDescription</key>
+  <string>NoBorders lets you browse and share photos and videos with your paired Mac or Windows PC.</string>
   <key>NSPhotoLibraryAddUsageDescription</key>
   <string>NoBorders saves downloaded photos and videos to your Photos library when requested.</string>
   <key>NSLocalNetworkUsageDescription</key>

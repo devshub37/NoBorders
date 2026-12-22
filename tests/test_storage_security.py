@@ -9,11 +9,13 @@ from PIL import Image
 
 from noborders.core.config import RootSpec
 from noborders.core.storage import (
+    AccessPolicy,
     BadRequestError,
     ConflictError,
     LocalStorageProvider,
     NotFoundError,
     PermissionDeniedError,
+    ScopedStorageProvider,
 )
 
 
@@ -133,3 +135,63 @@ def test_streaming_zip_tempfile_and_video_stat_flags(tmp_path: Path):
     data = b"".join(sp.iter_temp_file_chunks(tmp_zip, chunk_size=4096))
     assert not tmp_zip.exists()
     assert len(data) > 20
+
+
+def test_scoped_storage_access_policy_and_overlapping_roots(tmp_path: Path):
+    home = tmp_path / "home"
+    desktop = home / "Desktop"
+    docs = tmp_path / "docs"
+    desktop.mkdir(parents=True)
+    docs.mkdir(parents=True)
+    (home / "notes.txt").write_text("home note", encoding="utf-8")
+    (desktop / "allowed.txt").write_text("desk ok", encoding="utf-8")
+    (desktop / "secret.txt").write_text("desk secret", encoding="utf-8")
+    (docs / "pub.txt").write_text("public", encoding="utf-8")
+    (docs / "priv").mkdir()
+    (docs / "priv" / "keys.txt").write_text("private keys", encoding="utf-8")
+
+    base = LocalStorageProvider(
+        [
+            RootSpec(id="home", name="Home", path=home),
+            RootSpec(id="desktop", name="Desktop", path=desktop),
+            RootSpec(id="docs", name="Docs", path=docs),
+        ],
+        trash_dir=tmp_path / "trash",
+    )
+
+    # 1) Block Desktop root -> also blocks home/Desktop via real-path enforcement
+    pol = AccessPolicy(allowed_roots=["home", "docs"], allowed_paths=None, denied_paths=["docs/priv"])
+    scoped = ScopedStorageProvider(base, lambda: pol)
+    assert [r["root_id"] for r in scoped.list_roots_entries()] == ["home", "docs"]
+    home_names = [e["name"] for e in scoped.list_dir("home")["entries"]]
+    assert "notes.txt" in home_names and "Desktop" not in home_names
+    with pytest.raises(PermissionDeniedError):
+        scoped.read_bytes("home/Desktop/allowed.txt")
+    with pytest.raises(PermissionDeniedError):
+        scoped.read_bytes("desktop/allowed.txt")
+    with pytest.raises(PermissionDeniedError):
+        scoped.read_bytes("docs/priv/keys.txt")
+    with pytest.raises(PermissionDeniedError):
+        scoped.write_bytes_atomic("docs/priv/hack.txt", b"no")
+    with pytest.raises(PermissionDeniedError):
+        scoped.copy("docs/pub.txt", "docs/priv/copy.txt")
+    with pytest.raises(PermissionDeniedError):
+        scoped.move("docs/pub.txt", "desktop/moved.txt")
+    with pytest.raises(PermissionDeniedError):
+        scoped.delete("docs/priv/keys.txt")
+    assert [h["path"] for h in scoped.search("txt")] == ["home/notes.txt", "docs/pub.txt"]
+    zdata = scoped.build_zip_bytes(["docs"])
+    with zipfile.ZipFile(io.BytesIO(zdata)) as zf:
+        names = set(zf.namelist())
+        assert "docs/pub.txt" in names
+        assert all("priv" not in n for n in names)
+
+    # 2) Block Home root, allow ONLY desktop/allowed.txt -> desktop still works!
+    pol2 = AccessPolicy(allowed_roots=[], allowed_paths=["desktop/allowed.txt"], denied_paths=[])
+    scoped2 = ScopedStorageProvider(base, lambda: pol2)
+    assert [r["root_id"] for r in scoped2.list_roots_entries()] == ["desktop"]
+    assert scoped2.read_bytes("desktop/allowed.txt") == b"desk ok"
+    with pytest.raises(PermissionDeniedError):
+        scoped2.read_bytes("desktop/secret.txt")
+    with pytest.raises(PermissionDeniedError):
+        scoped2.read_bytes("home/notes.txt")

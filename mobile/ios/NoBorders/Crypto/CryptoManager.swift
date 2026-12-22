@@ -1,9 +1,11 @@
 import Foundation
 import CryptoKit
+import Security
 
 enum CryptoManager {
     private static let hkdfSalt = Data("noborders-salt-v1".utf8)
     private static let hkdfInfo = Data("noborders-e2ee-v1".utf8)
+    private static let keychainService = "com.noborders.ios.identity"
     private static let p256SpkiPrefix = Data([
         0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2A, 0x86,
         0x48, 0xCE, 0x3D, 0x02, 0x01, 0x06, 0x08, 0x2A,
@@ -11,14 +13,48 @@ enum CryptoManager {
         0x42, 0x00
     ])
 
+    static func keychainGet(account: String) -> Data? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        guard status == errSecSuccess, let data = item as? Data else { return nil }
+        return data
+    }
+
+    static func keychainSet(account: String, data: Data) {
+        let baseQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: account
+        ]
+        SecItemDelete(baseQuery as CFDictionary)
+        var addQuery = baseQuery
+        addQuery[kSecValueData as String] = data
+        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        SecItemAdd(addQuery as CFDictionary, nil)
+    }
+
     static func loadOrCreatePrivateKey() -> P256.KeyAgreement.PrivateKey {
-        let key = "noborders.ecdh.priv.x963"
-        if let data = UserDefaults.standard.data(forKey: key),
+        let account = "noborders.ecdh.priv.x963"
+        if let kcData = keychainGet(account: account),
+           let loaded = try? P256.KeyAgreement.PrivateKey(x963Representation: kcData) {
+            return loaded
+        }
+        if let data = UserDefaults.standard.data(forKey: account),
            let loaded = try? P256.KeyAgreement.PrivateKey(x963Representation: data) {
+            keychainSet(account: account, data: data)
             return loaded
         }
         let fresh = P256.KeyAgreement.PrivateKey()
-        UserDefaults.standard.set(fresh.x963Representation, forKey: key)
+        let rep = fresh.x963Representation
+        keychainSet(account: account, data: rep)
+        UserDefaults.standard.set(rep, forKey: account)
         return fresh
     }
 

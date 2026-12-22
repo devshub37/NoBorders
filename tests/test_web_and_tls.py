@@ -570,3 +570,112 @@ async def test_peer_role_isolation_and_streaming_peer_upload(tmp_path: Path):
         await agent_a.stop()
         await agent_b.stop()
         await hub.stop()
+
+
+@pytest.mark.asyncio
+async def test_access_control_endpoints_dedup_and_clear_offline(tmp_path: Path):
+    docs_dir = tmp_path / "docs"
+    pics_dir = tmp_path / "pics"
+    docs_dir.mkdir()
+    pics_dir.mkdir()
+    (docs_dir / "ok.txt").write_text("allowed", encoding="utf-8")
+    (docs_dir / "hidden.txt").write_text("secret", encoding="utf-8")
+    (pics_dir / "photo.txt").write_text("img", encoding="utf-8")
+
+    hub = MacHubServer(
+        MacConfig(
+            host="127.0.0.1",
+            port=0,
+            tls_port=-1,
+            enable_tls=False,
+            discovery_port=0,
+            webdav_port=-1,
+            enable_webdav=False,
+            auto_mount_finder=False,
+            enable_bonjour=False,
+            enable_clipboard_sync=False,
+            device_name="AclMac",
+            state_dir=tmp_path / "mac_state",
+            roots=[
+                RootSpec(id="docs", name="Docs", path=docs_dir),
+                RootSpec(id="pics", name="Pics", path=pics_dir),
+            ],
+        )
+    )
+    await hub.start()
+    try:
+        base = f"http://127.0.0.1:{hub.bound_port}"
+        async with aiohttp.ClientSession() as session:
+            async with session.get(f"{base}/api/local/bootstrap") as r:
+                admin_token = (await r.json())["token"]
+            hdr_admin = {"Authorization": f"Bearer {admin_token}"}
+
+            # Default policy blocks pics
+            async with session.post(
+                f"{base}/api/access/default",
+                headers=hdr_admin,
+                json={"allowed_roots": ["docs"], "allowed_paths": None, "denied_paths": ["docs/hidden.txt"]},
+            ) as r:
+                assert r.status == 200
+                data = await r.json()
+                assert data["default_access_policy"]["allowed_roots"] == ["docs"]
+
+            # Pair peer twice with same hardware_id -> deduplicated to 1 peer inheriting default ACL
+            pin1 = hub.get_pairing_payload()["pin"]
+            async with session.post(
+                f"{base}/api/pair/complete",
+                json={"pin": pin1, "device_id": "p_first", "device_name": "My Phone", "platform": "android", "hardware_id": "hw_same_123"},
+            ) as r:
+                assert r.status == 200
+                d1 = await r.json()
+            pin2 = hub.get_pairing_payload()["pin"]
+            async with session.post(
+                f"{base}/api/pair/complete",
+                json={"pin": pin2, "device_id": "p_second", "device_name": "Android Phone", "platform": "android", "hardware_id": "hw_same_123"},
+            ) as r:
+                assert r.status == 200
+                d2 = await r.json()
+            assert d2["peer"]["peer_id"] == d1["peer"]["peer_id"]
+            assert len(hub.pair_store.list_peers()) == 1
+            peer_id = d2["peer"]["peer_id"]
+            hdr_peer = {"Authorization": f"Bearer {d2['auth_token']}"}
+
+            # Peer cannot modify ACLs or clear offline devices
+            async with session.post(f"{base}/api/access/default", headers=hdr_peer, json={"allowed_roots": None}) as r:
+                assert r.status == 403
+            async with session.delete(f"{base}/api/peers/offline", headers=hdr_peer) as r:
+                assert r.status == 403
+
+            # Peer only sees docs and cannot read denied hidden.txt or blocked pics
+            async with session.get(f"{base}/api/mac/fs/roots", headers=hdr_peer) as r:
+                assert r.status == 200
+                assert [x["root_id"] for x in (await r.json())["roots"]] == ["docs"]
+            async with session.get(f"{base}/api/mac/fs/download?path=docs/ok.txt", headers=hdr_peer) as r:
+                assert r.status == 200
+                assert await r.read() == b"allowed"
+            async with session.get(f"{base}/api/mac/fs/download?path=docs/hidden.txt", headers=hdr_peer) as r:
+                assert r.status == 403
+            async with session.get(f"{base}/api/mac/fs/download?path=pics/photo.txt", headers=hdr_peer) as r:
+                assert r.status == 403
+
+            # Admin updates peer ACL to allow pics too
+            async with session.post(
+                f"{base}/api/peers/{peer_id}/access",
+                headers=hdr_admin,
+                json={"allowed_roots": ["docs", "pics"], "denied_paths": []},
+            ) as r:
+                assert r.status == 200
+            async with session.get(f"{base}/api/peers/{peer_id}/access", headers=hdr_admin) as r:
+                assert r.status == 200
+                assert (await r.json())["access_policy"]["allowed_roots"] == ["docs", "pics"]
+            async with session.get(f"{base}/api/mac/fs/download?path=pics/photo.txt", headers=hdr_peer) as r:
+                assert r.status == 200
+                assert await r.read() == b"img"
+
+            # Clear offline removes disconnected peer
+            async with session.delete(f"{base}/api/peers/offline", headers=hdr_admin) as r:
+                assert r.status == 200
+                assert (await r.json())["removed"] == 1
+            assert len(hub.pair_store.list_peers()) == 0
+    finally:
+        await hub.stop()

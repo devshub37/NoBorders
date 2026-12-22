@@ -431,6 +431,58 @@ body.nb-fast-nav .m-tab svg {
 .error-text { color: var(--danger); font-size: 13px; min-height: 18px; }
 
 .toast-stack { position: fixed; right: 16px; bottom: 20px; display: flex; flex-direction: column; gap: 8px; z-index: 60; max-width: 340px; }
+
+.settings-body { display: flex; flex-direction: column; gap: 12px; max-height: 76vh; overflow-y: auto; }
+.settings-card {
+  background: var(--ivory); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.settings-card h4 { margin: 0; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+.settings-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.settings-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.settings-chip {
+  background: var(--white); border: 1px solid var(--border-strong, var(--border)); color: var(--brown);
+  border-radius: 999px; padding: 4px 10px; font-size: 12px; font-weight: 600; cursor: pointer;
+}
+.settings-chip:hover { background: var(--ivory); border-color: var(--brown); }
+.settings-field { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; font-weight: 600; color: var(--ink); }
+.settings-field input {
+  flex: 1; background: var(--white); color: var(--ink); border: 1px solid var(--border);
+  border-radius: 7px; padding: 6px 9px; font-size: 13px;
+}
+.settings-chk { padding: 2px 0; }
+.settings-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-top: 6px; border-top: 1px solid var(--border); font-size: 12.5px; }
+.settings-perm-list { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; }
+.settings-perm-item { display: flex; align-items: center; justify-content: space-between; padding: 5px 8px; background: var(--white); border-radius: 7px; border: 1px solid var(--border); }
+.perm-badge { font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 999px; }
+.perm-badge.ok { color: #1F6E43; background: #E7F4EC; }
+.perm-badge.warn { color: #8A5300; background: #FDF4E3; }
+.perm-badge.bad { color: #9B2C2C; background: #FCECEC; }
+
+.access-modal { max-width: 480px; }
+.access-modal-body { display: flex; flex-direction: column; gap: 10px; }
+.access-controls-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.access-ro-group { display: flex; gap: 4px; }
+.access-tree {
+  max-height: 320px; overflow-y: auto; background: var(--white); border: 1px solid var(--border);
+  border-radius: 9px; padding: 6px; display: flex; flex-direction: column; gap: 2px;
+}
+.access-node {
+  display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 6px;
+  font-size: 12.5px; color: var(--ink);
+}
+.access-node:hover { background: var(--ivory); }
+.access-node.blocked { opacity: 0.65; background: rgba(155, 44, 44, 0.06); }
+.access-exp-btn {
+  width: 20px; height: 20px; border: 0; background: transparent; color: var(--muted);
+  cursor: pointer; font-size: 11px; padding: 0; flex-shrink: 0;
+}
+.access-chk-btn {
+  border: 0; background: transparent; cursor: pointer; font-size: 14px; padding: 0 2px;
+  color: var(--brown); flex-shrink: 0;
+}
+.access-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.access-name.root { font-weight: 700; }
 .toast {
   background: var(--obsidian); border: 1px solid var(--brown); color: var(--white); border-radius: 9px;
   padding: 10px 14px; font-size: 13px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.25);

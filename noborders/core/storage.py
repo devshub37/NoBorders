@@ -798,5 +798,374 @@ def parse_http_byte_range(
         raise ValueError("Invalid byte range") from exc
     if start < 0 or start >= total or end < start:
         raise ValueError("Range not satisfiable")
-    end = min(end, total - 1)
-    return 206, start, end, f"bytes {start}-{end}/{total}"
+    return 206, start, min(end, total - 1), f"bytes {start}-{min(end, total - 1)}/{total}"
+
+
+@dataclass
+class AccessPolicy:
+    """Per-peer or default folder/file visibility and access control policy."""
+
+    allowed_roots: Optional[list[str]] = None
+    allowed_paths: Optional[list[str]] = None
+    denied_paths: list[str] = None  # type: ignore[assignment]
+
+    def __post_init__(self) -> None:
+        if self.allowed_roots is not None:
+            self.allowed_roots = [normalize_vpath(r) for r in self.allowed_roots if normalize_vpath(r)]
+        if self.allowed_paths is not None:
+            self.allowed_paths = [normalize_vpath(p) for p in self.allowed_paths if normalize_vpath(p)]
+        if self.denied_paths is None:
+            self.denied_paths = []
+        else:
+            self.denied_paths = [normalize_vpath(p) for p in self.denied_paths if normalize_vpath(p)]
+
+    def is_unrestricted(self) -> bool:
+        return (
+            self.allowed_roots is None
+            and self.allowed_paths is None
+            and not self.denied_paths
+        )
+
+    def _is_denied_vpath(self, norm: str) -> bool:
+        for dp in self.denied_paths:
+            if norm == dp or norm.startswith(dp + "/"):
+                return True
+        return False
+
+    def is_path_allowed(self, vpath: str) -> bool:
+        """True if `vpath` itself (and direct children unless denied) may be read/written."""
+        norm = normalize_vpath(vpath)
+        if not norm:
+            return True
+        if self._is_denied_vpath(norm):
+            return False
+        root_id = norm.split("/", 1)[0]
+        if self.allowed_roots is None and self.allowed_paths is None:
+            return True
+        if self.allowed_roots is not None and root_id in self.allowed_roots:
+            return True
+        if self.allowed_paths is not None:
+            for ap in self.allowed_paths:
+                if norm == ap or norm.startswith(ap + "/"):
+                    return True
+        return False
+
+    def is_path_traversable(self, vpath: str) -> bool:
+        """True if `vpath` is directly allowed OR is an ancestor directory of an allowed path."""
+        norm = normalize_vpath(vpath)
+        if not norm:
+            return True
+        if self._is_denied_vpath(norm):
+            return False
+        if self.is_path_allowed(norm):
+            return True
+        if self.allowed_paths:
+            prefix = norm + "/"
+            for ap in self.allowed_paths:
+                if ap.startswith(prefix) and not self._is_denied_vpath(ap):
+                    return True
+        return False
+
+    def is_root_visible(self, root_id: str) -> bool:
+        return self.is_path_traversable(root_id)
+
+    def denied_real_paths(self, base: LocalStorageProvider) -> list[Path]:
+        """Resolve real filesystem paths blocked via denied_paths or unchecked roots.
+
+        Handles overlapping roots (e.g. `Home` containing `Desktop`) without
+        accidentally blocking an explicitly allowed child root (e.g. `Desktop`
+        allowed while `Home` is unchecked).
+        """
+        if self.is_unrestricted():
+            return []
+        roots = {r.id: r for r in base.get_roots()}
+        allowed_real: list[Path] = []
+        if self.allowed_roots is not None:
+            for rid in self.allowed_roots:
+                r = roots.get(rid)
+                if r is not None:
+                    allowed_real.append(r.path)
+        if self.allowed_paths:
+            for ap in self.allowed_paths:
+                if self._is_denied_vpath(ap):
+                    continue
+                try:
+                    allowed_real.append(base.resolve(ap).real_path)
+                except StorageError:
+                    continue
+
+        blocked: list[Path] = []
+        for dp in self.denied_paths:
+            try:
+                blocked.append(base.resolve(dp).real_path)
+            except StorageError:
+                continue
+
+        if self.allowed_roots is not None:
+            for rid, root in roots.items():
+                if self.is_root_visible(rid):
+                    continue
+                # Do NOT block this root's real path if an allowed root/path lives strictly beneath it
+                if any(ar.is_relative_to(root.path) for ar in allowed_real):
+                    continue
+                blocked.append(root.path)
+        return blocked
+
+
+class ScopedStorageProvider:
+    """Enforces a dynamic `AccessPolicy` over a `LocalStorageProvider` for peer access."""
+
+    def __init__(
+        self,
+        base: LocalStorageProvider,
+        get_policy: Any,
+    ) -> None:
+        self._base = base
+        self._get_policy = get_policy
+
+    @property
+    def trash_dir(self) -> Optional[Path]:
+        return self._base.trash_dir
+
+    @staticmethod
+    def iter_temp_file_chunks(tmp_path: Path, chunk_size: int = 262144) -> Iterator[bytes]:
+        return LocalStorageProvider.iter_temp_file_chunks(tmp_path, chunk_size=chunk_size)
+
+    def _policy(self) -> AccessPolicy:
+        pol = self._get_policy()
+        if isinstance(pol, AccessPolicy):
+            return pol
+        if isinstance(pol, dict):
+            return AccessPolicy(
+                allowed_roots=pol.get("allowed_roots"),
+                allowed_paths=pol.get("allowed_paths"),
+                denied_paths=list(pol.get("denied_paths") or []),
+            )
+        return AccessPolicy()
+
+    def _real_is_blocked(self, real_path: Path, blocked_reals: list[Path]) -> bool:
+        for bp in blocked_reals:
+            if real_path == bp or real_path.is_relative_to(bp):
+                return True
+        return False
+
+    def _ensure_allowed(self, vpath: str, *, allow_traversable: bool = False) -> tuple[str, AccessPolicy]:
+        norm = normalize_vpath(vpath)
+        pol = self._policy()
+        if not norm:
+            return norm, pol
+        ok = pol.is_path_traversable(norm) if allow_traversable else pol.is_path_allowed(norm)
+        if not ok:
+            raise PermissionDeniedError(f"Access to '{norm}' is blocked by the host device")
+        blocked_reals = pol.denied_real_paths(self._base)
+        if blocked_reals:
+            res = self._base.resolve(norm)
+            if self._real_is_blocked(res.real_path, blocked_reals):
+                raise PermissionDeniedError(f"Access to '{norm}' is blocked by the host device")
+        return norm, pol
+
+    def get_roots(self) -> list[RootSpec]:
+        pol = self._policy()
+        return [r for r in self._base.get_roots() if pol.is_root_visible(r.id)]
+
+    def resolve(self, vpath: str, *, require_writable: bool = False) -> ResolvedPath:
+        norm, _ = self._ensure_allowed(vpath, allow_traversable=False)
+        return self._base.resolve(norm, require_writable=require_writable)
+
+    def list_roots_entries(self) -> list[dict[str, Any]]:
+        pol = self._policy()
+        entries = self._base.list_roots_entries()
+        if pol.is_unrestricted():
+            return entries
+        return [e for e in entries if pol.is_root_visible(str(e.get("root_id") or e.get("path") or ""))]
+
+    def list_dir(self, vpath: str = "", include_hidden: bool = False) -> dict[str, Any]:
+        norm = normalize_vpath(vpath)
+        pol = self._policy()
+        if not norm:
+            return {
+                "path": "",
+                "name": "Storage",
+                "entries": self.list_roots_entries(),
+            }
+        self._ensure_allowed(norm, allow_traversable=True)
+        res = self._base.list_dir(norm, include_hidden=include_hidden)
+        if pol.is_unrestricted():
+            return res
+        blocked_reals = pol.denied_real_paths(self._base)
+        filtered: list[dict[str, Any]] = []
+        for entry in res.get("entries", []):
+            child_vp = str(entry.get("path") or "")
+            is_dir = bool(entry.get("is_dir"))
+            ok = pol.is_path_traversable(child_vp) if is_dir else pol.is_path_allowed(child_vp)
+            if not ok:
+                continue
+            if blocked_reals:
+                try:
+                    c_real = self._base.resolve(child_vp).real_path
+                    if self._real_is_blocked(c_real, blocked_reals):
+                        continue
+                except StorageError:
+                    continue
+            filtered.append(entry)
+        res["entries"] = filtered
+        return res
+
+    def stat(self, vpath: str) -> dict[str, Any]:
+        norm = normalize_vpath(vpath)
+        if not norm:
+            return self._base.stat("")
+        self._ensure_allowed(norm, allow_traversable=True)
+        return self._base.stat(norm)
+
+    def read_chunk(self, vpath: str, offset: int = 0, length: int = 262144) -> dict[str, Any]:
+        norm, _ = self._ensure_allowed(vpath)
+        return self._base.read_chunk(norm, offset=offset, length=length)
+
+    def read_bytes(self, vpath: str, max_bytes: int = 20 * 1024 * 1024) -> bytes:
+        norm, _ = self._ensure_allowed(vpath)
+        return self._base.read_bytes(norm, max_bytes=max_bytes)
+
+    def write_chunk(
+        self,
+        vpath: str,
+        data: bytes,
+        offset: int = 0,
+        truncate: bool = False,
+        create_parents: bool = True,
+    ) -> dict[str, Any]:
+        norm, _ = self._ensure_allowed(vpath)
+        return self._base.write_chunk(norm, data, offset=offset, truncate=truncate, create_parents=create_parents)
+
+    def write_bytes_atomic(self, vpath: str, data: bytes, create_parents: bool = True) -> dict[str, Any]:
+        norm, _ = self._ensure_allowed(vpath)
+        return self._base.write_bytes_atomic(norm, data, create_parents=create_parents)
+
+    def mkdir(self, vpath: str, exist_ok: bool = False) -> dict[str, Any]:
+        norm, _ = self._ensure_allowed(vpath)
+        return self._base.mkdir(norm, exist_ok=exist_ok)
+
+    def rename(self, src_vpath: str, new_name: str, overwrite: bool = False) -> dict[str, Any]:
+        if not new_name or "/" in new_name or "\\" in new_name or new_name in {".", ".."}:
+            raise BadRequestError("Invalid target filename")
+        norm, _ = self._ensure_allowed(src_vpath)
+        parent = posixpath.dirname(norm)
+        dst_vpath = f"{parent}/{new_name}" if parent else new_name
+        self._ensure_allowed(dst_vpath)
+        return self._base.rename(norm, new_name, overwrite=overwrite)
+
+    def move(self, src_vpath: str, dst_vpath: str, overwrite: bool = False) -> dict[str, Any]:
+        src_norm, _ = self._ensure_allowed(src_vpath)
+        dst_norm, _ = self._ensure_allowed(dst_vpath)
+        return self._base.move(src_norm, dst_norm, overwrite=overwrite)
+
+    def copy(self, src_vpath: str, dst_vpath: str, overwrite: bool = False) -> dict[str, Any]:
+        src_norm, _ = self._ensure_allowed(src_vpath)
+        dst_norm, _ = self._ensure_allowed(dst_vpath)
+        return self._base.copy(src_norm, dst_norm, overwrite=overwrite)
+
+    def delete(self, vpath: str, to_trash: bool = True) -> dict[str, Any]:
+        norm, _ = self._ensure_allowed(vpath)
+        return self._base.delete(norm, to_trash=to_trash)
+
+    def search(self, query: str, root_vpath: str = "", limit: int = 100) -> list[dict[str, Any]]:
+        pol = self._policy()
+        if pol.is_unrestricted():
+            return self._base.search(query, root_vpath=root_vpath, limit=limit)
+        norm_root = normalize_vpath(root_vpath)
+        if norm_root:
+            self._ensure_allowed(norm_root, allow_traversable=True)
+            search_roots = [norm_root]
+        else:
+            search_roots = [r.id for r in self.get_roots()]
+        blocked_reals = pol.denied_real_paths(self._base)
+        out: list[dict[str, Any]] = []
+        for sr in search_roots:
+            if len(out) >= limit:
+                break
+            hits = self._base.search(query, root_vpath=sr, limit=max(limit * 2, 100))
+            for item in hits:
+                vp = str(item.get("path") or "")
+                if not pol.is_path_allowed(vp):
+                    continue
+                if blocked_reals:
+                    try:
+                        if self._real_is_blocked(self._base.resolve(vp).real_path, blocked_reals):
+                            continue
+                    except StorageError:
+                        continue
+                out.append(item)
+                if len(out) >= limit:
+                    break
+        return out
+
+    def thumbnail(self, vpath: str, max_size: int = 320) -> bytes:
+        norm, _ = self._ensure_allowed(vpath)
+        return self._base.thumbnail(norm, max_size=max_size)
+
+    def _write_zip_filtered(self, zf: zipfile.ZipFile, vpaths: list[str]) -> None:
+        pol = self._policy()
+        blocked_reals = pol.denied_real_paths(self._base)
+        for vp in vpaths:
+            norm, _ = self._ensure_allowed(vp, allow_traversable=True)
+            res = self._base.resolve(norm)
+            if not res.real_path.exists():
+                raise NotFoundError(f"Not found: {vp}")
+            base_name = res.real_path.name
+            if res.real_path.is_file():
+                self._ensure_allowed(norm)
+                zf.write(res.real_path, arcname=base_name)
+            else:
+                for dirpath, dirnames, filenames in os.walk(res.real_path):
+                    rel = Path(dirpath).relative_to(res.real_path)
+                    rel_posix = "" if str(rel) == "." else rel.as_posix()
+                    cur_vp = f"{norm}/{rel_posix}" if rel_posix else norm
+                    kept_dirs: list[str] = []
+                    for d in dirnames:
+                        if d.startswith("."):
+                            continue
+                        d_vp = f"{cur_vp}/{d}"
+                        if not pol.is_path_traversable(d_vp):
+                            continue
+                        if blocked_reals and self._real_is_blocked((Path(dirpath) / d).resolve(), blocked_reals):
+                            continue
+                        kept_dirs.append(d)
+                    dirnames[:] = kept_dirs
+                    arc_dir = base_name if not rel_posix else f"{base_name}/{rel_posix}"
+                    for fn in filenames:
+                        if fn.startswith("."):
+                            continue
+                        f_vp = f"{cur_vp}/{fn}"
+                        if not pol.is_path_allowed(f_vp):
+                            continue
+                        fp = Path(dirpath) / fn
+                        if blocked_reals and self._real_is_blocked(fp.resolve(), blocked_reals):
+                            continue
+                        zf.write(fp, arcname=f"{arc_dir}/{fn}")
+
+    def build_zip_bytes(self, vpaths: list[str]) -> bytes:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            self._write_zip_filtered(zf, vpaths)
+        return buf.getvalue()
+
+    def build_zip_tempfile(self, vpaths: list[str]) -> Path:
+        with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as tmp:
+            tmp_path = Path(tmp.name)
+        try:
+            with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                self._write_zip_filtered(zf, vpaths)
+            return tmp_path
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise
+
+    def iter_file_range(
+        self,
+        vpath: str,
+        start: int,
+        end: int,
+        chunk_size: int = 262144,
+    ) -> Iterator[bytes]:
+        norm, _ = self._ensure_allowed(vpath)
+        return self._base.iter_file_range(norm, start, end, chunk_size=chunk_size)

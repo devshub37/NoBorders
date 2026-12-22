@@ -31,7 +31,7 @@ from .. import __version__
 from ..core.config import MacConfig
 from ..core.crypto import cert_sha256_fingerprint, ensure_local_tls_cert
 from ..core.discovery import BonjourAdvertiser, UdpDiscoveryResponder, get_local_ipv4_interfaces
-from ..core.identity import DeviceIdentity, PairedPeer, PairStore
+from ..core.identity import DeviceIdentity, PairedPeer, PairStore, _UNSET
 from ..core.mkv_hls import (
     MkvHlsCache,
     UnsupportedMkvError,
@@ -47,7 +47,9 @@ from ..core.rpc import (
     write_remote_file_stream,
 )
 from ..core.storage import (
+    AccessPolicy,
     LocalStorageProvider,
+    ScopedStorageProvider,
     StorageError,
     normalize_vpath,
     parse_http_byte_range,
@@ -333,8 +335,12 @@ class MacHubServer:
         app.router.add_post("/api/mac/fs/delete", self.handle_mac_delete)
         app.router.add_post("/api/mac/fs/zip", self.handle_mac_zip)
 
+        app.router.add_get("/api/access/default", self.handle_access_default_get)
+        app.router.add_post("/api/access/default", self.handle_access_default_post)
         app.router.add_get("/api/peers", self.handle_peers_list)
+        app.router.add_delete("/api/peers/offline", self.handle_peers_clear_offline)
         app.router.add_delete("/api/peers/{peer_id}", self.handle_peer_revoke)
+        app.router.add_get("/api/peers/{peer_id}/access", self.handle_peer_access_get)
         app.router.add_post("/api/peers/{peer_id}/access", self.handle_peer_access)
         app.router.add_get("/api/peers/{peer_id}/fs/list", self.handle_peer_fs_list)
         app.router.add_get("/api/peers/{peer_id}/fs/stat", self.handle_peer_fs_stat)
@@ -666,10 +672,16 @@ class MacHubServer:
                 peer_name=body.get("device_name", "Phone"),
                 peer_platform=body.get("platform", "unknown"),
                 peer_ecdh_public_b64=body.get("ecdh_public_b64"),
+                hardware_id=body.get("hardware_id"),
+                device_model=body.get("device_model"),
+                client_type=body.get("client_type"),
+                device_fingerprint=body.get("device_fingerprint"),
+                remote_ip=request.remote,
             )
         except ValueError as exc:
             return web.json_response({"error": "invalid_pairing", "message": str(exc)}, status=403)
 
+        await self._close_duplicate_live_peers(peer.peer_id)
         self._active_challenge = self.pair_store.create_pairing_challenge(ttl_seconds=600)
         self._finder_opened_once.discard(peer.peer_id)
         self._last_mount_errors.pop(peer.peer_id, None)
@@ -716,7 +728,8 @@ class MacHubServer:
                 "relay_connected": bool(self.relay_client and self.relay_client.connected),
                 "auto_mount_finder": self.config.auto_mount_finder,
                 "finder_drives_dir": str(self.config.finder_drives_dir),
-                "roots": self.storage.list_roots_entries(),
+                "roots": self._storage_for_request(request).list_roots_entries(),
+                "default_access_policy": dict(self.pair_store.default_access_policy),
                 "pairing": pairing,
             }
         )
@@ -1160,8 +1173,28 @@ class MacHubServer:
         )
         return web.json_response({"auto_mount_finder": self.config.auto_mount_finder})
 
+    def _scoped_storage_for_peer(self, peer_id: str) -> ScopedStorageProvider:
+        def _get_policy() -> AccessPolicy:
+            p = self.pair_store.get_peer(peer_id)
+            if p is None:
+                return AccessPolicy(allowed_roots=[], allowed_paths=[], denied_paths=[])
+            return AccessPolicy(
+                allowed_roots=p.allowed_roots,
+                allowed_paths=p.allowed_paths,
+                denied_paths=list(p.denied_paths),
+            )
+
+        return ScopedStorageProvider(self.storage, _get_policy)
+
+    def _storage_for_request(self, request: web.Request):
+        principal = request.get(PRINCIPAL_KEY) or {}
+        if principal.get("role") == "peer":
+            return self._scoped_storage_for_peer(str(principal.get("id") or ""))
+        return self.storage
+
     async def handle_mac_roots(self, request: web.Request) -> web.Response:
-        roots = await asyncio.to_thread(self.storage.list_roots_entries)
+        store = self._storage_for_request(request)
+        roots = await asyncio.to_thread(store.list_roots_entries)
         return web.json_response({"roots": roots})
 
     async def handle_mac_roots_update(self, request: web.Request) -> web.Response:
@@ -1208,23 +1241,27 @@ class MacHubServer:
     async def handle_mac_list(self, request: web.Request) -> web.Response:
         vpath = request.query.get("path", "")
         hidden = request.query.get("hidden", "0") in {"1", "true", "yes"}
-        data = await asyncio.to_thread(self.storage.list_dir, vpath, hidden)
+        store = self._storage_for_request(request)
+        data = await asyncio.to_thread(store.list_dir, vpath, hidden)
         return web.json_response(data)
 
     async def handle_mac_stat(self, request: web.Request) -> web.Response:
         vpath = request.query.get("path", "")
-        data = await asyncio.to_thread(self.storage.stat, vpath)
+        store = self._storage_for_request(request)
+        data = await asyncio.to_thread(store.stat, vpath)
         return web.json_response(data)
 
     async def handle_mac_search(self, request: web.Request) -> web.Response:
         q = request.query.get("q", "")
         root = request.query.get("root", "")
-        entries = await asyncio.to_thread(self.storage.search, q, root, 120)
+        store = self._storage_for_request(request)
+        entries = await asyncio.to_thread(store.search, q, root, 120)
         return web.json_response({"entries": entries})
 
     async def handle_mac_download(self, request: web.Request) -> web.StreamResponse:
         vpath = request.query.get("path", "")
-        res = await asyncio.to_thread(self.storage.resolve, vpath)
+        store = self._storage_for_request(request)
+        res = await asyncio.to_thread(store.resolve, vpath)
         if not res.real_path.exists() or res.real_path.is_dir():
             return web.json_response({"error": "not_found"}, status=404)
 
@@ -1257,7 +1294,7 @@ class MacHubServer:
         it = None
         try:
             if total > 0:
-                it = self.storage.iter_file_range(vpath, start, end, chunk_size=DEFAULT_CHUNK_SIZE)
+                it = store.iter_file_range(vpath, start, end, chunk_size=DEFAULT_CHUNK_SIZE)
                 while True:
                     chunk = await asyncio.to_thread(next, it, None)
                     if chunk is None:
@@ -1330,7 +1367,8 @@ class MacHubServer:
     async def handle_mac_hls(self, request: web.Request) -> web.Response:
         asset = request.match_info["asset"]
         vpath = request.query.get("path", "")
-        res = await asyncio.to_thread(self.storage.resolve, vpath)
+        store = self._storage_for_request(request)
+        res = await asyncio.to_thread(store.resolve, vpath)
         if not res.real_path.exists() or res.real_path.is_dir():
             return web.json_response({"error": "not_found"}, status=404)
         st = res.real_path.stat()
@@ -1389,18 +1427,21 @@ class MacHubServer:
 
     async def handle_mac_thumbnail(self, request: web.Request) -> web.Response:
         vpath = request.query.get("path", "")
-        raw = await asyncio.to_thread(self.storage.thumbnail, vpath, 360)
+        store = self._storage_for_request(request)
+        raw = await asyncio.to_thread(store.thumbnail, vpath, 360)
         return web.Response(body=raw, content_type="image/jpeg")
 
     async def handle_mac_read_text(self, request: web.Request) -> web.Response:
         vpath = request.query.get("path", "")
-        raw = await asyncio.to_thread(self.storage.read_bytes, vpath, 5 * 1024 * 1024)
+        store = self._storage_for_request(request)
+        raw = await asyncio.to_thread(store.read_bytes, vpath, 5 * 1024 * 1024)
         return web.json_response({"path": vpath, "text": raw.decode("utf-8", errors="replace")})
 
     async def handle_mac_write_text(self, request: web.Request) -> web.Response:
         body = await request.json()
+        store = self._storage_for_request(request)
         meta = await asyncio.to_thread(
-            self.storage.write_bytes_atomic,
+            store.write_bytes_atomic,
             body["path"],
             body["text"].encode("utf-8"),
         )
@@ -1448,7 +1489,8 @@ class MacHubServer:
         if not rel_name:
             return web.json_response({"offset": 0})
         dest_vpath = f"{target_dir}/{rel_name}"
-        res = await asyncio.to_thread(self.storage.resolve, dest_vpath, require_writable=True)
+        store = self._storage_for_request(request)
+        res = await asyncio.to_thread(store.resolve, dest_vpath, require_writable=True)
         part_path = self._resumable_part_path(res.real_path, res.vpath, total_size)
         offset = 0
         if part_path.is_file():
@@ -1475,10 +1517,11 @@ class MacHubServer:
 
         uploaded: list[dict[str, Any]] = []
         part_idx = 0
+        store = self._storage_for_request(request)
         async for dest_vpath, part in self._iter_multipart_parts(request, target_dir):
             offset = initial_start_offset if part_idx == 0 else 0
             part_idx += 1
-            res = await asyncio.to_thread(self.storage.resolve, dest_vpath, require_writable=True)
+            res = await asyncio.to_thread(store.resolve, dest_vpath, require_writable=True)
             if not res.rel_parts:
                 return web.json_response({"error": "bad_request", "message": "Cannot overwrite a root directory"}, status=400)
             if res.real_path.exists() and res.real_path.is_dir():
@@ -1543,14 +1586,15 @@ class MacHubServer:
                     await asyncio.to_thread(fh.close)
                 if use_atomic_tmp and not completed:
                     write_path.unlink(missing_ok=True)
-            meta = await asyncio.to_thread(self.storage.stat, res.vpath)
+            meta = await asyncio.to_thread(store.stat, res.vpath)
             uploaded.append(meta)
         return web.json_response({"uploaded": uploaded})
 
     async def handle_mac_mkdir(self, request: web.Request) -> web.Response:
         body = await request.json()
+        store = self._storage_for_request(request)
         meta = await asyncio.to_thread(
-            self.storage.mkdir,
+            store.mkdir,
             body["path"],
             bool(body.get("exist_ok", False)),
         )
@@ -1558,8 +1602,9 @@ class MacHubServer:
 
     async def handle_mac_rename(self, request: web.Request) -> web.Response:
         body = await request.json()
+        store = self._storage_for_request(request)
         meta = await asyncio.to_thread(
-            self.storage.rename,
+            store.rename,
             body["path"],
             body["new_name"],
             bool(body.get("overwrite", False)),
@@ -1568,8 +1613,9 @@ class MacHubServer:
 
     async def handle_mac_move(self, request: web.Request) -> web.Response:
         body = await request.json()
+        store = self._storage_for_request(request)
         meta = await asyncio.to_thread(
-            self.storage.move,
+            store.move,
             body["src"],
             body["dst"],
             bool(body.get("overwrite", False)),
@@ -1578,8 +1624,9 @@ class MacHubServer:
 
     async def handle_mac_copy(self, request: web.Request) -> web.Response:
         body = await request.json()
+        store = self._storage_for_request(request)
         meta = await asyncio.to_thread(
-            self.storage.copy,
+            store.copy,
             body["src"],
             body["dst"],
             bool(body.get("overwrite", False)),
@@ -1591,7 +1638,8 @@ class MacHubServer:
         to_trash = bool(body.get("to_trash", True))
         if not to_trash and not self.config.allow_permanent_delete:
             to_trash = True
-        res = await asyncio.to_thread(self.storage.delete, body["path"], to_trash)
+        store = self._storage_for_request(request)
+        res = await asyncio.to_thread(store.delete, body["path"], to_trash)
         return web.json_response(res)
 
     async def handle_mac_zip(self, request: web.Request) -> web.StreamResponse:
@@ -1599,7 +1647,8 @@ class MacHubServer:
         paths = body.get("paths") or []
         if not paths:
             return web.json_response({"error": "bad_request", "message": "No paths selected"}, status=400)
-        tmp_path = await asyncio.to_thread(self.storage.build_zip_tempfile, paths)
+        store = self._storage_for_request(request)
+        tmp_path = await asyncio.to_thread(store.build_zip_tempfile, paths)
         resp = web.StreamResponse(
             status=200,
             headers={
@@ -1904,6 +1953,99 @@ class MacHubServer:
         ok = await self.disconnect_and_revoke_peer(peer_id, notify_peer=True)
         return web.json_response({"revoked": ok, "peer_id": peer_id})
 
+    async def _close_duplicate_live_peers(self, canonical_peer_id: str) -> None:
+        dup_ids = self.pair_store.find_equivalent_peer_ids(canonical_peer_id)
+        for dup_id in dup_ids:
+            old_conn = self.connected_peers.pop(dup_id, None)
+            if old_conn is not None:
+                old_conn.rpc.close()
+                if old_conn.close_fn is not None:
+                    try:
+                        res = old_conn.close_fn()
+                        if asyncio.iscoroutine(res):
+                            await res
+                    except Exception:
+                        pass
+                await self.unmount_peer_from_finder(dup_id)
+
+    async def handle_peers_clear_offline(self, request: web.Request) -> web.Response:
+        principal = request.get(PRINCIPAL_KEY) or {}
+        if principal.get("role") != "mac_admin":
+            return web.json_response(
+                {"error": "forbidden", "message": "Only the host device can remove offline devices"},
+                status=403,
+            )
+        online_ids = set(self.connected_peers.keys())
+        removed = 0
+        for pid in list(self.pair_store.peers.keys()):
+            if pid not in online_ids:
+                if self.pair_store.delete_peer(pid):
+                    removed += 1
+        await self._broadcast_browser_event("peers.changed", {"peers": self._peers_payload()})
+        return web.json_response({"removed": removed, "peers": self._peers_payload()})
+
+    async def handle_access_default_get(self, request: web.Request) -> web.Response:
+        principal = request.get(PRINCIPAL_KEY) or {}
+        if principal.get("role") != "mac_admin":
+            return web.json_response({"error": "forbidden"}, status=403)
+        pol = dict(self.pair_store.default_access_policy)
+        return web.json_response(
+            {
+                **pol,
+                "default_access_policy": pol,
+                "roots": await asyncio.to_thread(self.storage.list_roots_entries),
+            }
+        )
+
+    async def handle_access_default_post(self, request: web.Request) -> web.Response:
+        principal = request.get(PRINCIPAL_KEY) or {}
+        if principal.get("role") != "mac_admin":
+            return web.json_response({"error": "forbidden"}, status=403)
+        body = await request.json() if request.can_read_body else {}
+        policy = self.pair_store.set_default_access_policy(
+            allowed_roots=body["allowed_roots"] if "allowed_roots" in body else _UNSET,
+            allowed_paths=body["allowed_paths"] if "allowed_paths" in body else _UNSET,
+            denied_paths=body["denied_paths"] if "denied_paths" in body else _UNSET,
+        )
+        if body.get("apply_to_existing"):
+            for pid, p in list(self.pair_store.peers.items()):
+                if p.revoked:
+                    continue
+                self.pair_store.set_peer_access(
+                    pid,
+                    allowed_roots=policy["allowed_roots"],
+                    allowed_paths=policy["allowed_paths"],
+                    denied_paths=policy["denied_paths"],
+                )
+                conn = self.connected_peers.get(pid)
+                if conn is not None:
+                    try:
+                        await conn.rpc.notify("peer.access_changed", {"readonly": p.readonly, **policy})
+                    except Exception:
+                        pass
+            await self._broadcast_browser_event("peers.changed", {"peers": self._peers_payload()})
+        await self._broadcast_browser_event("settings.changed", {"default_access_policy": policy})
+        return web.json_response({"ok": True, **policy, "default_access_policy": policy})
+
+    async def handle_peer_access_get(self, request: web.Request) -> web.Response:
+        principal = request.get(PRINCIPAL_KEY) or {}
+        if principal.get("role") != "mac_admin":
+            return web.json_response({"error": "forbidden"}, status=403)
+        peer_id = request.match_info["peer_id"]
+        peer = self.pair_store.get_peer(peer_id)
+        if peer is None:
+            return web.json_response({"error": "not_found", "message": "Peer not found"}, status=404)
+        pol = peer.access_policy_dict()
+        return web.json_response(
+            {
+                "peer_id": peer.peer_id,
+                "name": peer.name,
+                **pol,
+                "access_policy": pol,
+                "roots": await asyncio.to_thread(self.storage.list_roots_entries),
+            }
+        )
+
     async def handle_peer_access(self, request: web.Request) -> web.Response:
         principal = request.get(PRINCIPAL_KEY) or {}
         if principal.get("role") != "mac_admin":
@@ -1913,18 +2055,25 @@ class MacHubServer:
             )
         peer_id = request.match_info["peer_id"]
         body = await request.json()
-        readonly = bool(body.get("readonly", False))
-        ok = self.pair_store.set_peer_readonly(peer_id, readonly)
+        ok = self.pair_store.set_peer_access(
+            peer_id,
+            readonly=bool(body["readonly"]) if "readonly" in body else _UNSET,
+            allowed_roots=body["allowed_roots"] if "allowed_roots" in body else _UNSET,
+            allowed_paths=body["allowed_paths"] if "allowed_paths" in body else _UNSET,
+            denied_paths=body["denied_paths"] if "denied_paths" in body else _UNSET,
+        )
         if not ok:
             return web.json_response({"error": "not_found", "message": "Peer not found"}, status=404)
+        peer = self.pair_store.get_peer(peer_id)
+        policy_payload = peer.access_policy_dict() if peer is not None else {"readonly": False}
         conn = self.connected_peers.get(peer_id)
         if conn is not None:
             try:
-                await conn.rpc.notify("peer.access_changed", {"readonly": readonly})
+                await conn.rpc.notify("peer.access_changed", policy_payload)
             except Exception:
                 pass
         await self._broadcast_browser_event("peers.changed", {"peers": self._peers_payload()})
-        return web.json_response({"ok": True, "peer_id": peer_id, "readonly": readonly})
+        return web.json_response({"ok": True, "peer_id": peer_id, **policy_payload})
 
     async def handle_peer_fs_list(self, request: web.Request) -> web.Response:
         peer = self._require_connected_peer(request.match_info["peer_id"])
@@ -2061,28 +2210,28 @@ class MacHubServer:
         data = await peer.rpc.call("fs.delete", body)
         return web.json_response(data)
 
-    async def _list_device_dir(self, device: str, vpath: str) -> dict[str, Any]:
+    async def _list_device_dir(self, device: str, vpath: str, mac_storage: Any = None) -> dict[str, Any]:
         if device == "mac":
-            return await asyncio.to_thread(self.storage.list_dir, vpath)
+            return await asyncio.to_thread((mac_storage or self.storage).list_dir, vpath)
         peer = self._require_connected_peer(device)
         return await peer.rpc.call("fs.list", {"path": vpath})
 
-    async def _stat_device(self, device: str, vpath: str) -> dict[str, Any]:
+    async def _stat_device(self, device: str, vpath: str, mac_storage: Any = None) -> dict[str, Any]:
         if device == "mac":
-            return await asyncio.to_thread(self.storage.stat, vpath)
+            return await asyncio.to_thread((mac_storage or self.storage).stat, vpath)
         peer = self._require_connected_peer(device)
         return await peer.rpc.call("fs.stat", {"path": vpath})
 
-    async def _mkdir_device(self, device: str, vpath: str) -> None:
+    async def _mkdir_device(self, device: str, vpath: str, mac_storage: Any = None) -> None:
         if device == "mac":
-            await asyncio.to_thread(self.storage.mkdir, vpath, True)
+            await asyncio.to_thread((mac_storage or self.storage).mkdir, vpath, True)
         else:
             peer = self._require_connected_peer(device)
             await peer.rpc.call("fs.mkdir", {"path": vpath, "exist_ok": True})
 
-    async def _delete_device(self, device: str, vpath: str) -> None:
+    async def _delete_device(self, device: str, vpath: str, mac_storage: Any = None) -> None:
         if device == "mac":
-            await asyncio.to_thread(self.storage.delete, vpath, True)
+            await asyncio.to_thread((mac_storage or self.storage).delete, vpath, True)
         else:
             peer = self._require_connected_peer(device)
             await peer.rpc.call("fs.delete", {"path": vpath, "to_trash": False})
@@ -2094,13 +2243,15 @@ class MacHubServer:
         dst_device: str,
         dst_path: str,
         transfer_id: str,
+        mac_storage: Any = None,
     ) -> None:
+        store = mac_storage or self.storage
         chunk_size = DEFAULT_CHUNK_SIZE
         src_peer = None if src_device == "mac" else self._require_connected_peer(src_device)
         dst_peer = None if dst_device == "mac" else self._require_connected_peer(dst_device)
 
         if src_peer is None:
-            meta = await asyncio.to_thread(self.storage.stat, src_path)
+            meta = await asyncio.to_thread(store.stat, src_path)
         else:
             meta = await src_peer.rpc.call("fs.stat", {"path": src_path})
         total = int(meta.get("size") or 0)
@@ -2120,7 +2271,7 @@ class MacHubServer:
 
         if total == 0:
             if dst_peer is None:
-                await asyncio.to_thread(self.storage.write_chunk, dst_path, b"", 0, True, True)
+                await asyncio.to_thread(store.write_chunk, dst_path, b"", 0, True, True)
             else:
                 await dst_peer.rpc.call(
                     "fs.write_chunk",
@@ -2140,7 +2291,7 @@ class MacHubServer:
             if src_peer is None:
                 off = 0
                 while off < total:
-                    res = await asyncio.to_thread(self.storage.read_chunk, src_path, off, chunk_size)
+                    res = await asyncio.to_thread(store.read_chunk, src_path, off, chunk_size)
                     chunk = base64.b64decode(res["data_b64"].encode("ascii"))
                     if not chunk:
                         break
@@ -2151,7 +2302,7 @@ class MacHubServer:
                     yield chunk
 
         if dst_peer is None:
-            res = await asyncio.to_thread(self.storage.resolve, dst_path, require_writable=True)
+            res = await asyncio.to_thread(store.resolve, dst_path, require_writable=True)
             if not res.rel_parts:
                 raise StorageError("bad_request", "Cannot overwrite a root directory", status=400)
             if res.real_path.exists() and res.real_path.is_dir():
@@ -2197,28 +2348,30 @@ class MacHubServer:
         dst_device: str,
         dst_dir: str,
         transfer_id: str,
+        mac_storage: Any = None,
     ) -> list[str]:
-        meta = await self._stat_device(src_device, src_path)
+        meta = await self._stat_device(src_device, src_path, mac_storage=mac_storage)
         name = meta["name"]
         dst_target = f"{normalize_vpath(dst_dir)}/{name}"
         created: list[str] = []
 
         if meta.get("is_dir"):
-            await self._mkdir_device(dst_device, dst_target)
+            await self._mkdir_device(dst_device, dst_target, mac_storage=mac_storage)
             created.append(dst_target)
-            listing = await self._list_device_dir(src_device, src_path)
+            listing = await self._list_device_dir(src_device, src_path, mac_storage=mac_storage)
             for child in listing.get("entries", []):
                 sub = await self._transfer_recursive(
-                    src_device, child["path"], dst_device, dst_target, transfer_id
+                    src_device, child["path"], dst_device, dst_target, transfer_id, mac_storage=mac_storage
                 )
                 created.extend(sub)
         else:
-            await self._transfer_file(src_device, src_path, dst_device, dst_target, transfer_id)
+            await self._transfer_file(src_device, src_path, dst_device, dst_target, transfer_id, mac_storage=mac_storage)
             created.append(dst_target)
         return created
 
     async def handle_transfer(self, request: web.Request) -> web.Response:
         principal = request.get(PRINCIPAL_KEY) or {}
+        mac_storage = self._storage_for_request(request)
         body = await request.json()
         src_device = body["src_device"]
         src_paths = body.get("src_paths") or ([body["src_path"]] if body.get("src_path") else [])
@@ -2245,10 +2398,12 @@ class MacHubServer:
         transfer_id = uuid.uuid4().hex[:10]
         transferred: list[str] = []
         for sp in src_paths:
-            created = await self._transfer_recursive(src_device, sp, dst_device, dst_dir, transfer_id)
+            created = await self._transfer_recursive(
+                src_device, sp, dst_device, dst_dir, transfer_id, mac_storage=mac_storage
+            )
             transferred.extend(created)
             if move_mode:
-                await self._delete_device(src_device, sp)
+                await self._delete_device(src_device, sp, mac_storage=mac_storage)
 
         return web.json_response(
             {"transfer_id": transfer_id, "transferred": transferred, "moved": move_mode}
@@ -2304,7 +2459,8 @@ class MacHubServer:
         return web.json_response({"auto_sync": self.clipboard.auto_sync})
 
     def _register_mac_rpc_handlers(self, rpc: RpcPeer, peer: PairedPeer) -> None:
-        register_storage_handlers(rpc, self.storage, is_readonly=lambda: self._is_peer_readonly(peer.peer_id))
+        scoped_storage = self._scoped_storage_for_peer(peer.peer_id)
+        register_storage_handlers(rpc, scoped_storage, is_readonly=lambda: self._is_peer_readonly(peer.peer_id))
 
         async def device_info(params: dict[str, Any]) -> Any:
             return {
@@ -2312,7 +2468,7 @@ class MacHubServer:
                 "device_name": self.identity.device_name,
                 "platform": self.identity.platform,
                 "readonly": self._is_peer_readonly(peer.peer_id),
-                "roots": self.storage.list_roots_entries(),
+                "roots": scoped_storage.list_roots_entries(),
             }
 
         async def clip_get(params: dict[str, Any]) -> Any:
@@ -2380,6 +2536,7 @@ class MacHubServer:
         pending_unmount = self._finder_unmount_tasks.pop(peer.peer_id, None)
         if pending_unmount:
             pending_unmount.cancel()
+        await self._close_duplicate_live_peers(peer.peer_id)
         old = self.connected_peers.pop(peer.peer_id, None)
         if old is not None and old.rpc is not rpc:
             old.rpc.close()
@@ -2450,11 +2607,21 @@ class MacHubServer:
                 if not ws.closed:
                     await ws.close(code=4003, message=b"Unlinked")
 
+            dev_info = auth_msg.get("device_info") or {}
+            self.pair_store.enrich_peer(
+                peer_obj.peer_id,
+                name=dev_info.get("device_name"),
+                hardware_id=dev_info.get("hardware_id"),
+                device_model=dev_info.get("device_model"),
+                client_type=dev_info.get("client_type") or ("web" if dev_info.get("browser_bridge") else None),
+                device_fingerprint=dev_info.get("device_fingerprint"),
+                ip=request.remote,
+            )
             await self._activate_peer_connection(
                 peer_obj,
                 rpc,
                 transport="lan",
-                device_info=auth_msg.get("device_info") or {},
+                device_info=dev_info,
                 close_fn=_close_ws,
             )
 
@@ -2499,6 +2666,7 @@ class MacHubServer:
                             "relay_connected": bool(self.relay_client and self.relay_client.connected),
                             "auto_mount_finder": self.config.auto_mount_finder,
                             "roots": self.storage.list_roots_entries(),
+                            "default_access_policy": dict(self.pair_store.default_access_policy),
                         },
                     }
                 )
@@ -2565,11 +2733,20 @@ class MacHubServer:
                     }
                 )
             )
+            dev_info = auth_msg.get("device_info") or {}
+            self.pair_store.enrich_peer(
+                peer.peer_id,
+                name=dev_info.get("device_name"),
+                hardware_id=dev_info.get("hardware_id"),
+                device_model=dev_info.get("device_model"),
+                client_type=dev_info.get("client_type") or ("web" if dev_info.get("browser_bridge") else None),
+                device_fingerprint=dev_info.get("device_fingerprint"),
+            )
             await self._activate_peer_connection(
                 peer,
                 rpc,
                 transport="relay",
-                device_info=auth_msg.get("device_info") or {},
+                device_info=dev_info,
                 close_fn=transport.close,
             )
             return
@@ -2599,9 +2776,15 @@ class MacHubServer:
                 peer_name=msg.get("device_name", "Phone"),
                 peer_platform=msg.get("platform", "unknown"),
                 peer_ecdh_public_b64=msg.get("ecdh_public_b64"),
+                hardware_id=msg.get("hardware_id"),
+                device_model=msg.get("device_model"),
+                client_type=msg.get("client_type"),
+                device_fingerprint=msg.get("device_fingerprint"),
+                remote_ip=msg.get("remote_ip"),
             )
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}
+        await self._close_duplicate_live_peers(peer.peer_id)
         self._active_challenge = self.pair_store.create_pairing_challenge(ttl_seconds=600)
         self._finder_opened_once.discard(peer.peer_id)
         self._last_mount_errors.pop(peer.peer_id, None)

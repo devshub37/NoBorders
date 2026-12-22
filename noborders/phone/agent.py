@@ -116,6 +116,9 @@ class PhonePeerAgent:
             "device_name": self.identity.device_name,
             "platform": self.identity.platform,
             "ecdh_public_b64": self.identity.ecdh_public_b64,
+            "hardware_id": self.identity.hardware_id,
+            "device_model": platform.node() or platform.machine(),
+            "client_type": "agent",
         }
         async with aiohttp.ClientSession() as session:
             if mac_url:
@@ -314,6 +317,10 @@ class PhonePeerAgent:
                                     "e2ee": key is not None,
                                     "device_info": {
                                         "platform": self.identity.platform,
+                                        "device_name": self.identity.device_name,
+                                        "hardware_id": self.identity.hardware_id,
+                                        "device_model": platform.node() or platform.machine(),
+                                        "client_type": "agent",
                                         "roots": self.storage.list_roots_entries(),
                                     },
                                 }

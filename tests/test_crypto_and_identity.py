@@ -107,3 +107,116 @@ def test_peer_readonly_persistence(tmp_path: Path):
     loaded_peer = reloaded.get_peer("ro_phone")
     assert loaded_peer is not None and loaded_peer.readonly is True
     assert loaded_peer.public_dict()["readonly"] is True
+
+
+def test_peer_deduplication_backup_recovery_and_access_policy(tmp_path: Path):
+    import json
+
+    ident = DeviceIdentity.load_or_create(tmp_path, "TestMac", "macos")
+    store = PairStore(tmp_path, ident)
+    _, pub_a = generate_ecdh_keypair()
+    _, pub_b = generate_ecdh_keypair()
+
+    # Initial pairing sets custom name, readonly, and ACL
+    ch1 = store.create_pairing_challenge(ttl_seconds=120)
+    peer1, tok1 = store.complete_pairing(
+        pin=ch1.pin,
+        peer_id="old_id_1",
+        peer_name="Subham's Pixel 9",
+        peer_platform="android",
+        peer_ecdh_public_b64=pub_a,
+        hardware_id="hw_pixel_9_abc",
+        device_model="Google Pixel 9",
+        client_type="native",
+    )
+    created_orig = peer1.created_at
+    assert store.set_peer_access(
+        "old_id_1",
+        readonly=True,
+        allowed_roots=["docs"],
+        allowed_paths=None,
+        denied_paths=["docs/secret.txt"],
+    ) is True
+
+    # Re-pairing same hardware_id with generic name and new peer_id merges in-place (no copy!)
+    ch2 = store.create_pairing_challenge(ttl_seconds=120)
+    peer2, tok2 = store.complete_pairing(
+        pin=ch2.pin,
+        peer_id="new_id_2",
+        peer_name="Android Phone",
+        peer_platform="android",
+        peer_ecdh_public_b64=pub_b,
+        hardware_id="hw_pixel_9_abc",
+        client_type="native",
+    )
+    assert len(store.list_peers()) == 1
+    assert peer2.peer_id == "old_id_1"
+    assert "new_id_2" in peer2.aliases
+    assert peer2.name == "Subham's Pixel 9"
+    assert peer2.created_at == created_orig
+    assert peer2.readonly is True
+    assert peer2.allowed_roots == ["docs"]
+    assert peer2.denied_paths == ["docs/secret.txt"]
+    assert store.verify_token(tok2) is not None
+    assert store.find_equivalent_peer_ids("new_id_2") == ["old_id_1"]
+    assert store.find_equivalent_peer_ids("old_id_1") == ["new_id_2"]
+
+    # Distinct hardware_id MUST NOT merge even if name/platform match
+    ch3 = store.create_pairing_challenge(ttl_seconds=120)
+    store.complete_pairing(
+        pin=ch3.pin,
+        peer_id="other_pixel",
+        peer_name="Subham's Pixel 9",
+        peer_platform="android",
+        hardware_id="hw_different_xyz",
+        client_type="native",
+    )
+    assert len(store.list_peers()) == 2
+
+    # Same (device_fingerprint, platform, client_type) without conflicting hardware_id merges
+    ch4 = store.create_pairing_challenge(ttl_seconds=120)
+    w1, _ = store.complete_pairing(
+        pin=ch4.pin,
+        peer_id="web_1",
+        peer_name="iPhone Safari",
+        peer_platform="ios",
+        client_type="web",
+        device_fingerprint="fp_12345678",
+    )
+    ch5 = store.create_pairing_challenge(ttl_seconds=120)
+    w2, _ = store.complete_pairing(
+        pin=ch5.pin,
+        peer_id="web_2",
+        peer_name="iPhone",
+        peer_platform="ios",
+        client_type="web",
+        device_fingerprint="fp_12345678",
+    )
+    assert w2.peer_id == w1.peer_id
+    assert len(store.list_peers()) == 3
+
+    # Default access policy persists across reloads
+    saved_def = store.set_default_access_policy(
+        allowed_roots=["docs"], allowed_paths=None, denied_paths=["docs/private"]
+    )
+    assert saved_def == {"allowed_roots": ["docs"], "allowed_paths": None, "denied_paths": ["docs/private"]}
+
+    # Corrupt primary peers.json -> recovers cleanly from peers.json.bak
+    peers_file = tmp_path / "peers.json"
+    bak_file = tmp_path / "peers.json.bak"
+    assert bak_file.exists()
+    peers_file.write_text("{corrupt json", encoding="utf-8")
+    recovered = PairStore(tmp_path, ident)
+    assert len(recovered.list_peers()) >= 2
+    assert recovered.default_access_policy == saved_def
+
+    # Inject duplicate raw records sharing hardware_id -> deduplicate_peers merges on load
+    raw_items = [dict(p) | {"auth_token_hash": "h1"} for p in recovered.list_peers()]
+    dup = dict(raw_items[0])
+    dup["peer_id"] = "dup_injected"
+    dup["auth_token_hash"] = "h2"
+    raw_items.append(dup)
+    peers_file.write_text(json.dumps(raw_items), encoding="utf-8")
+    migrated = PairStore(tmp_path, ident)
+    assert len(migrated.list_peers()) == len(raw_items) - 1
+    assert migrated.get_peer("old_id_1") is not None

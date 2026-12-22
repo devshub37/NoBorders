@@ -128,6 +128,9 @@ def test_desktop_settings_qr_and_ico_generation(tmp_path: Path):
         run_at_startup=True,
         custom_roots=[CustomRootEntry(id="custom_shared", name="SharedStuff", path=str(custom_dir))],
     )
+    settings.record_recent("Shared Folders")
+    settings.record_recent("Default Device Access")
+    settings.record_recent("Shared Folders")
     settings.save(tmp_path)
     loaded = DesktopSettings.load(tmp_path)
     assert loaded.relay_url == "wss://relay.example.com"
@@ -135,6 +138,7 @@ def test_desktop_settings_qr_and_ico_generation(tmp_path: Path):
     assert loaded.minimize_to_tray is False
     assert loaded.run_at_startup is True
     assert loaded.custom_roots[0].name == "SharedStuff"
+    assert loaded.recent_options == ["Shared Folders", "Default Device Access"]
 
     assert windows_startup_command("C:\\NoBorders\\NoBorders.exe", frozen=True) == '"C:\\NoBorders\\NoBorders.exe"'
     assert windows_startup_command("C:\\Python\\python.exe", frozen=False) == '"C:\\Python\\python.exe" -m noborders.windows.app'

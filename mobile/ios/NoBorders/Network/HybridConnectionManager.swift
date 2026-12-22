@@ -3,6 +3,7 @@ import CryptoKit
 import Darwin
 import Foundation
 import Network
+import Photos
 import Security
 import UIKit
 import UniformTypeIdentifiers
@@ -260,6 +261,9 @@ final class HybridConnectionManager: ObservableObject {
     @Published var updateStatusMessage: String? = nil
     @Published var updatePromptPending: Bool = false
     @Published var skippedUpdateVersion: String? = nil
+    @Published var recentOptions: [String] = []
+    @Published var permissionStatuses: [String: String] = [:]
+    @Published var customDeviceName: String = ""
 
     static let releaseManifestUrl = "https://github.com/devshub37/NoBorders/releases/latest/download/noborders-release.json"
     static let releasesApiUrl = "https://api.github.com/repos/devshub37/NoBorders/releases/latest"
@@ -291,11 +295,17 @@ final class HybridConnectionManager: ObservableObject {
     private let lastNotifiedUpdateKey = "nb.last_notified_update_ver"
     private let dismissedUpdatePromptKey = "nb.dismissed_update_prompt_ver"
     private let skippedUpdateVersionKey = "nb.skipped_update_ver"
+    private let recentOptionsKey = "nb.recent_options"
+    private let customDeviceNameKey = "nb.custom_device_name"
+    private let didPromptPermsKey = "nb.did_prompt_initial_permissions_v1"
     private let autoUpdatePollIntervalSeconds: TimeInterval = 15 * 60
     private let foregroundUpdateStaleSeconds: TimeInterval = 5 * 60
 
     init() {
         loadPairingState()
+        recentOptions = UserDefaults.standard.stringArray(forKey: recentOptionsKey) ?? []
+        customDeviceName = UserDefaults.standard.string(forKey: customDeviceNameKey) ?? ""
+        refreshPermissionStatuses()
         let savedSkipped = UserDefaults.standard.string(forKey: skippedUpdateVersionKey)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         skippedUpdateVersion = (savedSkipped?.isEmpty == false) ? savedSkipped : nil
@@ -405,11 +415,135 @@ final class HybridConnectionManager: ObservableObject {
         return (AVPlayer(url: url), nil)
     }
 
+    private func mergeDuplicateHosts(_ hosts: [SavedHost]) -> [SavedHost] {
+        var out: [SavedHost] = []
+        for h in hosts {
+            let normSha = PinnedTLSDelegate.normalizeSha256(h.tlsCertSha256)
+            if let idx = out.firstIndex(where: { existing in
+                existing.macId == h.macId ||
+                (!normSha.isEmpty && PinnedTLSDelegate.normalizeSha256(existing.tlsCertSha256) == normSha)
+            }) {
+                var merged = h
+                var urls = h.lanUrls
+                for u in out[idx].lanUrls where !urls.contains(u) { urls.append(u) }
+                merged.lanUrls = urls
+                if merged.macName.isEmpty { merged.macName = out[idx].macName }
+                if PinnedTLSDelegate.normalizeSha256(merged.tlsCertSha256).isEmpty { merged.tlsCertSha256 = out[idx].tlsCertSha256 }
+                if merged.relayUrl.isEmpty { merged.relayUrl = out[idx].relayUrl }
+                if merged.sharedKeyData == nil { merged.sharedKeyData = out[idx].sharedKeyData }
+                out[idx] = merged
+            } else {
+                out.append(h)
+            }
+        }
+        return out
+    }
+
     private func persistSavedHosts() {
+        savedHosts = mergeDuplicateHosts(savedHosts)
         let d = UserDefaults.standard
         if let encoded = try? JSONEncoder().encode(savedHosts) {
             d.set(encoded, forKey: savedHostsKey)
         }
+    }
+
+    func recordRecentOption(_ label: String) {
+        let clean = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        recentOptions = [clean] + recentOptions.filter { $0 != clean }
+        if recentOptions.count > 8 { recentOptions = Array(recentOptions.prefix(8)) }
+        UserDefaults.standard.set(recentOptions, forKey: recentOptionsKey)
+    }
+
+    func saveCustomDeviceName(_ name: String) {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        customDeviceName = clean
+        UserDefaults.standard.set(clean, forKey: customDeviceNameKey)
+        if !clean.isEmpty { recordRecentOption("Device Name") }
+    }
+
+    var effectiveDeviceName: String {
+        let trimmed = customDeviceName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? UIDevice.current.name : trimmed
+    }
+
+    private func computeHardwareId() -> String {
+        guard let idfv = UIDevice.current.identifierForVendor?.uuidString, !idfv.isEmpty else {
+            return ""
+        }
+        let digest = SHA256.hash(data: Data("ios:\(idfv)".utf8))
+        return digest.prefix(16).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func deviceModelString() -> String {
+        var sysinfo = utsname()
+        uname(&sysinfo)
+        let machine = withUnsafePointer(to: &sysinfo.machine) {
+            $0.withMemoryRebound(to: CChar.self, capacity: 1) { String(cString: $0) }
+        }
+        return machine.isEmpty ? UIDevice.current.model : machine
+    }
+
+    func refreshPermissionStatuses() {
+        let photoStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        let photoLabel: String = {
+            switch photoStatus {
+            case .authorized: return "Allowed"
+            case .limited: return "Limited"
+            case .denied, .restricted: return "Denied"
+            default: return "Not Set"
+            }
+        }()
+        let camStatus = AVCaptureDevice.authorizationStatus(for: .video)
+        let camLabel: String = {
+            switch camStatus {
+            case .authorized: return "Allowed"
+            case .denied, .restricted: return "Denied"
+            default: return "Not Set"
+            }
+        }()
+        permissionStatuses["Photos"] = photoLabel
+        permissionStatuses["Camera"] = camLabel
+        permissionStatuses["Files"] = storageHandler.sharedFolders.isEmpty ? "App Folder Only" : "\(storageHandler.sharedFolders.count) shared"
+        UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
+            let label: String = {
+                switch settings.authorizationStatus {
+                case .authorized, .provisional, .ephemeral: return "Allowed"
+                case .denied: return "Denied"
+                default: return "Not Set"
+                }
+            }()
+            Task { @MainActor in
+                self?.permissionStatuses["Notifications"] = label
+            }
+        }
+    }
+
+    func requestAllPermissionsUpfrontIfNeeded(force: Bool = false) async {
+        let d = UserDefaults.standard
+        if !force && d.bool(forKey: didPromptPermsKey) {
+            refreshPermissionStatuses()
+            return
+        }
+        d.set(true, forKey: didPromptPermsKey)
+        if force { recordRecentOption("Grant All Permissions") }
+        // 1. Photos
+        if PHPhotoLibrary.authorizationStatus(for: .readWrite) == .notDetermined {
+            _ = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+        }
+        // 2. Camera
+        if AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined {
+            _ = await AVCaptureDevice.requestAccess(for: .video)
+        }
+        // 3. Notifications
+        let center = UNUserNotificationCenter.current()
+        let settings = await center.notificationSettings()
+        if settings.authorizationStatus == .notDetermined {
+            _ = try? await center.requestAuthorization(options: [.alert, .sound])
+        }
+        // 4. Benign UDP probe triggers Local Network permission prompt upfront
+        _ = await discoverLanHosts(timeout: 0.4)
+        refreshPermissionStatuses()
     }
 
     private func syncLegacyUserDefaults(for host: SavedHost?) {
@@ -476,6 +610,7 @@ final class HybridConnectionManager: ObservableObject {
     }
 
     private func applyActiveHost(_ host: SavedHost?) {
+        storageHandler.setActiveHost(macId: host?.macId)
         let d = UserDefaults.standard
         if let host = host {
             activeMacId = host.macId
@@ -518,12 +653,20 @@ final class HybridConnectionManager: ObservableObject {
     }
 
     private func ensureDeviceId() -> String {
+        let account = "nb.device_id"
+        if let data = CryptoManager.keychainGet(account: account),
+           let existing = String(data: data, encoding: .utf8),
+           !existing.isEmpty {
+            return existing
+        }
         let d = UserDefaults.standard
-        if let existing = d.string(forKey: "nb.device_id"), !existing.isEmpty {
+        if let existing = d.string(forKey: account), !existing.isEmpty {
+            CryptoManager.keychainSet(account: account, data: Data(existing.utf8))
             return existing
         }
         let fresh = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16))
-        d.set(fresh, forKey: "nb.device_id")
+        CryptoManager.keychainSet(account: account, data: Data(fresh.utf8))
+        d.set(fresh, forKey: account)
         return fresh
     }
 
@@ -697,12 +840,18 @@ final class HybridConnectionManager: ObservableObject {
         initialTlsSha256: String?
     ) async throws {
         let deviceId = ensureDeviceId()
+        let hwId = computeHardwareId()
         var payload: [String: Any] = [
             "device_id": deviceId,
-            "device_name": UIDevice.current.name,
+            "device_name": effectiveDeviceName,
             "platform": "ios",
+            "device_model": deviceModelString(),
+            "client_type": "native",
             "ecdh_public_b64": CryptoManager.spkiBase64(for: privateKey)
         ]
+        if !hwId.isEmpty {
+            payload["hardware_id"] = hwId
+        }
         if let pin = pin?.trimmingCharacters(in: .whitespacesAndNewlines), !pin.isEmpty {
             payload["pin"] = pin
         }
@@ -1155,14 +1304,22 @@ final class HybridConnectionManager: ObservableObject {
         wsTask = task
         task.resume()
 
+        let hwId = computeHardwareId()
+        var devInfo: [String: Any] = [
+            "platform": "ios",
+            "device_name": effectiveDeviceName,
+            "device_model": deviceModelString(),
+            "client_type": "native",
+            "roots": storageHandler.listRootsEntries()
+        ]
+        if !hwId.isEmpty {
+            devInfo["hardware_id"] = hwId
+        }
         let authPayload: [String: Any] = [
             "type": "peer_auth",
             "token": token,
             "e2ee": sharedKey != nil,
-            "device_info": [
-                "platform": "ios",
-                "roots": storageHandler.listRootsEntries()
-            ]
+            "device_info": devInfo
         ]
         guard let authData = try? JSONSerialization.data(withJSONObject: authPayload),
               let authStr = String(data: authData, encoding: .utf8) else { return }

@@ -130,6 +130,11 @@ class RelayServer:
                     "device_name": body.get("device_name", "Phone"),
                     "platform": body.get("platform", "unknown"),
                     "ecdh_public_b64": body.get("ecdh_public_b64"),
+                    "hardware_id": body.get("hardware_id"),
+                    "device_model": body.get("device_model"),
+                    "client_type": body.get("client_type"),
+                    "device_fingerprint": body.get("device_fingerprint"),
+                    "remote_ip": request.remote,
                 }
             )
             res = await asyncio.wait_for(fut, timeout=15.0)

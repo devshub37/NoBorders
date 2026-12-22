@@ -86,6 +86,7 @@ class DesktopSettings:
     last_notified_update_version: str = ""
     dismissed_update_prompt_version: str = ""
     skipped_update_version: str = ""
+    recent_options: list[str] = field(default_factory=list)
     custom_roots: list[CustomRootEntry] = field(default_factory=list)
 
     @classmethod
@@ -113,6 +114,11 @@ class DesktopSettings:
                 for item in raw.get("custom_roots", [])
                 if isinstance(item, dict) and item.get("path")
             ]
+            recent = [
+                str(item).strip()
+                for item in (raw.get("recent_options") or [])
+                if isinstance(item, str) and item.strip()
+            ][:8]
             return cls(
                 relay_url=str(raw.get("relay_url", "") or ""),
                 public_relay_url=str(raw.get("public_relay_url", "") or ""),
@@ -123,10 +129,18 @@ class DesktopSettings:
                 last_notified_update_version=str(raw.get("last_notified_update_version", "") or ""),
                 dismissed_update_prompt_version=str(raw.get("dismissed_update_prompt_version", "") or ""),
                 skipped_update_version=str(raw.get("skipped_update_version", "") or ""),
+                recent_options=recent,
                 custom_roots=roots,
             )
         except Exception:
             return cls()
+
+    def record_recent(self, label: str, max_items: int = 8) -> None:
+        clean = str(label or "").strip()
+        if not clean:
+            return
+        self.recent_options = [clean] + [x for x in self.recent_options if x != clean]
+        self.recent_options = self.recent_options[:max_items]
 
     def save(self, state_dir: Optional[Path] = None) -> Path:
         base = state_dir or default_state_dir()
@@ -388,6 +402,36 @@ class HubController:
         self.update_poll_interval_sec: float = 15.0 * 60.0
         self._startup_update_checked: bool = False
         self._update_check_inflight: bool = False
+        self.folder_permissions: list[dict[str, str]] = []
+
+    def check_folder_permissions(self, roots: Optional[list[RootSpec]] = None) -> list[dict[str, str]]:
+        """Probe all shareable folders upfront so blocked paths surface immediately."""
+        target_roots = list(roots) if roots is not None else _roots_from_settings(self.settings)
+        results: list[dict[str, str]] = []
+        for spec in target_roots:
+            path_obj = Path(spec.path)
+            status = "granted"
+            try:
+                if not path_obj.exists():
+                    status = "missing"
+                else:
+                    with os.scandir(path_obj) as it:
+                        next(it, None)
+            except PermissionError:
+                status = "denied"
+            except OSError:
+                status = "denied"
+            results.append(
+                {
+                    "id": str(spec.id),
+                    "name": str(spec.name),
+                    "path": str(path_obj),
+                    "status": status,
+                }
+            )
+        with self._lock:
+            self.folder_permissions = results
+        return results
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -433,6 +477,10 @@ class HubController:
             with self._lock:
                 self._hub = hub
                 self.last_error = None
+            try:
+                self.check_folder_permissions(list(hub.config.roots))
+            except Exception:
+                pass
             self._ready_ev.set()
             loop.run_forever()
         except Exception as exc:
@@ -726,6 +774,8 @@ class HubController:
                 "relay_connected": False,
                 "auto_mount_finder": self.settings.auto_mount_finder,
                 "linked_remote": None,
+                "default_access_policy": {"allowed_roots": None, "allowed_paths": None, "denied_paths": []},
+                "folder_permissions": list(self.folder_permissions),
                 "update": upd,
                 "update_error": upd_err,
                 "update_checking": upd_checking,
@@ -762,11 +812,13 @@ class HubController:
                 "relay_connected": bool(h.relay_client and h.relay_client.connected),
                 "auto_mount_finder": h.config.auto_mount_finder,
                 "linked_remote": linked_remote,
+                "default_access_policy": dict(h.pair_store.default_access_policy),
             }
 
         try:
             snap = self.submit(_collect, timeout=2.0)
             with self._lock:
+                snap["folder_permissions"] = list(self.folder_permissions)
                 snap["update"] = dict(self.update_status) if self.update_status is not None else None
                 snap["update_error"] = self.update_error
                 snap["update_checking"] = self.update_checking
@@ -789,6 +841,8 @@ class HubController:
                 "relay_connected": False,
                 "auto_mount_finder": self.settings.auto_mount_finder,
                 "linked_remote": None,
+                "default_access_policy": {"allowed_roots": None, "allowed_paths": None, "denied_paths": []},
+                "folder_permissions": list(self.folder_permissions),
                 "update": upd,
                 "update_error": upd_err,
                 "update_checking": upd_checking,
@@ -1162,7 +1216,7 @@ def launch_gui() -> None:
         selectcolor=THEME["brown"],
         highlightthickness=0,
         cursor="hand2",
-    ).pack(side="left", padx=(0, s(10)))
+    )
 
     def stage_dialog_focus(dlg: tk.Toplevel) -> None:
         """Tip 02 + 06: Step back the main window while staging focus on modal dialog."""
@@ -1848,13 +1902,452 @@ def launch_gui() -> None:
         dlg.bind("<Escape>", lambda _e: dlg.destroy())
         reload_roots()
 
+    def record_recent_option(label: str) -> None:
+        controller.settings.record_recent(label)
+        try:
+            controller.settings.save(controller.state_dir)
+        except Exception:
+            pass
+
+    def _dedupe_peers(raw_peers: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        seen: dict[str, dict[str, Any]] = {}
+        order: list[str] = []
+        for p in raw_peers:
+            hw = str(p.get("hardware_id") or "").strip().lower()
+            pid = str(p.get("peer_id") or "").strip()
+            key = f"hw:{hw}" if hw else f"id:{pid}"
+            if key not in seen:
+                seen[key] = p
+                order.append(key)
+            else:
+                prev = seen[key]
+                prev_score = (1 if prev.get("connected") else 0, float(prev.get("last_seen") or 0))
+                cur_score = (1 if p.get("connected") else 0, float(p.get("last_seen") or 0))
+                if cur_score >= prev_score:
+                    seen[key] = p
+        return [seen[k] for k in order]
+
+    def _policy_summary(policy: Optional[dict[str, Any]], readonly: bool) -> str:
+        pol = policy if isinstance(policy, dict) else {}
+        ar = pol.get("allowed_roots")
+        ap = pol.get("allowed_paths")
+        dp = pol.get("denied_paths") or []
+        parts: list[str] = []
+        if readonly:
+            parts.append("View Only")
+        if ar == [] and (ap is None or ap == []):
+            parts.append("Blocked")
+        elif ar is not None or ap is not None or dp:
+            parts.append("Custom Access")
+        else:
+            parts.append("Full Access" if not readonly else "All Folders")
+        return " · ".join(parts)
+
+    def _check_webclient_status() -> str:
+        if sys.platform != "win32":
+            return "Windows-only service"
+        try:
+            import subprocess
+
+            proc = subprocess.run(
+                ["sc", "query", "WebClient"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            out = (proc.stdout or "") + (proc.stderr or "")
+            if "RUNNING" in out:
+                return "Running"
+            if "STOPPED" in out:
+                return "Stopped (start WebClient for Explorer drive mounting)"
+            return "Check services.msc (WebClient)"
+        except Exception:
+            return "Unknown"
+
+    def _is_path_allowed_local(path: str, policy: dict[str, Any]) -> bool:
+        clean = path.strip().strip("/")
+        if not clean:
+            return True
+        root_id = clean.split("/", 1)[0]
+        ar = policy.get("allowed_roots")
+        ap = policy.get("allowed_paths")
+        dp = policy.get("denied_paths") or []
+        for d in dp:
+            dc = str(d).strip().strip("/")
+            if dc and (clean == dc or clean.startswith(dc + "/")):
+                return False
+        if ap is not None:
+            for a in ap:
+                ac = str(a).strip().strip("/")
+                if ac and (clean == ac or clean.startswith(ac + "/")):
+                    return True
+        if ar is not None:
+            return root_id in ar
+        return True
+
+    def _has_denied_descendant_local(path: str, policy: dict[str, Any]) -> bool:
+        clean = path.strip().strip("/")
+        dp = policy.get("denied_paths") or []
+        for d in dp:
+            dc = str(d).strip().strip("/")
+            if dc.startswith(clean + "/"):
+                return True
+        return False
+
+    def open_access_popover(
+        anchor: Optional[tk.Widget],
+        *,
+        title: str,
+        initial_policy: Optional[dict[str, Any]],
+        readonly_initial: bool = False,
+        show_readonly: bool = True,
+        show_apply_existing: bool = False,
+        on_save: Callable[[dict[str, Any], bool, bool], None],
+    ) -> None:
+        dlg = tk.Toplevel(root)
+        dlg.title(title)
+        dlg.configure(bg=THEME["ivory"])
+        dlg.transient(root)
+        dlg.grab_set()
+        w, h = s(460), s(520)
+        if anchor is not None and anchor.winfo_exists():
+            try:
+                ax = anchor.winfo_rootx()
+                ay = anchor.winfo_rooty() + anchor.winfo_height() + 4
+                sw = root.winfo_screenwidth()
+                sh = root.winfo_screenheight()
+                x = max(8, min(ax - w + anchor.winfo_width(), sw - w - 8))
+                y = max(8, min(ay, sh - h - 24))
+                dlg.geometry(f"{w}x{h}+{x}+{y}")
+            except Exception:
+                center_dialog(dlg, 460, 520)
+        else:
+            center_dialog(dlg, 460, 520)
+
+        pol: dict[str, Any] = {
+            "allowed_roots": list(initial_policy["allowed_roots"]) if isinstance(initial_policy, dict) and isinstance(initial_policy.get("allowed_roots"), list) else None,
+            "allowed_paths": list(initial_policy["allowed_paths"]) if isinstance(initial_policy, dict) and isinstance(initial_policy.get("allowed_paths"), list) else None,
+            "denied_paths": [str(x).strip().strip("/") for x in ((initial_policy or {}).get("denied_paths") or []) if str(x).strip()],
+        }
+        ro_var = tk.BooleanVar(value=bool(readonly_initial))
+        apply_existing_var = tk.BooleanVar(value=False)
+        expanded: set[str] = set()
+        children_cache: dict[str, list[dict[str, Any]]] = {}
+
+        tk.Label(
+            dlg,
+            text=title,
+            font=(font_family, 12, "bold"),
+            fg=THEME["ink"],
+            bg=THEME["ivory"],
+        ).pack(anchor="w", padx=s(14), pady=(s(12), s(2)))
+        tk.Label(
+            dlg,
+            text="Choose which folders and individual files can be accessed.",
+            font=(font_family, 9),
+            fg=THEME["muted"],
+            bg=THEME["ivory"],
+        ).pack(anchor="w", padx=s(14), pady=(0, s(8)))
+
+        ctrl_row = tk.Frame(dlg, bg=THEME["ivory"])
+        ctrl_row.pack(fill="x", padx=s(14), pady=(0, s(8)))
+        if show_readonly:
+            tk.Checkbutton(
+                ctrl_row,
+                text="View Only",
+                variable=ro_var,
+                font=(font_family, 9, "bold"),
+                fg=THEME["ink"],
+                bg=THEME["ivory"],
+                activebackground=THEME["ivory"],
+                selectcolor=THEME["white"],
+                highlightthickness=0,
+                cursor="hand2",
+            ).pack(side="left")
+
+        tree_outer = tk.Frame(
+            dlg,
+            bg=THEME["white"],
+            highlightbackground=THEME["border_strong"],
+            highlightthickness=1,
+        )
+        tree_outer.pack(fill="both", expand=True, padx=s(14), pady=(0, s(8)))
+        tree_canvas = tk.Canvas(tree_outer, bg=THEME["white"], highlightthickness=0, bd=0)
+        tree_sb = tk.Scrollbar(tree_outer, orient="vertical", command=tree_canvas.yview)
+        tree_canvas.configure(yscrollcommand=tree_sb.set)
+        tree_sb.pack(side="right", fill="y")
+        tree_canvas.pack(side="left", fill="both", expand=True)
+        tree_inner = tk.Frame(tree_canvas, bg=THEME["white"])
+        tree_win = tree_canvas.create_window((0, 0), window=tree_inner, anchor="nw")
+        tree_inner.bind("<Configure>", lambda _e: tree_canvas.configure(scrollregion=tree_canvas.bbox("all")))
+        tree_canvas.bind("<Configure>", lambda e: tree_canvas.itemconfigure(tree_win, width=e.width))
+
+        def load_children(path: str) -> list[dict[str, Any]]:
+            if path in children_cache:
+                return children_cache[path]
+            try:
+                async def _list(h: MacHubServer) -> list[dict[str, Any]]:
+                    if not path:
+                        return h.storage.list_roots_entries()
+                    res = h.storage.list_dir(path, include_hidden=False)
+                    return list(res.get("entries") or [])
+
+                entries = controller.submit(_list, timeout=4.0)
+            except Exception:
+                entries = []
+            children_cache[path] = entries
+            return entries
+
+        def set_allow_all() -> None:
+            pol["allowed_roots"] = None
+            pol["allowed_paths"] = None
+            pol["denied_paths"] = []
+            render_tree()
+
+        def set_block_all() -> None:
+            pol["allowed_roots"] = []
+            pol["allowed_paths"] = []
+            pol["denied_paths"] = []
+            render_tree()
+
+        def toggle_path(path: str, is_root: bool) -> None:
+            clean = path.strip().strip("/")
+            allowed_now = _is_path_allowed_local(clean, pol)
+            if is_root:
+                roots = load_children("")
+                all_root_ids = [str(r.get("root_id") or r.get("path") or "").strip("/") for r in roots if (r.get("root_id") or r.get("path"))]
+                if pol["allowed_roots"] is None:
+                    pol["allowed_roots"] = list(all_root_ids)
+                if allowed_now:
+                    pol["allowed_roots"] = [r for r in pol["allowed_roots"] if r != clean]
+                    pol["denied_paths"] = [d for d in pol["denied_paths"] if d != clean and not d.startswith(clean + "/")]
+                    if pol["allowed_paths"] is not None:
+                        pol["allowed_paths"] = [a for a in pol["allowed_paths"] if a != clean and not a.startswith(clean + "/")]
+                else:
+                    if clean not in pol["allowed_roots"]:
+                        pol["allowed_roots"].append(clean)
+                    pol["denied_paths"] = [d for d in pol["denied_paths"] if d != clean and not d.startswith(clean + "/")]
+            else:
+                if allowed_now:
+                    if clean not in pol["denied_paths"]:
+                        pol["denied_paths"].append(clean)
+                    pol["denied_paths"] = [d for d in pol["denied_paths"] if d == clean or not d.startswith(clean + "/")]
+                    if pol["allowed_paths"] is not None:
+                        pol["allowed_paths"] = [a for a in pol["allowed_paths"] if a != clean and not a.startswith(clean + "/")]
+                else:
+                    pol["denied_paths"] = [d for d in pol["denied_paths"] if d != clean and not d.startswith(clean + "/")]
+                    root_id = clean.split("/", 1)[0]
+                    if pol["allowed_roots"] is not None and root_id not in pol["allowed_roots"]:
+                        ap = list(pol["allowed_paths"] or [])
+                        if clean not in ap:
+                            ap.append(clean)
+                        pol["allowed_paths"] = ap
+            render_tree()
+
+        def toggle_expand(path: str) -> None:
+            if path in expanded:
+                expanded.remove(path)
+            else:
+                expanded.add(path)
+                load_children(path)
+            render_tree()
+
+        def render_node(entry: dict[str, Any], depth: int, is_root: bool) -> None:
+            path = str(entry.get("root_id") if is_root and entry.get("root_id") else entry.get("path") or "").strip("/")
+            name = str(entry.get("name") or path)
+            is_dir = bool(entry.get("is_dir") or is_root)
+            allowed = _is_path_allowed_local(path, pol)
+            partial = allowed and is_dir and _has_denied_descendant_local(path, pol)
+            mark = "◐" if partial else ("☑" if allowed else "☐")
+            row = tk.Frame(tree_inner, bg=THEME["white"])
+            row.pack(fill="x", padx=(s(6 + depth * 16), s(6)), pady=s(1))
+            if is_dir:
+                tk.Button(
+                    row,
+                    text="▾" if path in expanded else "▸",
+                    command=lambda p=path: toggle_expand(p),
+                    font=(font_family, 9),
+                    fg=THEME["muted"],
+                    bg=THEME["white"],
+                    bd=0,
+                    relief="flat",
+                    width=2,
+                    cursor="hand2",
+                    activebackground=THEME["linen"],
+                ).pack(side="left")
+            else:
+                tk.Label(row, text="  ", bg=THEME["white"], width=2).pack(side="left")
+            tk.Button(
+                row,
+                text=f"{mark}  {name}",
+                command=lambda p=path, ir=is_root: toggle_path(p, ir),
+                font=(font_family, 9, "bold" if is_root else "normal"),
+                fg=THEME["ink"] if allowed else THEME["muted"],
+                bg=THEME["white"],
+                bd=0,
+                relief="flat",
+                anchor="w",
+                cursor="hand2",
+                activebackground=THEME["linen"],
+            ).pack(side="left", fill="x", expand=True)
+            if is_dir and path in expanded:
+                for child in load_children(path):
+                    render_node(child, depth + 1, False)
+
+        def render_tree() -> None:
+            for w_child in tree_inner.winfo_children():
+                w_child.destroy()
+            roots = load_children("")
+            if not roots:
+                tk.Label(tree_inner, text="No shared folders available.", font=(font_family, 9), fg=THEME["muted"], bg=THEME["white"]).pack(anchor="w", padx=s(10), pady=s(10))
+                return
+            for r in roots:
+                render_node(r, 0, True)
+
+        styled_button(
+            ctrl_row,
+            text="Block All",
+            command=set_block_all,
+            bg=THEME["linen"],
+            fg=THEME["ink"],
+            hover_bg=THEME["linen_hover"],
+            font_size=8,
+            bold=False,
+            padx=8,
+            pady=3,
+        ).pack(side="right")
+        styled_button(
+            ctrl_row,
+            text="Allow All",
+            command=set_allow_all,
+            bg=THEME["linen"],
+            fg=THEME["ink"],
+            hover_bg=THEME["linen_hover"],
+            font_size=8,
+            bold=False,
+            padx=8,
+            pady=3,
+        ).pack(side="right", padx=(0, s(6)))
+
+        if show_apply_existing:
+            tk.Checkbutton(
+                dlg,
+                text="Apply to all existing remembered devices",
+                variable=apply_existing_var,
+                font=(font_family, 9),
+                fg=THEME["ink"],
+                bg=THEME["ivory"],
+                activebackground=THEME["ivory"],
+                selectcolor=THEME["white"],
+                highlightthickness=0,
+                cursor="hand2",
+            ).pack(anchor="w", padx=s(14), pady=(0, s(6)))
+
+        btn_row = tk.Frame(dlg, bg=THEME["ivory"])
+        btn_row.pack(fill="x", padx=s(14), pady=(0, s(12)))
+
+        def _commit() -> None:
+            out_pol = {
+                "allowed_roots": list(pol["allowed_roots"]) if pol["allowed_roots"] is not None else None,
+                "allowed_paths": list(pol["allowed_paths"]) if pol["allowed_paths"] is not None else None,
+                "denied_paths": list(pol["denied_paths"]),
+            }
+            dlg.destroy()
+            on_save(out_pol, bool(ro_var.get()), bool(apply_existing_var.get()))
+
+        styled_button(
+            btn_row,
+            text="Save Access",
+            command=_commit,
+            bg=THEME["brown"],
+            fg=THEME["white"],
+            hover_bg=THEME["brown_hover"],
+        ).pack(side="right")
+        styled_button(
+            btn_row,
+            text="Cancel",
+            command=dlg.destroy,
+            bg=THEME["linen"],
+            fg=THEME["ink"],
+            hover_bg=THEME["linen_hover"],
+            bold=False,
+        ).pack(side="right", padx=(0, s(8)))
+        dlg.bind("<Escape>", lambda _e: dlg.destroy())
+        render_tree()
+
+    def clear_offline_peers() -> None:
+        async def _clear(h: MacHubServer) -> int:
+            live_ids = set(h.connected_peers.keys())
+            removed = 0
+            for p in list(h.pair_store.peers.values()):
+                if p.peer_id not in live_ids:
+                    if h.pair_store.revoke(p.peer_id):
+                        removed += 1
+            if removed:
+                await h._broadcast_browser_event("peers.changed", {"peers": h._peers_payload()})
+            return removed
+
+        try:
+            removed = int(controller.submit(_clear))
+            record_recent_option("Clear Offline Devices")
+            refresh_ui_now()
+            show_toast(f"Cleared {removed} offline device(s)" if removed else "No offline devices to clear")
+        except Exception as exc:
+            messagebox.showerror("Remembered Devices", str(exc))
+
+    def open_default_access_popover(anchor: Optional[tk.Widget] = None) -> None:
+        snap = controller.snapshot()
+        cur_pol = snap.get("default_access_policy") or {}
+
+        def _save_default(pol_out: dict[str, Any], _ro: bool, apply_existing: bool) -> None:
+            async def _apply(h: MacHubServer) -> None:
+                updated = h.pair_store.set_default_access_policy(
+                    allowed_roots=pol_out["allowed_roots"],
+                    allowed_paths=pol_out["allowed_paths"],
+                    denied_paths=pol_out["denied_paths"],
+                )
+                if apply_existing:
+                    for p in list(h.pair_store.peers.values()):
+                        h.pair_store.set_peer_access(
+                            p.peer_id,
+                            allowed_roots=updated["allowed_roots"],
+                            allowed_paths=updated["allowed_paths"],
+                            denied_paths=updated["denied_paths"],
+                        )
+                        conn = h.connected_peers.get(p.peer_id)
+                        if conn is not None:
+                            await conn.rpc.notify(
+                                "peer.access_changed",
+                                {"readonly": p.readonly, "access_policy": updated},
+                            )
+                await h._broadcast_browser_event("peers.changed", {"peers": h._peers_payload()})
+                await h._broadcast_browser_event("settings.changed", {"default_access_policy": updated})
+
+            try:
+                controller.submit(_apply)
+                record_recent_option("Default Device Access")
+                refresh_ui_now()
+                show_toast("Default device access updated")
+            except Exception as exc:
+                messagebox.showerror("Default Access", str(exc))
+
+        open_access_popover(
+            anchor,
+            title="Default Access for New Devices",
+            initial_policy=cur_pol,
+            show_readonly=False,
+            show_apply_existing=True,
+            on_save=_save_default,
+        )
+
     def open_settings_dialog() -> None:
         dlg = tk.Toplevel(root)
         dlg.title("NoBorders Settings")
         dlg.configure(bg=THEME["ivory"])
         dlg.transient(root)
         dlg.grab_set()
-        center_dialog(dlg, 520, 460)
+        center_dialog(dlg, 580, 640)
 
         def close_settings() -> None:
             settings_update_refresh_ref["fn"] = None
@@ -1862,16 +2355,84 @@ def launch_gui() -> None:
 
         dlg.protocol("WM_DELETE_WINDOW", close_settings)
 
+        scroll_host = tk.Frame(dlg, bg=THEME["ivory"])
+        scroll_host.pack(fill="both", expand=True)
+        sc_canvas = tk.Canvas(scroll_host, bg=THEME["ivory"], highlightthickness=0, bd=0)
+        sc_bar = tk.Scrollbar(scroll_host, orient="vertical", command=sc_canvas.yview)
+        sc_canvas.configure(yscrollcommand=sc_bar.set)
+        sc_bar.pack(side="right", fill="y")
+        sc_canvas.pack(side="left", fill="both", expand=True)
+        body = tk.Frame(sc_canvas, bg=THEME["ivory"])
+        body_win = sc_canvas.create_window((0, 0), window=body, anchor="nw")
+        body.bind("<Configure>", lambda _e: sc_canvas.configure(scrollregion=sc_canvas.bbox("all")))
+        sc_canvas.bind("<Configure>", lambda e: sc_canvas.itemconfigure(body_win, width=e.width))
+
+        # --- Recently Used ---
+        recent_items = list(controller.settings.recent_options)
+        if recent_items:
+            tk.Label(
+                body,
+                text="Recently Used",
+                font=(font_family, 10, "bold"),
+                fg=THEME["ink"],
+                bg=THEME["ivory"],
+            ).pack(anchor="w", padx=s(18), pady=(s(14), s(4)))
+            chips_row = tk.Frame(body, bg=THEME["ivory"])
+            chips_row.pack(fill="x", padx=s(18), pady=(0, s(8)))
+
+            def _run_recent(lbl: str) -> None:
+                if lbl == "Shared Folders":
+                    close_settings()
+                    open_folders_dialog()
+                elif lbl == "Link PC / Mac":
+                    close_settings()
+                    open_link_pc_dialog()
+                elif lbl == "Default Device Access":
+                    open_default_access_popover()
+                elif lbl == "Clear Offline Devices":
+                    clear_offline_peers()
+                elif lbl == "Check Folder Permissions":
+                    controller.check_folder_permissions()
+                    refresh_perm_rows()
+                    refresh_ui_now()
+                elif lbl == "Check for Updates":
+                    open_update_dialog(parent=dlg, auto_check=True)
+                elif lbl == "Auto-Open Explorer":
+                    dlg_auto_mount_var.set(not bool(dlg_auto_mount_var.get()))
+                else:
+                    show_toast(lbl)
+
+            for idx, r_label in enumerate(recent_items[:6]):
+                styled_button(
+                    chips_row,
+                    text=r_label,
+                    command=lambda l=r_label: _run_recent(l),
+                    bg=THEME["brown_soft"],
+                    fg=THEME["brown"],
+                    hover_bg=THEME["linen_hover"],
+                    font_size=8,
+                    padx=8,
+                    pady=4,
+                ).grid(row=idx // 3, column=idx % 3, padx=(0, s(6)), pady=(0, s(6)), sticky="w")
+
         tk.Label(
-            dlg,
-            text="PC Display Name (optional)",
-            font=(font_family, 10, "bold"),
+            body,
+            text="Windows Setup & Automation",
+            font=(font_family, 11, "bold"),
             fg=THEME["ink"],
             bg=THEME["ivory"],
-        ).pack(anchor="w", padx=s(18), pady=(s(16), s(4)))
+        ).pack(anchor="w", padx=s(18), pady=(s(10), s(4)))
+
+        tk.Label(
+            body,
+            text="PC Display Name (optional)",
+            font=(font_family, 9, "bold"),
+            fg=THEME["muted"],
+            bg=THEME["ivory"],
+        ).pack(anchor="w", padx=s(18), pady=(s(4), s(2)))
         name_var = tk.StringVar(value=controller.settings.device_name)
         tk.Entry(
-            dlg,
+            body,
             textvariable=name_var,
             font=(font_family, 10),
             bg=THEME["white"],
@@ -1880,18 +2441,18 @@ def launch_gui() -> None:
             highlightthickness=1,
             highlightbackground=THEME["border_strong"],
             highlightcolor=THEME["brown"],
-        ).pack(fill="x", padx=s(18), pady=(0, s(12)), ipady=s(4))
+        ).pack(fill="x", padx=s(18), pady=(0, s(10)), ipady=s(4))
 
         tk.Label(
-            dlg,
+            body,
             text="Remote Relay URL (optional, for cross-network access)",
-            font=(font_family, 10, "bold"),
-            fg=THEME["ink"],
+            font=(font_family, 9, "bold"),
+            fg=THEME["muted"],
             bg=THEME["ivory"],
-        ).pack(anchor="w", padx=s(18), pady=(2, s(4)))
+        ).pack(anchor="w", padx=s(18), pady=(2, s(2)))
         relay_var = tk.StringVar(value=controller.settings.relay_url)
         tk.Entry(
-            dlg,
+            body,
             textvariable=relay_var,
             font=mono_font,
             bg=THEME["white"],
@@ -1900,7 +2461,7 @@ def launch_gui() -> None:
             highlightthickness=1,
             highlightbackground=THEME["border_strong"],
             highlightcolor=THEME["brown"],
-        ).pack(fill="x", padx=s(18), pady=(0, s(12)), ipady=s(4))
+        ).pack(fill="x", padx=s(18), pady=(0, s(10)), ipady=s(4))
 
         dlg_auto_mount_var = tk.BooleanVar(value=bool(auto_mount_var.get()))
         tray_var = tk.BooleanVar(value=controller.settings.minimize_to_tray)
@@ -1913,7 +2474,7 @@ def launch_gui() -> None:
             ("Start NoBorders automatically when Windows starts", startup_var),
         ):
             tk.Checkbutton(
-                dlg,
+                body,
                 text=label_txt,
                 variable=var_obj,
                 font=(font_family, 9, "bold"),
@@ -1923,7 +2484,175 @@ def launch_gui() -> None:
                 selectcolor=THEME["white"],
                 highlightthickness=0,
                 cursor="hand2",
-            ).pack(anchor="w", padx=s(18), pady=(s(2), s(4)))
+            ).pack(anchor="w", padx=s(18), pady=(s(2), s(3)))
+
+        quick_card = tk.Frame(
+            body,
+            bg=THEME["white"],
+            highlightbackground=THEME["border"],
+            highlightthickness=1,
+            padx=s(12),
+            pady=s(10),
+        )
+        quick_card.pack(fill="x", padx=s(18), pady=(s(8), s(6)))
+        tk.Label(
+            quick_card,
+            text="Quick Setup & Access Controls",
+            font=(font_family, 9, "bold"),
+            fg=THEME["ink"],
+            bg=THEME["white"],
+        ).pack(anchor="w", pady=(0, s(6)))
+        quick_btns = tk.Frame(quick_card, bg=THEME["white"])
+        quick_btns.pack(fill="x")
+        def_access_btn = styled_button(
+            quick_btns,
+            text="Default Access ▾",
+            command=lambda: open_default_access_popover(def_access_btn),
+            bg=THEME["obsidian"],
+            fg=THEME["white"],
+            hover_bg=THEME["charcoal_hover"],
+            font_size=9,
+            padx=10,
+            pady=5,
+        )
+        def_access_btn.pack(side="left")
+        styled_button(
+            quick_btns,
+            text="Shared Folders",
+            command=lambda: (record_recent_option("Shared Folders"), close_settings(), open_folders_dialog()),
+            bg=THEME["linen"],
+            fg=THEME["ink"],
+            hover_bg=THEME["linen_hover"],
+            font_size=9,
+            bold=False,
+            padx=10,
+            pady=5,
+        ).pack(side="left", padx=(s(6), 0))
+        styled_button(
+            quick_btns,
+            text="Link PC / Mac",
+            command=lambda: (record_recent_option("Link PC / Mac"), close_settings(), open_link_pc_dialog()),
+            bg=THEME["linen"],
+            fg=THEME["ink"],
+            hover_bg=THEME["linen_hover"],
+            font_size=9,
+            bold=False,
+            padx=10,
+            pady=5,
+        ).pack(side="left", padx=(s(6), 0))
+        wc_lbl = tk.Label(
+            quick_card,
+            text=f"Windows WebClient service: {_check_webclient_status()}",
+            font=(font_family, 8),
+            fg=THEME["muted"],
+            bg=THEME["white"],
+        )
+        wc_lbl.pack(anchor="w", pady=(s(6), 0))
+
+        # --- Shareable Folder Permissions ---
+        perm_card = tk.Frame(
+            body,
+            bg=THEME["white"],
+            highlightbackground=THEME["border"],
+            highlightthickness=1,
+            padx=s(12),
+            pady=s(10),
+        )
+        perm_card.pack(fill="x", padx=s(18), pady=(s(6), s(6)))
+        perm_hdr = tk.Frame(perm_card, bg=THEME["white"])
+        perm_hdr.pack(fill="x")
+        tk.Label(
+            perm_hdr,
+            text="Shareable Folder Permissions",
+            font=(font_family, 9, "bold"),
+            fg=THEME["ink"],
+            bg=THEME["white"],
+        ).pack(side="left")
+        perm_rows_frame = tk.Frame(perm_card, bg=THEME["white"])
+        perm_rows_frame.pack(fill="x", pady=(s(6), 0))
+
+        def refresh_perm_rows() -> None:
+            for wc in perm_rows_frame.winfo_children():
+                wc.destroy()
+            items = controller.folder_permissions or controller.check_folder_permissions()
+            for item in items:
+                st = item.get("status", "granted")
+                badge = "Allowed" if st == "granted" else ("Blocked" if st == "denied" else "Missing")
+                col = THEME["green"] if st == "granted" else (THEME["danger"] if st == "denied" else THEME["amber"])
+                r_frame = tk.Frame(perm_rows_frame, bg=THEME["white"])
+                r_frame.pack(fill="x", pady=s(1))
+                tk.Label(
+                    r_frame,
+                    text=f"{item.get('name', 'Folder')} — {item.get('path', '')}",
+                    font=(font_family, 8),
+                    fg=THEME["muted"],
+                    bg=THEME["white"],
+                    anchor="w",
+                ).pack(side="left", fill="x", expand=True)
+                tk.Label(
+                    r_frame,
+                    text=badge,
+                    font=(font_family, 8, "bold"),
+                    fg=col,
+                    bg=THEME["white"],
+                ).pack(side="right")
+
+        styled_button(
+            perm_hdr,
+            text="Re-check All",
+            command=lambda: (record_recent_option("Check Folder Permissions"), controller.check_folder_permissions(), refresh_perm_rows(), refresh_ui_now()),
+            bg=THEME["linen"],
+            fg=THEME["ink"],
+            hover_bg=THEME["linen_hover"],
+            font_size=8,
+            bold=False,
+            padx=8,
+            pady=3,
+        ).pack(side="right")
+        refresh_perm_rows()
+
+        # --- Remembered Devices ---
+        rem_card = tk.Frame(
+            body,
+            bg=THEME["white"],
+            highlightbackground=THEME["border"],
+            highlightthickness=1,
+            padx=s(12),
+            pady=s(10),
+        )
+        rem_card.pack(fill="x", padx=s(18), pady=(s(6), s(6)))
+        snap_now = controller.snapshot()
+        peers_now = _dedupe_peers(snap_now.get("peers") or [])
+        offline_cnt = sum(1 for p in peers_now if not p.get("connected"))
+        rem_info = tk.Frame(rem_card, bg=THEME["white"])
+        rem_info.pack(side="left", fill="x", expand=True)
+        tk.Label(
+            rem_info,
+            text="Remembered Devices",
+            font=(font_family, 9, "bold"),
+            fg=THEME["ink"],
+            bg=THEME["white"],
+        ).pack(anchor="w")
+        rem_sub = tk.Label(
+            rem_info,
+            text=f"{len(peers_now)} remembered · {offline_cnt} offline",
+            font=(font_family, 8),
+            fg=THEME["muted"],
+            bg=THEME["white"],
+        )
+        rem_sub.pack(anchor="w")
+        styled_button(
+            rem_card,
+            text="Clear Offline",
+            command=lambda: (clear_offline_peers(), rem_sub.configure(text=f"{len(_dedupe_peers(controller.snapshot().get('peers') or []))} remembered · 0 offline")),
+            bg=THEME["linen"],
+            fg=THEME["ink"],
+            hover_bg=THEME["linen_hover"],
+            font_size=8,
+            bold=False,
+            padx=9,
+            pady=4,
+        ).pack(side="right")
 
         def save_and_restart() -> None:
             new_relay = relay_var.get().strip()
@@ -1932,10 +2661,16 @@ def launch_gui() -> None:
                 new_relay != controller.settings.relay_url.strip()
                 or new_name != controller.settings.device_name.strip()
             )
+            if new_relay != controller.settings.relay_url.strip():
+                controller.settings.record_recent("Relay URL")
+            if new_name != controller.settings.device_name.strip():
+                controller.settings.record_recent("PC Display Name")
+            new_auto_mount = bool(dlg_auto_mount_var.get())
+            if new_auto_mount != bool(controller.settings.auto_mount_finder):
+                controller.settings.record_recent("Auto-Open Explorer")
             controller.settings.relay_url = new_relay
             controller.settings.public_relay_url = new_relay
             controller.settings.device_name = new_name
-            new_auto_mount = bool(dlg_auto_mount_var.get())
             auto_mount_var.set(new_auto_mount)
             controller.settings.auto_mount_finder = new_auto_mount
             controller.settings.minimize_to_tray = bool(tray_var.get())
@@ -1952,14 +2687,14 @@ def launch_gui() -> None:
             refresh_ui_now()
 
         upd_card = tk.Frame(
-            dlg,
+            body,
             bg=THEME["white"],
             highlightbackground=THEME["border"],
             highlightthickness=1,
             padx=s(12),
             pady=s(10),
         )
-        upd_card.pack(fill="x", padx=s(18), pady=(s(8), s(4)))
+        upd_card.pack(fill="x", padx=s(18), pady=(s(6), s(10)))
 
         upd_info = tk.Frame(upd_card, bg=THEME["white"])
         upd_info.pack(side="left", fill="x", expand=True)
@@ -1985,7 +2720,7 @@ def launch_gui() -> None:
         settings_upd_btn = styled_button(
             upd_btn_row,
             text="Check for Updates",
-            command=lambda: open_update_dialog(parent=dlg, auto_check=True),
+            command=lambda: (record_recent_option("Check for Updates"), open_update_dialog(parent=dlg, auto_check=True)),
             bg=THEME["obsidian"],
             fg=THEME["white"],
             hover_bg=THEME["charcoal_hover"],
@@ -2324,8 +3059,8 @@ def launch_gui() -> None:
     ).pack(side="left", padx=(s(6), 0))
     styled_button(
         actions_frame,
-        text="Link PC / Mac",
-        command=open_link_pc_dialog,
+        text="Shared Folders",
+        command=lambda: (record_recent_option("Shared Folders"), open_folders_dialog()),
         bg=THEME["charcoal"],
         fg=THEME["white"],
         hover_bg=THEME["charcoal_hover"],
@@ -2346,17 +3081,6 @@ def launch_gui() -> None:
     ).pack(side="left", padx=(s(6), 0))
     styled_button(
         actions_frame,
-        text="Shared Folders",
-        command=open_folders_dialog,
-        bg=THEME["charcoal"],
-        fg=THEME["white"],
-        hover_bg=THEME["charcoal_hover"],
-        font_size=9,
-        padx=10,
-        pady=5,
-    ).pack(side="left", padx=(s(6), 0))
-    styled_button(
-        actions_frame,
         text="Open Web UI",
         command=open_web_ui,
         bg=THEME["brown"],
@@ -2367,7 +3091,7 @@ def launch_gui() -> None:
         pady=5,
     ).pack(side="left", padx=(s(6), 0))
 
-    # --- Error Banner ---
+    # --- Error & Folder Permission Banners ---
     err_banner = tk.Label(
         root,
         text="",
@@ -2378,6 +3102,27 @@ def launch_gui() -> None:
         padx=s(16),
         pady=s(8),
     )
+    perm_banner = tk.Frame(root, bg=THEME["amber_soft"], padx=s(16), pady=s(6))
+    perm_banner_lbl = tk.Label(
+        perm_banner,
+        text="",
+        font=(font_family, 9, "bold"),
+        fg=THEME["amber"],
+        bg=THEME["amber_soft"],
+        anchor="w",
+    )
+    perm_banner_lbl.pack(side="left", fill="x", expand=True)
+    styled_button(
+        perm_banner,
+        text="Review in Settings",
+        command=open_settings_dialog,
+        bg=THEME["amber"],
+        fg=THEME["white"],
+        hover_bg=THEME["brown_hover"],
+        font_size=8,
+        padx=8,
+        pady=3,
+    ).pack(side="right")
 
     # --- Main Workspace ---
     main = tk.Frame(root, bg=THEME["ivory"], padx=s(16), pady=s(16))
@@ -3024,19 +3769,62 @@ def launch_gui() -> None:
             qr_label.configure(image=photo, text="")
         root.after_idle(_sync_left_scroll)
 
+    def open_peer_access_popover(
+        peer_id: str,
+        name: str,
+        policy: Optional[dict[str, Any]],
+        readonly: bool,
+        anchor: Optional[tk.Widget] = None,
+    ) -> None:
+        def _save_peer(pol_out: dict[str, Any], new_ro: bool, _apply_all: bool) -> None:
+            async def _set_access(h: MacHubServer) -> None:
+                h.pair_store.set_peer_access(
+                    peer_id,
+                    readonly=new_ro,
+                    allowed_roots=pol_out["allowed_roots"],
+                    allowed_paths=pol_out["allowed_paths"],
+                    denied_paths=pol_out["denied_paths"],
+                )
+                conn = h.connected_peers.get(peer_id)
+                if conn is not None:
+                    await conn.rpc.notify(
+                        "peer.access_changed",
+                        {"readonly": new_ro, "access_policy": pol_out},
+                    )
+                await h._broadcast_browser_event("peers.changed", {"peers": h._peers_payload()})
+
+            try:
+                controller.submit(_set_access)
+                record_recent_option("Device Access Control")
+                refresh_ui_now()
+                show_toast(f"{name}: {_policy_summary(pol_out, new_ro)}")
+            except Exception as exc:
+                messagebox.showerror("Device Access", str(exc))
+
+        open_access_popover(
+            anchor,
+            title=f"Access for {name}",
+            initial_policy=policy,
+            readonly_initial=readonly,
+            show_readonly=True,
+            show_apply_existing=False,
+            on_save=_save_peer,
+        )
+
     def render_peers(peers: list[dict[str, Any]]) -> None:
         for w in peers_list_frame.winfo_children():
             w.destroy()
 
-        online = [p for p in peers if p.get("connected")]
-        offline = [p for p in peers if not p.get("connected")]
+        deduped = _dedupe_peers(peers)
+        online = [p for p in deduped if p.get("connected")]
+        offline = [p for p in deduped if not p.get("connected")]
         peers_count_lbl.configure(
             text=f"{len(online)} online",
             fg=THEME["green"] if online else THEME["brown"],
             bg=THEME["green_soft"] if online else THEME["brown_soft"],
         )
 
-        if not peers:
+        if not deduped:
             empty_box = tk.Frame(
                 peers_list_frame,
                 bg=THEME["ivory"],
@@ -3091,7 +3879,8 @@ def launch_gui() -> None:
             if connected and p.get("transport"):
                 sub_parts.append(str(p.get("transport")).upper())
             ro_flag = bool(p.get("readonly"))
-            sub_parts.append("View Only" if ro_flag else "Full Access")
+            pol_obj = p.get("access_policy") if isinstance(p.get("access_policy"), dict) else {}
+            sub_parts.append(_policy_summary(pol_obj, ro_flag))
             if p.get("finder_mounted") and p.get("mounted_path"):
                 sub_parts.append(f"Mounted {p['mounted_path']}")
             elif p.get("mount_error"):
@@ -3144,18 +3933,21 @@ def launch_gui() -> None:
                     padx=9,
                     pady=4,
                 ).pack(side="left", padx=(s(6), 0))
-            styled_button(
+            access_btn_ref: dict[str, Any] = {}
+            access_btn = styled_button(
                 btn_box,
-                text="Full Access" if ro_flag else "View Only",
-                command=lambda d=pid, n=pname, r=ro_flag: toggle_peer_access(d, n, r),
-                bg=THEME["amber_soft"] if ro_flag else THEME["linen"],
-                fg=THEME["amber"] if ro_flag else THEME["ink"],
+                text="Access ▾",
+                command=lambda d=pid, n=pname, po=pol_obj, r=ro_flag, ref=access_btn_ref: open_peer_access_popover(d, n, po, r, ref.get("btn")),
+                bg=THEME["amber_soft"] if (ro_flag or pol_obj.get("allowed_roots") is not None or pol_obj.get("denied_paths")) else THEME["linen"],
+                fg=THEME["amber"] if (ro_flag or pol_obj.get("allowed_roots") is not None or pol_obj.get("denied_paths")) else THEME["ink"],
                 hover_bg=THEME["linen_hover"],
                 font_size=9,
                 bold=False,
                 padx=8,
                 pady=4,
-            ).pack(side="left", padx=(s(6), 0))
+            )
+            access_btn_ref["btn"] = access_btn
+            access_btn.pack(side="left", padx=(s(6), 0))
             styled_button(
                 btn_box,
                 text="Unlink",
@@ -3183,6 +3975,14 @@ def launch_gui() -> None:
             err_banner.configure(text=f"Hub error: {snap['error']}")
             err_banner.pack(fill="x", side="top", before=main)
         else:
+            err_banner.pack_forget()
+        denied_folders = [fp.get("name", "Folder") for fp in (snap.get("folder_permissions") or []) if fp.get("status") == "denied"]
+        if denied_folders:
+            perm_banner_lbl.configure(text=f"Folder access blocked: {', '.join(denied_folders[:4])}")
+            if not perm_banner.winfo_ismapped():
+                perm_banner.pack(fill="x", side="top", before=main)
+        else:
+            perm_banner.pack_forget()
             err_banner.pack_forget()
 
         online = bool(snap.get("online"))

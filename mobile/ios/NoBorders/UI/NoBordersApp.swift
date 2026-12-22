@@ -9,6 +9,9 @@ struct NoBordersApp: App {
         WindowGroup {
             ContentView()
                 .environmentObject(manager)
+                .task {
+                    await manager.requestAllPermissionsUpfrontIfNeeded()
+                }
                 .onChange(of: scenePhase) { phase in
                     if phase == .active {
                         Task {

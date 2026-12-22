@@ -9,14 +9,162 @@ struct SharedFolderBookmark: Codable, Identifiable {
     let bookmarkData: Data
 }
 
+struct IOSAccessPolicy: Codable, Equatable {
+    var allowedRoots: [String]? = nil
+    var allowedPaths: [String]? = nil
+    var deniedPaths: [String] = []
+
+    enum CodingKeys: String, CodingKey {
+        case allowedRoots = "allowed_roots"
+        case allowedPaths = "allowed_paths"
+        case deniedPaths = "denied_paths"
+    }
+
+    private func norm(_ p: String) -> String {
+        p.replacingOccurrences(of: "\\", with: "/")
+            .split(separator: "/")
+            .map(String.init)
+            .filter { !$0.isEmpty && $0 != "." && $0 != ".." }
+            .joined(separator: "/")
+    }
+
+    func isPathAllowed(_ vpath: String) -> Bool {
+        let clean = norm(vpath)
+        if clean.isEmpty { return true }
+        for d in deniedPaths {
+            let dc = norm(d)
+            if !dc.isEmpty && (clean == dc || clean.hasPrefix(dc + "/")) {
+                return false
+            }
+        }
+        if let ap = allowedPaths {
+            for a in ap {
+                let ac = norm(a)
+                if !ac.isEmpty && (clean == ac || clean.hasPrefix(ac + "/")) {
+                    return true
+                }
+            }
+        }
+        if let ar = allowedRoots {
+            let rootId = clean.split(separator: "/", maxSplits: 1).first.map(String.init) ?? ""
+            return ar.contains(rootId)
+        }
+        return true
+    }
+
+    func isRootVisible(_ rootId: String) -> Bool {
+        let rid = norm(rootId)
+        if allowedRoots == nil && allowedPaths == nil {
+            return isPathAllowed(rid)
+        }
+        if let ar = allowedRoots, ar.contains(rid), isPathAllowed(rid) {
+            return true
+        }
+        if let ap = allowedPaths, ap.contains(where: { let c = norm($0); return c == rid || c.hasPrefix(rid + "/") }) {
+            return true
+        }
+        return false
+    }
+
+    func hasDeniedDescendant(under vpath: String) -> Bool {
+        let clean = norm(vpath)
+        return deniedPaths.contains(where: { norm($0).hasPrefix(clean + "/") })
+    }
+
+    func toggle(vpath: String, isRoot: Bool, allRootIds: [String]) -> IOSAccessPolicy {
+        let clean = norm(vpath)
+        let allowed = isPathAllowed(clean)
+        var next = self
+        if isRoot {
+            var baseRoots = allowedRoots ?? allRootIds
+            next.deniedPaths.removeAll { let d = norm($0); return d == clean || d.hasPrefix(clean + "/") }
+            if allowed {
+                baseRoots.removeAll { $0 == clean }
+                next.allowedPaths?.removeAll { let a = norm($0); return a == clean || a.hasPrefix(clean + "/") }
+            } else if !baseRoots.contains(clean) {
+                baseRoots.append(clean)
+            }
+            next.allowedRoots = baseRoots
+            return next
+        }
+        if allowed {
+            next.deniedPaths.removeAll { let d = norm($0); return d == clean || d.hasPrefix(clean + "/") }
+            next.deniedPaths.append(clean)
+            next.allowedPaths?.removeAll { let a = norm($0); return a == clean || a.hasPrefix(clean + "/") }
+        } else {
+            next.deniedPaths.removeAll { let d = norm($0); return d == clean || d.hasPrefix(clean + "/") }
+            let rid = clean.split(separator: "/", maxSplits: 1).first.map(String.init) ?? ""
+            if let ar = allowedRoots, !ar.contains(rid) {
+                var ap = allowedPaths ?? []
+                if !ap.contains(clean) { ap.append(clean) }
+                next.allowedPaths = ap
+            }
+        }
+        return next
+    }
+
+    var summaryText: String {
+        if let ar = allowedRoots, ar.isEmpty, (allowedPaths ?? []).isEmpty { return "Blocked" }
+        if allowedRoots != nil || allowedPaths != nil || !deniedPaths.isEmpty { return "Custom" }
+        return "All Folders"
+    }
+}
+
 final class StorageRpcHandler {
     private static let imageExts: Set<String> = [".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".heif"]
     private static let videoExts: Set<String> = [".mp4", ".mov", ".m4v", ".webm", ".mkv"]
     private static let textExts: Set<String> = [".txt", ".md", ".json", ".yaml", ".yml", ".py", ".js", ".ts", ".swift", ".kt", ".html", ".css", ".csv", ".log"]
 
     private let bookmarksKey = "noborders.ios.folder_bookmarks"
+    private let accessPrefix = "noborders.ios.access_policy."
     private(set) var sharedFolders: [SharedFolderBookmark] = []
     private var activeSecurityURLs: [String: URL] = [:]
+    private var activeHostId: String? = nil
+
+    func setActiveHost(macId: String?) {
+        let trimmed = macId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        activeHostId = trimmed.isEmpty ? nil : trimmed
+    }
+
+    func getDefaultPolicy() -> IOSAccessPolicy {
+        guard let data = UserDefaults.standard.data(forKey: accessPrefix + "default"),
+              let pol = try? JSONDecoder().decode(IOSAccessPolicy.self, from: data) else {
+            return IOSAccessPolicy()
+        }
+        return pol
+    }
+
+    func setDefaultPolicy(_ policy: IOSAccessPolicy) {
+        if let data = try? JSONEncoder().encode(policy) {
+            UserDefaults.standard.set(data, forKey: accessPrefix + "default")
+        }
+    }
+
+    func getHostPolicy(macId: String) -> IOSAccessPolicy {
+        guard let data = UserDefaults.standard.data(forKey: accessPrefix + macId),
+              let pol = try? JSONDecoder().decode(IOSAccessPolicy.self, from: data) else {
+            return getDefaultPolicy()
+        }
+        return pol
+    }
+
+    func setHostPolicy(macId: String, policy: IOSAccessPolicy) {
+        if let data = try? JSONEncoder().encode(policy) {
+            UserDefaults.standard.set(data, forKey: accessPrefix + macId)
+        }
+    }
+
+    private func currentPolicy() -> IOSAccessPolicy {
+        if let id = activeHostId { return getHostPolicy(macId: id) }
+        return getDefaultPolicy()
+    }
+
+    private func ensureAllowed(_ vpath: String) throws {
+        let norm = try normalizeVPath(vpath)
+        if !norm.isEmpty && !currentPolicy().isPathAllowed(norm) {
+            throw NSError(domain: "NoBordersStorage", code: 403, userInfo: [NSLocalizedDescriptionKey: "Access blocked by iPhone owner: \(norm)"])
+        }
+    }
 
     init() {
         loadBookmarks()
@@ -141,8 +289,33 @@ final class StorageRpcHandler {
         ]
     }
 
+    func listAllRootsUnfiltered() -> [(id: String, name: String, isDir: Bool)] {
+        roots().map { ($0.id, $0.name, true) }
+    }
+
+    func listDirUnfiltered(vpath: String) -> [(name: String, path: String, isDir: Bool)] {
+        guard let norm = try? normalizeVPath(vpath) else { return [] }
+        if norm.isEmpty {
+            return roots().map { ($0.name, $0.id, true) }
+        }
+        guard let (_, dir) = try? resolve(norm),
+              let contents = try? FileManager.default.contentsOfDirectory(
+                  at: dir,
+                  includingPropertiesForKeys: [.isDirectoryKey],
+                  options: [.skipsHiddenFiles]
+              ) else { return [] }
+        return contents.map { item in
+            let isDir = (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            return (item.lastPathComponent, "\(norm)/\(item.lastPathComponent)", isDir)
+        }.sorted { a, b in
+            if a.isDir != b.isDir { return a.isDir }
+            return a.name.lowercased() < b.name.lowercased()
+        }
+    }
+
     func listRootsEntries() -> [[String: Any]] {
-        roots().map { r in
+        let pol = currentPolicy()
+        return roots().filter { pol.isRootVisible($0.id) }.map { r in
             var dict = entryDict(url: r.url, vpath: r.id, displayName: r.name)
             dict["is_root"] = true
             dict["root_id"] = r.id
@@ -153,12 +326,14 @@ final class StorageRpcHandler {
     private func searchFiles(query: String, rootVPath: String, limit: Int) throws -> [[String: Any]] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if q.isEmpty { return [] }
+        let pol = currentPolicy()
 
         let scanTargets: [(vpath: String, url: URL)]
         let normRoot = try normalizeVPath(rootVPath)
         if normRoot.isEmpty {
-            scanTargets = roots().map { ($0.id, $0.url.standardizedFileURL) }
+            scanTargets = roots().filter { pol.isRootVisible($0.id) }.map { ($0.id, $0.url.standardizedFileURL) }
         } else {
+            try ensureAllowed(normRoot)
             let (norm, url) = try resolve(normRoot)
             scanTargets = [(norm, url)]
         }
@@ -190,7 +365,12 @@ final class StorageRpcHandler {
                     } else {
                         rel = name
                     }
-                    results.append(entryDict(url: fileURL, vpath: "\(baseVPath)/\(rel)"))
+                    let fullVp = "\(baseVPath)/\(rel)"
+                    if !pol.isPathAllowed(fullVp) {
+                        if vals?.isDirectory == true { enumerator.skipDescendants() }
+                        continue
+                    }
+                    results.append(entryDict(url: fileURL, vpath: fullVp))
                     if results.count >= limit {
                         return results
                     }
@@ -284,16 +464,18 @@ final class StorageRpcHandler {
         case "fs.list":
             let path = try normalizeVPath(params["path"] as? String ?? "")
             let includeHidden = (params["include_hidden"] as? Bool) ?? false
+            let pol = currentPolicy()
             if path.isEmpty {
                 return ["path": "", "name": "iPhone Storage", "entries": listRootsEntries()]
             }
+            try ensureAllowed(path)
             let (norm, dir) = try resolve(path)
             let contents = try FileManager.default.contentsOfDirectory(
                 at: dir,
                 includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey],
                 options: includeHidden ? [] : [.skipsHiddenFiles]
             )
-            let entries = contents.map { item -> [String: Any] in
+            let entries = contents.filter { pol.isPathAllowed("\(norm)/\($0.lastPathComponent)") }.map { item -> [String: Any] in
                 entryDict(url: item, vpath: "\(norm)/\(item.lastPathComponent)")
             }.sorted { a, b in
                 let ad = (a["is_dir"] as? Bool) ?? false
@@ -308,6 +490,7 @@ final class StorageRpcHandler {
             if path.isEmpty {
                 return ["name": "iPhone Storage", "path": "", "is_dir": true]
             }
+            try ensureAllowed(path)
             let (norm, url) = try resolve(path)
             guard FileManager.default.fileExists(atPath: url.path) else {
                 throw NSError(domain: "NoBordersStorage", code: 404, userInfo: [NSLocalizedDescriptionKey: "Not found"])
@@ -316,6 +499,7 @@ final class StorageRpcHandler {
 
         case "fs.read_chunk":
             let (norm, url) = try resolve(params["path"] as? String ?? "")
+            try ensureAllowed(norm)
             let offset = (params["offset"] as? NSNumber)?.uint64Value ?? 0
             let length = min((params["length"] as? Int) ?? 262_144, 2 * 1024 * 1024)
             let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
@@ -335,6 +519,7 @@ final class StorageRpcHandler {
 
         case "fs.write_chunk":
             let (norm, url) = try resolve(params["path"] as? String ?? "")
+            try ensureAllowed(norm)
             let offset = (params["offset"] as? NSNumber)?.uint64Value ?? 0
             let truncate = (params["truncate"] as? Bool) ?? false
             let b64 = params["data_b64"] as? String ?? ""
@@ -351,11 +536,13 @@ final class StorageRpcHandler {
 
         case "fs.read_text":
             let (norm, url) = try resolve(params["path"] as? String ?? "")
+            try ensureAllowed(norm)
             let text = try String(contentsOf: url, encoding: .utf8)
             return ["path": norm, "text": text]
 
         case "fs.write_text":
             let (norm, url) = try resolve(params["path"] as? String ?? "")
+            try ensureAllowed(norm)
             let text = params["text"] as? String ?? ""
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try text.write(to: url, atomically: true, encoding: .utf8)
@@ -363,6 +550,7 @@ final class StorageRpcHandler {
 
         case "fs.mkdir":
             let (norm, url) = try resolve(params["path"] as? String ?? "")
+            try ensureAllowed(norm)
             let existOk = (params["exist_ok"] as? Bool) ?? false
             var isDir: ObjCBool = false
             if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) {
@@ -376,6 +564,7 @@ final class StorageRpcHandler {
 
         case "fs.rename":
             let (srcNorm, srcUrl) = try resolve(params["path"] as? String ?? "")
+            try ensureAllowed(srcNorm)
             let newName = (params["new_name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !newName.isEmpty,
                   newName != ".",
@@ -398,8 +587,10 @@ final class StorageRpcHandler {
             return entryDict(url: dstUrl, vpath: dstNorm)
 
         case "fs.move":
-            let (_, srcUrl) = try resolve(params["src"] as? String ?? "")
+            let (srcNorm, srcUrl) = try resolve(params["src"] as? String ?? "")
             let (dstNorm, dstUrl) = try resolve(params["dst"] as? String ?? "")
+            try ensureAllowed(srcNorm)
+            try ensureAllowed(dstNorm)
             let srcStd = srcUrl.standardizedFileURL.path
             let dstStd = dstUrl.standardizedFileURL.path
             if dstStd == srcStd || dstStd.hasPrefix(srcStd + "/") {
@@ -417,8 +608,10 @@ final class StorageRpcHandler {
             return entryDict(url: dstUrl, vpath: dstNorm)
 
         case "fs.copy":
-            let (_, srcUrl) = try resolve(params["src"] as? String ?? "")
+            let (srcNorm, srcUrl) = try resolve(params["src"] as? String ?? "")
             let (dstNorm, dstUrl) = try resolve(params["dst"] as? String ?? "")
+            try ensureAllowed(srcNorm)
+            try ensureAllowed(dstNorm)
             let overwrite = (params["overwrite"] as? Bool) ?? false
             try FileManager.default.createDirectory(at: dstUrl.deletingLastPathComponent(), withIntermediateDirectories: true)
             if FileManager.default.fileExists(atPath: dstUrl.path) {
@@ -432,6 +625,7 @@ final class StorageRpcHandler {
 
         case "fs.delete":
             let (norm, url) = try resolve(params["path"] as? String ?? "")
+            try ensureAllowed(norm)
             guard norm.contains("/") else {
                 throw NSError(domain: "NoBordersStorage", code: 403, userInfo: [NSLocalizedDescriptionKey: "Cannot delete a top-level storage root"])
             }
@@ -473,7 +667,8 @@ final class StorageRpcHandler {
             return ["entries": entries]
 
         case "fs.thumbnail":
-            let (_, url) = try resolve(params["path"] as? String ?? "")
+            let (norm, url) = try resolve(params["path"] as? String ?? "")
+            try ensureAllowed(norm)
             let maxSize = CGFloat((params["max_size"] as? Int) ?? 320)
             let jpeg = try thumbnailData(url: url, maxSize: maxSize)
             return ["data_b64": jpeg.base64EncodedString(), "mime": "image/jpeg"]
