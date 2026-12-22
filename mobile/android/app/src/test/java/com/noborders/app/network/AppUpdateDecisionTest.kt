@@ -9,7 +9,7 @@ class AppUpdateDecisionTest {
     @Test
     fun isNewerVersionComparesSemverAndPrerelease() {
         assertTrue(HybridConnectionManager.isNewerVersion("0.3.2", "0.3.3"))
-        assertTrue(HybridConnectionManager.isNewerVersion("0.3.2", "v0.4.0"))
+        assertTrue(HybridConnectionManager.isNewerVersion("0.3.2", "v0.4.1"))
         assertTrue(HybridConnectionManager.isNewerVersion("0.3.3-beta.1", "0.3.3"))
         assertFalse(HybridConnectionManager.isNewerVersion("0.3.2", "0.3.2"))
         assertFalse(HybridConnectionManager.isNewerVersion("0.3.2", "0.3.2-rc.1"))

@@ -227,6 +227,7 @@ class PairedPeer:
             "allowed_roots": list(self.allowed_roots) if self.allowed_roots is not None else None,
             "allowed_paths": list(self.allowed_paths) if self.allowed_paths is not None else None,
             "denied_paths": list(self.denied_paths),
+            "access_policy": self.access_policy_dict(),
         }
 
 

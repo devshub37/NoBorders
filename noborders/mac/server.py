@@ -371,6 +371,7 @@ class MacHubServer:
         app.router.add_get("/setup/noborders.tar.gz", self.handle_setup_tarball)
         app.router.add_get("/", self.handle_index)
         app.router.add_get("/manifest.json", self.handle_manifest)
+        app.router.add_get("/favicon.ico", self.handle_favicon)
         if WEB_STATIC_DIR.exists():
             app.router.add_static("/static", WEB_STATIC_DIR, show_index=False)
 
@@ -410,6 +411,7 @@ class MacHubServer:
         public_paths = {
             "/",
             "/manifest.json",
+            "/favicon.ico",
             "/api/health",
             "/api/local/bootstrap",
             "/api/pair/complete",
@@ -2893,3 +2895,6 @@ exec python3 -m noborders.phone.agent --name "$(getprop ro.product.model || echo
             "icons": [],
         }
         return web.json_response(manifest)
+
+    async def handle_favicon(self, request: web.Request) -> web.Response:
+        return web.Response(status=204)

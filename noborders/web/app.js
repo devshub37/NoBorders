@@ -147,6 +147,7 @@
     if (!Array.isArray(list)) list = [];
     list = [clean, ...list.filter((x) => x !== clean)].slice(0, 8);
     try { localStorage.setItem('nb_recent_options', JSON.stringify(list)); } catch (_) {}
+    if (typeof renderRecentChips === 'function') renderRecentChips();
   }
 
   function getRecentOptions() {
@@ -2626,8 +2627,8 @@
     $('settingsAdminAccessRow').classList.toggle('hidden', !isAdmin);
     $('settingsDevicesCard').classList.toggle('hidden', !isAdmin);
     $('settingsPeerAccessRow').classList.toggle('hidden', isAdmin || !state.token);
-    if ($('settingsDefaultAccessSummary')) $('settingsDefaultAccessSummary').textContent = policySummaryText(state.defaultAccessPolicy, false);
-    if ($('settingsPeerAccessSummary')) $('settingsPeerAccessSummary').textContent = policySummaryText(state.browserAccessPolicy, false);
+    if ($('settingsDefaultAccessSummary')) $('settingsDefaultAccessSummary').textContent = policySummaryText(state.defaultAccessPolicy, state.defaultAccessPolicy?.readonly !== false);
+    if ($('settingsPeerAccessSummary')) $('settingsPeerAccessSummary').textContent = policySummaryText(state.browserAccessPolicy, state.browserAccessPolicy?.readonly !== false);
     if ($('settingsDevicesSummary')) {
       const offline = state.peers.filter((p) => !p.connected).length;
       $('settingsDevicesSummary').textContent = `${state.peers.length} remembered · ${offline} offline`;

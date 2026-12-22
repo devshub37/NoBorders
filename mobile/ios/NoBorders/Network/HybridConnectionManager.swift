@@ -1962,9 +1962,9 @@ final class HybridConnectionManager: ObservableObject {
     // MARK: - App Update Notifier
 
     var currentAppVersion: String {
-        let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.0")
+        let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.1")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return raw.isEmpty ? "0.4.0" : raw
+        return raw.isEmpty ? "0.4.1" : raw
     }
 
     private nonisolated static func stripLeadingV(_ raw: String) -> String {
