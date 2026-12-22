@@ -2998,7 +2998,7 @@ class HybridConnectionManager private constructor(private val context: Context) 
                 ?.removePrefix("v")
                 ?.removePrefix("V")
                 ?.takeIf { it.isNotBlank() }
-                ?: "0.4.1"
+                ?: "0.4.2"
             val verCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 info.longVersionCode
             } else {
@@ -3007,7 +3007,7 @@ class HybridConnectionManager private constructor(private val context: Context) 
             }
             verName to verCode
         } catch (_: Exception) {
-            "0.4.1" to 401L
+            "0.4.2" to 402L
         }
     }
 

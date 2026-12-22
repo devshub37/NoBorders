@@ -509,6 +509,8 @@ private fun ViewOnlyBadge() {
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
             color = NbBrown,
+            maxLines = 1,
+            softWrap = false,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
         )
     }
@@ -1220,8 +1222,9 @@ fun NoBordersApp(
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
-                                            Column(modifier = Modifier.weight(1f)) {
+                                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                                                 Row(
+                                                    modifier = Modifier.fillMaxWidth(),
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                                 ) {
@@ -1235,7 +1238,10 @@ fun NoBordersApp(
                                                         },
                                                         color = NbWhite,
                                                         fontWeight = FontWeight.Bold,
-                                                        fontSize = 16.sp
+                                                        fontSize = 16.sp,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f, fill = false)
                                                     )
                                                     if (connState.paired && connState.readonly) {
                                                         Surface(
@@ -1248,6 +1254,8 @@ fun NoBordersApp(
                                                                 color = NbBrownLight,
                                                                 fontSize = 10.5.sp,
                                                                 fontWeight = FontWeight.SemiBold,
+                                                                maxLines = 1,
+                                                                softWrap = false,
                                                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                                                             )
                                                         }
@@ -1272,8 +1280,10 @@ fun NoBordersApp(
                                                     },
                                                     shape = RoundedCornerShape(8.dp),
                                                     border = BorderStroke(1.dp, Color(0xFF473A2E)),
-                                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = NbWhite)
-                                                ) { Text("Unlink", fontSize = 12.sp) }
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = NbWhite),
+                                                    modifier = Modifier.defaultMinSize(minWidth = 1.dp, minHeight = 34.dp)
+                                                ) { Text("Unlink", fontSize = 12.sp, maxLines = 1, softWrap = false) }
                                             }
                                         }
 
@@ -1357,69 +1367,101 @@ fun NoBordersApp(
                                                         manager.switchHost(host.macId)
                                                     }
                                             ) {
-                                                Row(
-                                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(10.dp)
                                                 ) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .size(9.dp)
-                                                            .clip(CircleShape)
-                                                            .background(
-                                                                when {
-                                                                    isConnectedActive -> NbOnlineGreen
-                                                                    isActive -> NbBrownLight
-                                                                    else -> NbBorder
-                                                                }
-                                                            )
-                                                    )
-                                                    Column(modifier = Modifier.weight(1f)) {
-                                                        Row(
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(9.dp)
+                                                                .clip(CircleShape)
+                                                                .background(
+                                                                    when {
+                                                                        isConnectedActive -> NbOnlineGreen
+                                                                        isActive -> NbBrownLight
+                                                                        else -> NbBorder
+                                                                    }
+                                                                )
+                                                        )
+                                                        Column(
+                                                            modifier = Modifier.weight(1f),
+                                                            verticalArrangement = Arrangement.spacedBy(2.dp)
                                                         ) {
+                                                            Row(
+                                                                modifier = Modifier.fillMaxWidth(),
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                            ) {
+                                                                Text(
+                                                                    host.macName.ifBlank { host.macId },
+                                                                    fontWeight = FontWeight.SemiBold,
+                                                                    fontSize = 14.sp,
+                                                                    color = NbInk,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis,
+                                                                    modifier = Modifier.weight(1f)
+                                                                )
+                                                                if (host.readonly) {
+                                                                    ViewOnlyBadge()
+                                                                }
+                                                            }
                                                             Text(
-                                                                host.macName.ifBlank { host.macId },
-                                                                fontWeight = FontWeight.SemiBold,
-                                                                fontSize = 14.sp,
-                                                                color = NbInk,
+                                                                when {
+                                                                    isConnectedActive && connState.transport == "relay" -> "Active · Relay"
+                                                                    isConnectedActive -> "Active · Same Wi-Fi"
+                                                                    isActive -> "Connecting…"
+                                                                    else -> "Tap to switch"
+                                                                },
+                                                                fontSize = 11.5.sp,
+                                                                color = NbMuted,
                                                                 maxLines = 1,
                                                                 overflow = TextOverflow.Ellipsis
                                                             )
-                                                            if (host.readonly) {
-                                                                ViewOnlyBadge()
-                                                            }
                                                         }
-                                                        Text(
-                                                            when {
-                                                                isConnectedActive && connState.transport == "relay" -> "Active · Relay"
-                                                                isConnectedActive -> "Active · Same Wi-Fi"
-                                                                isActive -> "Connecting…"
-                                                                else -> "Tap to switch"
-                                                            },
-                                                            fontSize = 11.5.sp,
-                                                            color = NbMuted
-                                                        )
                                                     }
-                                                    OutlinedButton(
-                                                        onClick = {
-                                                            accessDialogTarget = host.macId to "Access for ${host.macName.ifBlank { host.macId }}"
-                                                        },
-                                                        shape = RoundedCornerShape(8.dp),
-                                                        border = BorderStroke(1.dp, NbBorder),
-                                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .height(1.dp)
+                                                            .background(NbBorder.copy(alpha = 0.7f))
+                                                    )
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
                                                     ) {
-                                                        Text("Access ▾", fontSize = 11.5.sp, color = NbInk)
+                                                        OutlinedButton(
+                                                            onClick = {
+                                                                accessDialogTarget = host.macId to "Access for ${host.macName.ifBlank { host.macId }}"
+                                                            },
+                                                            shape = RoundedCornerShape(8.dp),
+                                                            border = BorderStroke(1.dp, NbBorder),
+                                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                            modifier = Modifier.defaultMinSize(minWidth = 1.dp, minHeight = 34.dp)
+                                                        ) {
+                                                            Text("Access ▾", fontSize = 12.sp, color = NbInk, maxLines = 1, softWrap = false)
+                                                        }
+                                                        OutlinedButton(
+                                                            onClick = {
+                                                                pairMsg = ""
+                                                                manager.unpair(host.macId)
+                                                            },
+                                                            shape = RoundedCornerShape(8.dp),
+                                                            border = BorderStroke(1.dp, NbDanger.copy(alpha = 0.35f)),
+                                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = NbDanger),
+                                                            modifier = Modifier.defaultMinSize(minWidth = 1.dp, minHeight = 34.dp)
+                                                        ) {
+                                                            Text("Unlink", fontSize = 12.sp, maxLines = 1, softWrap = false)
+                                                        }
                                                     }
-                                                    TextButton(
-                                                        onClick = {
-                                                            pairMsg = ""
-                                                            manager.unpair(host.macId)
-                                                        },
-                                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                                        colors = ButtonDefaults.textButtonColors(contentColor = NbDanger)
-                                                    ) { Text("Unlink", fontSize = 12.sp) }
                                                 }
                                             }
                                         }
