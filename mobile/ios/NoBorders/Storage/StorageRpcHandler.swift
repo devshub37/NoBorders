@@ -13,11 +13,28 @@ struct IOSAccessPolicy: Codable, Equatable {
     var allowedRoots: [String]? = nil
     var allowedPaths: [String]? = nil
     var deniedPaths: [String] = []
+    var readonly: Bool = true
 
     enum CodingKeys: String, CodingKey {
         case allowedRoots = "allowed_roots"
         case allowedPaths = "allowed_paths"
         case deniedPaths = "denied_paths"
+        case readonly = "readonly"
+    }
+
+    init(allowedRoots: [String]? = nil, allowedPaths: [String]? = nil, deniedPaths: [String] = [], readonly: Bool = true) {
+        self.allowedRoots = allowedRoots
+        self.allowedPaths = allowedPaths
+        self.deniedPaths = deniedPaths
+        self.readonly = readonly
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        allowedRoots = try c.decodeIfPresent([String].self, forKey: .allowedRoots)
+        allowedPaths = try c.decodeIfPresent([String].self, forKey: .allowedPaths)
+        deniedPaths = try c.decodeIfPresent([String].self, forKey: .deniedPaths) ?? []
+        readonly = try c.decodeIfPresent(Bool.self, forKey: .readonly) ?? true
     }
 
     private func norm(_ p: String) -> String {
@@ -104,9 +121,11 @@ struct IOSAccessPolicy: Codable, Equatable {
     }
 
     var summaryText: String {
-        if let ar = allowedRoots, ar.isEmpty, (allowedPaths ?? []).isEmpty { return "Blocked" }
-        if allowedRoots != nil || allowedPaths != nil || !deniedPaths.isEmpty { return "Custom" }
-        return "All Folders"
+        let base: String
+        if let ar = allowedRoots, ar.isEmpty, (allowedPaths ?? []).isEmpty { base = "Blocked" }
+        else if allowedRoots != nil || allowedPaths != nil || !deniedPaths.isEmpty { base = "Custom" }
+        else { base = "All Folders" }
+        return (readonly && base != "Blocked") ? "View Only · \(base)" : base
     }
 }
 
@@ -163,6 +182,13 @@ final class StorageRpcHandler {
         let norm = try normalizeVPath(vpath)
         if !norm.isEmpty && !currentPolicy().isPathAllowed(norm) {
             throw NSError(domain: "NoBordersStorage", code: 403, userInfo: [NSLocalizedDescriptionKey: "Access blocked by iPhone owner: \(norm)"])
+        }
+    }
+
+    private func ensureWritable(_ vpath: String) throws {
+        try ensureAllowed(vpath)
+        if currentPolicy().readonly {
+            throw NSError(domain: "NoBordersStorage", code: 403, userInfo: [NSLocalizedDescriptionKey: "View-only mode enabled by iPhone owner"])
         }
     }
 
@@ -285,7 +311,7 @@ final class StorageRpcHandler {
             "ext": ext,
             "has_thumb": !isDir && (Self.imageExts.contains(ext) || Self.videoExts.contains(ext)),
             "editable": editable,
-            "readonly": false
+            "readonly": currentPolicy().readonly
         ]
     }
 
@@ -519,7 +545,7 @@ final class StorageRpcHandler {
 
         case "fs.write_chunk":
             let (norm, url) = try resolve(params["path"] as? String ?? "")
-            try ensureAllowed(norm)
+            try ensureWritable(norm)
             let offset = (params["offset"] as? NSNumber)?.uint64Value ?? 0
             let truncate = (params["truncate"] as? Bool) ?? false
             let b64 = params["data_b64"] as? String ?? ""
@@ -542,7 +568,7 @@ final class StorageRpcHandler {
 
         case "fs.write_text":
             let (norm, url) = try resolve(params["path"] as? String ?? "")
-            try ensureAllowed(norm)
+            try ensureWritable(norm)
             let text = params["text"] as? String ?? ""
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try text.write(to: url, atomically: true, encoding: .utf8)
@@ -550,7 +576,7 @@ final class StorageRpcHandler {
 
         case "fs.mkdir":
             let (norm, url) = try resolve(params["path"] as? String ?? "")
-            try ensureAllowed(norm)
+            try ensureWritable(norm)
             let existOk = (params["exist_ok"] as? Bool) ?? false
             var isDir: ObjCBool = false
             if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) {
@@ -564,7 +590,7 @@ final class StorageRpcHandler {
 
         case "fs.rename":
             let (srcNorm, srcUrl) = try resolve(params["path"] as? String ?? "")
-            try ensureAllowed(srcNorm)
+            try ensureWritable(srcNorm)
             let newName = (params["new_name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !newName.isEmpty,
                   newName != ".",
@@ -589,8 +615,8 @@ final class StorageRpcHandler {
         case "fs.move":
             let (srcNorm, srcUrl) = try resolve(params["src"] as? String ?? "")
             let (dstNorm, dstUrl) = try resolve(params["dst"] as? String ?? "")
-            try ensureAllowed(srcNorm)
-            try ensureAllowed(dstNorm)
+            try ensureWritable(srcNorm)
+            try ensureWritable(dstNorm)
             let srcStd = srcUrl.standardizedFileURL.path
             let dstStd = dstUrl.standardizedFileURL.path
             if dstStd == srcStd || dstStd.hasPrefix(srcStd + "/") {
@@ -611,7 +637,7 @@ final class StorageRpcHandler {
             let (srcNorm, srcUrl) = try resolve(params["src"] as? String ?? "")
             let (dstNorm, dstUrl) = try resolve(params["dst"] as? String ?? "")
             try ensureAllowed(srcNorm)
-            try ensureAllowed(dstNorm)
+            try ensureWritable(dstNorm)
             let overwrite = (params["overwrite"] as? Bool) ?? false
             try FileManager.default.createDirectory(at: dstUrl.deletingLastPathComponent(), withIntermediateDirectories: true)
             if FileManager.default.fileExists(atPath: dstUrl.path) {
@@ -625,7 +651,7 @@ final class StorageRpcHandler {
 
         case "fs.delete":
             let (norm, url) = try resolve(params["path"] as? String ?? "")
-            try ensureAllowed(norm)
+            try ensureWritable(norm)
             guard norm.contains("/") else {
                 throw NSError(domain: "NoBordersStorage", code: 403, userInfo: [NSLocalizedDescriptionKey: "Cannot delete a top-level storage root"])
             }

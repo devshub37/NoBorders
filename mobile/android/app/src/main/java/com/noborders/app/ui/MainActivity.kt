@@ -2032,12 +2032,32 @@ private fun AccessControlDropdownDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { draft = draft.copy(readonly = true) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (draft.readonly) NbBrown else NbLinen,
+                            contentColor = if (draft.readonly) NbWhite else NbInk
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.weight(1f)
+                    ) { Text("View Only", fontSize = 12.sp) }
+                    Button(
+                        onClick = { draft = draft.copy(readonly = false) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (!draft.readonly) NbBrown else NbLinen,
+                            contentColor = if (!draft.readonly) NbWhite else NbInk
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Full Access", fontSize = 12.sp) }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
-                        onClick = { draft = AccessPolicy(null, null, emptyList()) },
+                        onClick = { draft = AccessPolicy(null, null, emptyList(), draft.readonly) },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                     ) { Text("Allow All", fontSize = 12.sp, color = NbInk) }
                     OutlinedButton(
-                        onClick = { draft = AccessPolicy(emptyList(), emptyList(), emptyList()) },
+                        onClick = { draft = AccessPolicy(emptyList(), emptyList(), emptyList(), draft.readonly) },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                     ) { Text("Block All", fontSize = 12.sp, color = NbDanger) }
                 }

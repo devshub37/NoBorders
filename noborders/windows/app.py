@@ -774,7 +774,7 @@ class HubController:
                 "relay_connected": False,
                 "auto_mount_finder": self.settings.auto_mount_finder,
                 "linked_remote": None,
-                "default_access_policy": {"allowed_roots": None, "allowed_paths": None, "denied_paths": []},
+                "default_access_policy": {"readonly": True, "allowed_roots": None, "allowed_paths": None, "denied_paths": []},
                 "folder_permissions": list(self.folder_permissions),
                 "update": upd,
                 "update_error": upd_err,
@@ -841,7 +841,7 @@ class HubController:
                 "relay_connected": False,
                 "auto_mount_finder": self.settings.auto_mount_finder,
                 "linked_remote": None,
-                "default_access_policy": {"allowed_roots": None, "allowed_paths": None, "denied_paths": []},
+                "default_access_policy": {"readonly": True, "allowed_roots": None, "allowed_paths": None, "denied_paths": []},
                 "folder_permissions": list(self.folder_permissions),
                 "update": upd,
                 "update_error": upd_err,
@@ -2000,7 +2000,7 @@ def launch_gui() -> None:
         *,
         title: str,
         initial_policy: Optional[dict[str, Any]],
-        readonly_initial: bool = False,
+        readonly_initial: bool = True,
         show_readonly: bool = True,
         show_apply_existing: bool = False,
         on_save: Callable[[dict[str, Any], bool, bool], None],
@@ -2300,9 +2300,10 @@ def launch_gui() -> None:
         snap = controller.snapshot()
         cur_pol = snap.get("default_access_policy") or {}
 
-        def _save_default(pol_out: dict[str, Any], _ro: bool, apply_existing: bool) -> None:
+        def _save_default(pol_out: dict[str, Any], default_ro: bool, apply_existing: bool) -> None:
             async def _apply(h: MacHubServer) -> None:
                 updated = h.pair_store.set_default_access_policy(
+                    readonly=bool(default_ro),
                     allowed_roots=pol_out["allowed_roots"],
                     allowed_paths=pol_out["allowed_paths"],
                     denied_paths=pol_out["denied_paths"],
@@ -2311,6 +2312,7 @@ def launch_gui() -> None:
                     for p in list(h.pair_store.peers.values()):
                         h.pair_store.set_peer_access(
                             p.peer_id,
+                            readonly=bool(updated.get("readonly", True)),
                             allowed_roots=updated["allowed_roots"],
                             allowed_paths=updated["allowed_paths"],
                             denied_paths=updated["denied_paths"],
@@ -2319,7 +2321,7 @@ def launch_gui() -> None:
                         if conn is not None:
                             await conn.rpc.notify(
                                 "peer.access_changed",
-                                {"readonly": p.readonly, "access_policy": updated},
+                                {"readonly": bool(updated.get("readonly", True)), "access_policy": updated},
                             )
                 await h._broadcast_browser_event("peers.changed", {"peers": h._peers_payload()})
                 await h._broadcast_browser_event("settings.changed", {"default_access_policy": updated})
@@ -2336,7 +2338,8 @@ def launch_gui() -> None:
             anchor,
             title="Default Access for New Devices",
             initial_policy=cur_pol,
-            show_readonly=False,
+            readonly_initial=bool(cur_pol.get("readonly", True)),
+            show_readonly=True,
             show_apply_existing=True,
             on_save=_save_default,
         )

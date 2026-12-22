@@ -78,6 +78,7 @@ async def test_e2e_lan_hotspot_bidirectional_and_webdav(tmp_path: Path):
         assert agent.active_transport == "lan"
         await _wait_until(lambda: phone_id in hub.connected_peers)
         assert hub.connected_peers[phone_id].transport == "lan"
+        hub.pair_store.set_peer_readonly(phone_id, False)
 
         mac_listing = await agent.list_mac("home")
         assert any(e["name"] == "mac_note.txt" for e in mac_listing["entries"])
@@ -271,6 +272,7 @@ async def test_e2e_cross_network_relay_and_security_isolation(tmp_path: Path):
         assert agent.active_transport == "relay"
         await _wait_until(lambda: agent.identity.device_id in hub.connected_peers)
         assert hub.connected_peers[agent.identity.device_id].transport == "relay"
+        hub.pair_store.set_peer_readonly(agent.identity.device_id, False)
 
         mac_dir = await agent.list_mac("home")
         assert any(e["name"] == "remote.txt" for e in mac_dir["entries"])

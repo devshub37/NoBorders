@@ -1526,14 +1526,19 @@ private struct IOSAccessControlSheet: View {
         NavigationStack {
             List {
                 Section {
+                    Picker("Permission", selection: $draft.readonly) {
+                        Text("View Only").tag(true)
+                        Text("Full Access").tag(false)
+                    }
+                    .pickerStyle(.segmented)
                     HStack(spacing: 12) {
                         Button("Allow All") {
-                            draft = IOSAccessPolicy(allowedRoots: nil, allowedPaths: nil, deniedPaths: [])
+                            draft = IOSAccessPolicy(allowedRoots: nil, allowedPaths: nil, deniedPaths: [], readonly: draft.readonly)
                         }
                         .buttonStyle(.bordered)
                         .tint(Color.nbInk)
                         Button("Block All") {
-                            draft = IOSAccessPolicy(allowedRoots: [], allowedPaths: [], deniedPaths: [])
+                            draft = IOSAccessPolicy(allowedRoots: [], allowedPaths: [], deniedPaths: [], readonly: draft.readonly)
                         }
                         .buttonStyle(.bordered)
                         .tint(.red)

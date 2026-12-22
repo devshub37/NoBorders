@@ -1126,7 +1126,7 @@ struct NoBordersMainView: View {
                                 Text("Default Device Access")
                                     .font(.system(size: 13.5, weight: .bold))
                                     .foregroundStyle(NBTheme.ink)
-                                Text("Applied to newly paired devices · \(client.defaultAccessPolicy.summaryText(totalRoots: client.macRoots.count))")
+                                Text("Applied to newly paired devices · \(client.defaultAccessPolicy.summaryText(totalRoots: client.macRoots.count, readonly: client.defaultAccessPolicy.readonly))")
                                     .font(.system(size: 11.5))
                                     .foregroundStyle(NBTheme.muted)
                             }
@@ -1147,15 +1147,23 @@ struct NoBordersMainView: View {
                                     title: "Default Folder & File Access",
                                     client: client,
                                     policy: client.defaultAccessPolicy,
-                                    showReadonlyToggle: false,
-                                    readonly: false,
+                                    showReadonlyToggle: true,
+                                    readonly: client.defaultAccessPolicy.readonly,
                                     showApplyAll: true,
-                                    onToggleReadonly: nil,
+                                    onToggleReadonly: { ro in
+                                        var next = client.defaultAccessPolicy
+                                        next.readonly = ro
+                                        Task { await client.updateDefaultAccessPolicy(next, applyToExisting: false) }
+                                    },
                                     onPolicyChange: { updated in
-                                        Task { await client.updateDefaultAccessPolicy(updated, applyToExisting: false) }
+                                        var next = updated
+                                        next.readonly = client.defaultAccessPolicy.readonly
+                                        Task { await client.updateDefaultAccessPolicy(next, applyToExisting: false) }
                                     },
                                     onApplyAll: { updated in
-                                        Task { await client.updateDefaultAccessPolicy(updated, applyToExisting: true) }
+                                        var next = updated
+                                        next.readonly = client.defaultAccessPolicy.readonly
+                                        Task { await client.updateDefaultAccessPolicy(next, applyToExisting: true) }
                                     },
                                     onClose: { ui.showingDefaultAccessPopover = false }
                                 )
@@ -1407,14 +1415,14 @@ struct NBAccessControlPopover: View {
 
             HStack(spacing: 6) {
                 Button("Allow All") {
-                    let next = DeviceAccessPolicy(allowedRoots: nil, allowedPaths: nil, deniedPaths: [])
+                    let next = DeviceAccessPolicy(readonly: vm.draftReadonly, allowedRoots: nil, allowedPaths: nil, deniedPaths: [])
                     vm.draft = next
                     onPolicyChange(next)
                 }
                 .buttonStyle(NBActionButtonStyle(variant: .outline, compact: true))
 
                 Button("Block All") {
-                    let next = DeviceAccessPolicy(allowedRoots: [], allowedPaths: nil, deniedPaths: [])
+                    let next = DeviceAccessPolicy(readonly: vm.draftReadonly, allowedRoots: [], allowedPaths: nil, deniedPaths: [])
                     vm.draft = next
                     onPolicyChange(next)
                 }

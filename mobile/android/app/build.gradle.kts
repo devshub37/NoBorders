@@ -14,10 +14,10 @@ android {
         targetSdk = 35
         versionCode = System.getenv("NOBORDERS_VERSION_CODE")?.toIntOrNull()
             ?: System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull()
-            ?: 309
+            ?: 400
         versionName = System.getenv("NOBORDERS_VERSION_NAME")?.takeIf { it.isNotBlank() }
             ?: System.getenv("ANDROID_VERSION_NAME")?.takeIf { it.isNotBlank() }
-            ?: "0.3.9"
+            ?: "0.4.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")

@@ -27,9 +27,9 @@
     editorTarget: null,
     mobileTab: 'mac',
     clipboardOpen: false,
-    peerReadonly: false,
-    defaultAccessPolicy: { allowed_roots: null, allowed_paths: null, denied_paths: [] },
-    browserAccessPolicy: { allowed_roots: null, allowed_paths: null, denied_paths: [] },
+    peerReadonly: true,
+    defaultAccessPolicy: { readonly: true, allowed_roots: null, allowed_paths: null, denied_paths: [] },
+    browserAccessPolicy: { readonly: true, allowed_roots: null, allowed_paths: null, denied_paths: [] },
     networkInfo: null,
     qrBaseUrl: '',
     qrScannerStream: null,
@@ -120,6 +120,7 @@
       const raw = JSON.parse(localStorage.getItem('nb_browser_access_policy') || 'null');
       if (raw && typeof raw === 'object') {
         state.browserAccessPolicy = {
+          readonly: typeof raw.readonly === 'boolean' ? raw.readonly : true,
           allowed_roots: Array.isArray(raw.allowed_roots) ? raw.allowed_roots : null,
           allowed_paths: Array.isArray(raw.allowed_paths) ? raw.allowed_paths : null,
           denied_paths: Array.isArray(raw.denied_paths) ? raw.denied_paths : [],
@@ -130,6 +131,7 @@
 
   function saveBrowserAccessPolicy(pol) {
     state.browserAccessPolicy = {
+      readonly: typeof pol.readonly === 'boolean' ? pol.readonly : true,
       allowed_roots: Array.isArray(pol.allowed_roots) ? [...pol.allowed_roots] : null,
       allowed_paths: Array.isArray(pol.allowed_paths) ? [...pol.allowed_paths] : null,
       denied_paths: Array.isArray(pol.denied_paths) ? [...pol.denied_paths] : [],
@@ -189,7 +191,7 @@
     return isPathAllowedByPolicy(vpath, state.browserAccessPolicy);
   }
 
-  function policySummaryText(policy, readonly = false) {
+  function policySummaryText(policy, readonly = true) {
     const pol = policy || {};
     const ar = Array.isArray(pol.allowed_roots) ? pol.allowed_roots : null;
     const ap = Array.isArray(pol.allowed_paths) ? pol.allowed_paths : null;
@@ -847,7 +849,12 @@
     setTimeout(() => URL.revokeObjectURL(url), 15000);
   }
 
-  function assertBrowserAllowed(vpath) {
+  function assertBrowserAllowed(vpath, isWrite = false) {
+    if (isWrite && state.browserAccessPolicy && state.browserAccessPolicy.readonly !== false) {
+      const err = new Error('View-only mode enabled by browser owner');
+      err.status = 403;
+      throw err;
+    }
     const norm = normalizePath(vpath || '');
     if (!norm) return;
     if (!isBrowserPathAllowed(norm)) {
@@ -1050,7 +1057,7 @@
 
     if (method === 'fs.write_chunk') {
       const norm = normalizePath(params.path || '');
-      assertBrowserAllowed(norm);
+      assertBrowserAllowed(norm, true);
       const rootId = norm.split('/')[0];
       const bytes = base64ToBytes(params.data_b64 || '');
       if (state.writableDirHandles.has(rootId)) {
@@ -1090,7 +1097,7 @@
 
     if (method === 'fs.write_text') {
       const norm = normalizePath(params.path || '');
-      assertBrowserAllowed(norm);
+      assertBrowserAllowed(norm, true);
       const text = params.text || '';
       const bytes = new TextEncoder().encode(text);
       const rootId = norm.split('/')[0];
@@ -1114,7 +1121,7 @@
 
     if (method === 'fs.mkdir') {
       const norm = normalizePath(params.path || '');
-      assertBrowserAllowed(norm);
+      assertBrowserAllowed(norm, true);
       const rootId = norm.split('/')[0];
       if (state.writableDirHandles.has(rootId)) {
         const info = state.writableDirHandles.get(rootId);
@@ -1130,7 +1137,7 @@
 
     if (method === 'fs.delete') {
       const norm = normalizePath(params.path || '');
-      assertBrowserAllowed(norm);
+      assertBrowserAllowed(norm, true);
       state.sharedFiles.delete(norm);
       state.inboxFiles.delete(norm);
       renderLocalShareLists();
@@ -2549,18 +2556,18 @@
       title: 'Default Access for New Devices',
       subtitle: 'Applies to newly paired devices (optionally apply to existing)',
       policy: state.defaultAccessPolicy || {},
-      readonly: false,
-      showReadonly: false,
+      readonly: state.defaultAccessPolicy?.readonly !== false,
+      showReadonly: true,
       showApplyExisting: true,
       triggerEl,
       loadChildren: loadMacAccessChildren,
-      onSave: async (pol, _ro, applyExisting) => {
+      onSave: async (pol, defaultRo, applyExisting) => {
         const res = await apiFetch('/api/access/default', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...pol, apply_to_existing: applyExisting }),
+          body: JSON.stringify({ ...pol, readonly: Boolean(defaultRo), apply_to_existing: applyExisting }),
         });
-        state.defaultAccessPolicy = res.default_access_policy || pol;
+        state.defaultAccessPolicy = res.default_access_policy || { ...pol, readonly: Boolean(defaultRo) };
         recordRecentOption('Default Device Access');
         toast('Default device access updated');
         updateSettingsSummaries();
@@ -2572,17 +2579,17 @@
   function openBrowserAccessModal(triggerEl) {
     openAccessModal({
       title: `Host Access to My Shared Items`,
-      subtitle: `Choose which shared folders & files ${hostLabel()} can read`,
+      subtitle: `Choose which shared folders & files ${hostLabel()} can read or edit`,
       policy: state.browserAccessPolicy,
-      readonly: false,
-      showReadonly: false,
+      readonly: state.browserAccessPolicy.readonly !== false,
+      showReadonly: true,
       showApplyExisting: false,
       triggerEl,
       loadChildren: loadBrowserAccessChildren,
-      onSave: async (pol) => {
-        saveBrowserAccessPolicy(pol);
+      onSave: async (pol, ro) => {
+        saveBrowserAccessPolicy({ ...pol, readonly: Boolean(ro) });
         recordRecentOption('Shared File Access');
-        toast(`Host access: ${policySummaryText(pol, false)}`);
+        toast(`Host access: ${policySummaryText(pol, Boolean(ro))}`);
         updateSettingsSummaries();
       },
     });

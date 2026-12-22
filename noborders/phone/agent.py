@@ -67,7 +67,7 @@ class PhonePeerAgent:
 
         self.pairing_path = self.config.state_dir / "pairing.json"
         self.pairing: dict[str, Any] = self._load_pairing()
-        self.readonly: bool = bool(self.pairing.get("readonly", False))
+        self.readonly: bool = bool(self.pairing.get("readonly", True))
 
         self.rpc: Optional[RpcPeer] = None
         self.active_transport: Optional[str] = None
@@ -158,7 +158,7 @@ class PhonePeerAgent:
             "mac_id": data["mac_id"],
             "mac_name": data["mac_name"],
             "auth_token": data["auth_token"],
-            "readonly": bool(data.get("readonly", False)),
+            "readonly": bool(data.get("readonly", True)),
             "mac_pub_b64": data.get("mac_pub_b64"),
             "shared_key_b64": shared_b64,
             "lan_urls": lan_candidates,
@@ -333,7 +333,7 @@ class PhonePeerAgent:
                         if ack.get("type") != "peer_auth_ok":
                             raise PermissionError(ack.get("error", "Auth failed"))
 
-                        self.readonly = bool(ack.get("readonly", self.pairing.get("readonly", False)))
+                        self.readonly = bool(ack.get("readonly", self.pairing.get("readonly", True)))
                         if ack.get("tls_cert_sha256") and not self.pairing.get("tls_cert_sha256"):
                             self.pairing["tls_cert_sha256"] = ack["tls_cert_sha256"]
                             self._save_pairing(self.pairing)
@@ -405,7 +405,7 @@ class PhonePeerAgent:
                     await res
 
         async def on_access_changed(params: dict[str, Any]) -> None:
-            self.readonly = bool(params.get("readonly", False))
+            self.readonly = bool(params.get("readonly", True))
             self.pairing["readonly"] = self.readonly
             self._save_pairing(self.pairing)
 

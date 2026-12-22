@@ -2003,6 +2003,7 @@ class MacHubServer:
             return web.json_response({"error": "forbidden"}, status=403)
         body = await request.json() if request.can_read_body else {}
         policy = self.pair_store.set_default_access_policy(
+            readonly=bool(body["readonly"]) if "readonly" in body else _UNSET,
             allowed_roots=body["allowed_roots"] if "allowed_roots" in body else _UNSET,
             allowed_paths=body["allowed_paths"] if "allowed_paths" in body else _UNSET,
             denied_paths=body["denied_paths"] if "denied_paths" in body else _UNSET,
@@ -2013,6 +2014,7 @@ class MacHubServer:
                     continue
                 self.pair_store.set_peer_access(
                     pid,
+                    readonly=bool(policy.get("readonly", True)),
                     allowed_roots=policy["allowed_roots"],
                     allowed_paths=policy["allowed_paths"],
                     denied_paths=policy["denied_paths"],
@@ -2020,7 +2022,7 @@ class MacHubServer:
                 conn = self.connected_peers.get(pid)
                 if conn is not None:
                     try:
-                        await conn.rpc.notify("peer.access_changed", {"readonly": p.readonly, **policy})
+                        await conn.rpc.notify("peer.access_changed", policy)
                     except Exception:
                         pass
             await self._broadcast_browser_event("peers.changed", {"peers": self._peers_payload()})
@@ -2065,7 +2067,7 @@ class MacHubServer:
         if not ok:
             return web.json_response({"error": "not_found", "message": "Peer not found"}, status=404)
         peer = self.pair_store.get_peer(peer_id)
-        policy_payload = peer.access_policy_dict() if peer is not None else {"readonly": False}
+        policy_payload = peer.access_policy_dict() if peer is not None else {"readonly": True}
         conn = self.connected_peers.get(peer_id)
         if conn is not None:
             try:

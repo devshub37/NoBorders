@@ -220,6 +220,7 @@ def test_binary_stream_push_security_resume_and_resumable_http_upload(tmp_path) 
         peer_a, tok_a = hub.pair_store.complete_pairing(
             pin=ch.pin, peer_id="peera123", peer_name="PhoneA", peer_platform="android"
         )
+        hub.pair_store.set_peer_readonly(peer_a.peer_id, False)
         ch2 = hub.pair_store.create_pairing_challenge(ttl_seconds=60)
         _, tok_b = hub.pair_store.complete_pairing(
             pin=ch2.pin, peer_id="peerb456", peer_name="PhoneB", peer_platform="android"

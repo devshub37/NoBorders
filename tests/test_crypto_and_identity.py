@@ -97,9 +97,10 @@ def test_peer_readonly_persistence(tmp_path: Path):
         peer_platform="ios",
         peer_ecdh_public_b64=phone_pub,
     )
-    assert peer.readonly is False
-    assert peer.public_dict()["readonly"] is False
+    assert peer.readonly is True
+    assert peer.public_dict()["readonly"] is True
 
+    assert store.set_peer_readonly("ro_phone", False) is True
     assert store.set_peer_readonly("ro_phone", True) is True
     assert store.set_peer_readonly("missing_peer", True) is False
 
@@ -199,7 +200,7 @@ def test_peer_deduplication_backup_recovery_and_access_policy(tmp_path: Path):
     saved_def = store.set_default_access_policy(
         allowed_roots=["docs"], allowed_paths=None, denied_paths=["docs/private"]
     )
-    assert saved_def == {"allowed_roots": ["docs"], "allowed_paths": None, "denied_paths": ["docs/private"]}
+    assert saved_def == {"readonly": True, "allowed_roots": ["docs"], "allowed_paths": None, "denied_paths": ["docs/private"]}
 
     # Corrupt primary peers.json -> recovers cleanly from peers.json.bak
     peers_file = tmp_path / "peers.json"

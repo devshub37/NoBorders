@@ -255,7 +255,7 @@ final class HybridConnectionManager: ObservableObject {
     @Published var isDiscovering: Bool = false
     @Published var savedHosts: [SavedHost] = []
     @Published var activeMacId: String = ""
-    @Published var isReadOnly: Bool = false
+    @Published var isReadOnly: Bool = true
     @Published var availableUpdate: AppUpdateInfo? = nil
     @Published var checkingUpdate: Bool = false
     @Published var updateStatusMessage: String? = nil
@@ -955,7 +955,7 @@ final class HybridConnectionManager: ObservableObject {
         let rawTlsSha = (json["tls_cert_sha256"] as? String) ?? initialTlsSha256
         let resolvedTlsSha = PinnedTLSDelegate.normalizeSha256(rawTlsSha)
         let peerDict = json["peer"] as? [String: Any]
-        let resolvedReadOnly = (json["readonly"] as? Bool) ?? (peerDict?["readonly"] as? Bool) ?? false
+        let resolvedReadOnly = (json["readonly"] as? Bool) ?? (peerDict?["readonly"] as? Bool) ?? true
 
         var skData: Data? = nil
         if let macPub = json["mac_pub_b64"] as? String, !macPub.isEmpty {
@@ -1962,9 +1962,9 @@ final class HybridConnectionManager: ObservableObject {
     // MARK: - App Update Notifier
 
     var currentAppVersion: String {
-        let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.6")
+        let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.0")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return raw.isEmpty ? "0.3.6" : raw
+        return raw.isEmpty ? "0.4.0" : raw
     }
 
     private nonisolated static func stripLeadingV(_ raw: String) -> String {

@@ -351,7 +351,7 @@ async def test_pinned_tls_readonly_resumable_upload_streaming_and_image_clipboar
 
         paired = await agent.pair(pin=pin, mac_url=base)
         assert paired["tls_cert_sha256"] == hub.tls_cert_sha256
-        assert paired["readonly"] is False
+        assert paired["readonly"] is True
 
         # Connect strictly over pinned HTTPS/WSS LAN URL
         agent.pairing["lan_urls"] = [tls_base]
@@ -375,6 +375,22 @@ async def test_pinned_tls_readonly_resumable_upload_streaming_and_image_clipboar
         async for chunk in stream_remote_file_range(agent.rpc, "home/large.bin", 0, len(big_payload) - 1):
             downloaded.extend(chunk)
         assert bytes(downloaded) == big_payload
+
+        # Newly paired devices default to View Only; admin must explicitly allow edits for write-back
+        async with aiohttp.ClientSession() as session:
+            async with session.get(f"{base}/api/local/bootstrap") as r:
+                admin_token = (await r.json())["token"]
+            admin_hdrs = {"Authorization": f"Bearer {admin_token}"}
+            peer_hdrs = {"Authorization": f"Bearer {paired['auth_token']}"}
+            pid = agent.identity.device_id
+            with pytest.raises(Exception):
+                await agent.rpc.call("fs.mkdir", {"path": "home/default_ro_blocked"})
+            async with session.post(f"{base}/api/peers/{pid}/access", headers=admin_hdrs, json={"readonly": False}) as r:
+                assert r.status == 200
+            for _ in range(30):
+                if not agent.readonly:
+                    break
+                await asyncio.sleep(0.05)
 
         write_payload = b"WriteBack!" * 350_000
         await write_remote_file_bytes(agent.rpc, "home/pushed.bin", write_payload)

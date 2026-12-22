@@ -88,7 +88,7 @@ data class SavedHost(
     val tlsCertSha256: String = "",
     val lanUrls: List<String> = emptyList(),
     val relayUrl: String = "",
-    val readonly: Boolean = false
+    val readonly: Boolean = true
 )
 
 data class ClipboardItem(
@@ -104,7 +104,7 @@ data class ConnectionState(
     val macName: String = "",
     val macId: String = "",
     val statusText: String = "Not paired",
-    val readonly: Boolean = false
+    val readonly: Boolean = true
 )
 
 data class AppUpdateState(
@@ -643,7 +643,7 @@ class HybridConnectionManager private constructor(private val context: Context) 
                     tlsCertSha256 = normalizeCertSha256(obj.optCleanString("tls_cert_sha256", "")),
                     lanUrls = urls,
                     relayUrl = obj.optCleanString("relay_url", "").trim().trimEnd('/'),
-                    readonly = obj.optBoolean("readonly", false)
+                    readonly = obj.optBoolean("readonly", true)
                 )
             )
         }
@@ -711,7 +711,7 @@ class HybridConnectionManager private constructor(private val context: Context) 
                             tlsCertSha256 = normalizeCertSha256(prefs.getString("tls_cert_sha256", "")),
                             lanUrls = urls,
                             relayUrl = prefs.getString("relay_url", "")?.trim()?.trimEnd('/') ?: "",
-                            readonly = prefs.getBoolean("readonly", false)
+                            readonly = prefs.getBoolean("readonly", true)
                         )
                     )
                 } else {
@@ -975,9 +975,9 @@ class HybridConnectionManager private constructor(private val context: Context) 
         val effRelayUrl = data.optCleanString("relay_url", relayUrl ?: "").trim().trimEnd('/')
         val peerObj = data.optJSONObject("peer")
         val readonly = if (data.has("readonly")) {
-            data.optBoolean("readonly", false)
+            data.optBoolean("readonly", true)
         } else {
-            peerObj?.optBoolean("readonly", false) ?: false
+            peerObj?.optBoolean("readonly", true) ?: true
         }
 
         val newHost = SavedHost(
@@ -1653,7 +1653,7 @@ class HybridConnectionManager private constructor(private val context: Context) 
                                     }
                                 }
                                 "peer.access_changed" -> {
-                                    val ro = msg.optJSONObject("params")?.optBoolean("readonly", false) ?: false
+                                    val ro = msg.optJSONObject("params")?.optBoolean("readonly", true) ?: true
                                     updateHostMetadata(host.macId, readonly = ro)
                                 }
                                 "peer.unlinked" -> {
@@ -2998,7 +2998,7 @@ class HybridConnectionManager private constructor(private val context: Context) 
                 ?.removePrefix("v")
                 ?.removePrefix("V")
                 ?.takeIf { it.isNotBlank() }
-                ?: "0.3.0"
+                ?: "0.4.0"
             val verCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 info.longVersionCode
             } else {
@@ -3007,7 +3007,7 @@ class HybridConnectionManager private constructor(private val context: Context) 
             }
             verName to verCode
         } catch (_: Exception) {
-            "0.3.0" to 300L
+            "0.4.0" to 400L
         }
     }
 

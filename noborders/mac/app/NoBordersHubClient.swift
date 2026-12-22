@@ -43,6 +43,7 @@ struct AppSettings: Codable, Equatable {
 }
 
 struct DeviceAccessPolicy: Equatable {
+    var readonly: Bool = true
     var allowedRoots: [String]? = nil   // nil = all roots allowed
     var allowedPaths: [String]? = nil   // nil = no whitelist restriction
     var deniedPaths: [String] = []
@@ -53,14 +54,16 @@ struct DeviceAccessPolicy: Equatable {
 
     static func from(dict: [String: Any]?) -> DeviceAccessPolicy {
         guard let d = dict else { return DeviceAccessPolicy() }
+        let ro = (d["readonly"] as? Bool) ?? true
         let ar = d["allowed_roots"] as? [String]
         let ap = d["allowed_paths"] as? [String]
         let dp = (d["denied_paths"] as? [String]) ?? []
-        return DeviceAccessPolicy(allowedRoots: ar, allowedPaths: ap, deniedPaths: dp)
+        return DeviceAccessPolicy(readonly: ro, allowedRoots: ar, allowedPaths: ap, deniedPaths: dp)
     }
 
     func toPayload() -> [String: Any] {
         [
+            "readonly": readonly,
             "allowed_roots": allowedRoots.map { $0 as Any } ?? NSNull(),
             "allowed_paths": allowedPaths.map { $0 as Any } ?? NSNull(),
             "denied_paths": deniedPaths,
@@ -163,7 +166,7 @@ struct DeviceAccessPolicy: Equatable {
         return next
     }
 
-    func summaryText(totalRoots: Int, readonly: Bool = false) -> String {
+    func summaryText(totalRoots: Int, readonly: Bool = true) -> String {
         var parts: [String] = []
         if readonly { parts.append("View Only") }
         if isUnrestricted {
@@ -427,12 +430,12 @@ final class NoBordersHubClient: ObservableObject {
     }
 
     var currentAppVersion: String {
-        let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.3.9"
+        let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.4.0"
         let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleaned.hasPrefix("v") || cleaned.hasPrefix("V") {
             return String(cleaned.dropFirst())
         }
-        return cleaned.isEmpty ? "0.3.9" : cleaned
+        return cleaned.isEmpty ? "0.4.0" : cleaned
     }
 
     init(port: Int = 8765) {
@@ -1065,7 +1068,7 @@ final class NoBordersHubClient: ObservableObject {
                 mountedPath: item["mounted_path"] as? String,
                 mountError: item["mount_error"] as? String,
                 isBrowserBridge: (info["browser_bridge"] as? Bool) ?? false,
-                readonly: (item["readonly"] as? Bool) ?? false,
+                readonly: (item["readonly"] as? Bool) ?? true,
                 deviceModel: item["device_model"] as? String,
                 clientType: item["client_type"] as? String,
                 hardwareId: item["hardware_id"] as? String,

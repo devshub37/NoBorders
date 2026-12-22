@@ -183,7 +183,7 @@ class PairedPeer:
     last_seen: float = field(default_factory=time.time)
     last_transport: str = "unknown"
     revoked: bool = False
-    readonly: bool = False
+    readonly: bool = True
     hardware_id: Optional[str] = None
     device_model: Optional[str] = None
     client_type: Optional[str] = None
@@ -255,6 +255,7 @@ class PairStore:
         self.peers: dict[str, PairedPeer] = {}
         self.challenges: dict[str, PairingChallenge] = {}
         self.default_access_policy: dict[str, Any] = {
+            "readonly": True,
             "allowed_roots": None,
             "allowed_paths": None,
             "denied_paths": [],
@@ -272,6 +273,7 @@ class PairStore:
                 ap = raw.get("allowed_paths")
                 dp = raw.get("denied_paths")
                 self.default_access_policy = {
+                    "readonly": bool(raw.get("readonly", True)),
                     "allowed_roots": _normalize_str_list(ar) if isinstance(ar, list) else None,
                     "allowed_paths": _normalize_str_list(ap) if isinstance(ap, list) else None,
                     "denied_paths": _normalize_str_list(dp) if isinstance(dp, list) else [],
@@ -282,10 +284,13 @@ class PairStore:
     def set_default_access_policy(
         self,
         *,
+        readonly: Any = _UNSET,
         allowed_roots: Any = _UNSET,
         allowed_paths: Any = _UNSET,
         denied_paths: Any = _UNSET,
     ) -> dict[str, Any]:
+        if readonly is not _UNSET:
+            self.default_access_policy["readonly"] = bool(readonly)
         if allowed_roots is not _UNSET:
             self.default_access_policy["allowed_roots"] = (
                 _normalize_str_list(allowed_roots) if isinstance(allowed_roots, list) else None
@@ -625,6 +630,7 @@ class PairStore:
             peer = existing
         else:
             assigned_id = clean_id or uuid.uuid4().hex[:16]
+            def_ro = bool(self.default_access_policy.get("readonly", True))
             def_ar = self.default_access_policy.get("allowed_roots")
             def_ap = self.default_access_policy.get("allowed_paths")
             def_dp = self.default_access_policy.get("denied_paths") or []
@@ -639,6 +645,7 @@ class PairStore:
                 created_at=now,
                 last_seen=now,
                 revoked=False,
+                readonly=def_ro,
                 hardware_id=clean_hw,
                 device_model=clean_model,
                 client_type=clean_ct,
