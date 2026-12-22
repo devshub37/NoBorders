@@ -55,13 +55,28 @@ SWIFT_FILES=(
   "$ROOT_DIR/noborders/mac/app/NoBordersAppMain.swift"
 )
 SWIFT_FRAMEWORKS=(-framework AppKit -framework SwiftUI -framework CoreImage -framework Combine -framework UserNotifications -framework AVFoundation -framework CoreMedia -framework UniformTypeIdentifiers)
-if command -v lipo >/dev/null 2>&1 \
-  && swiftc -O -parse-as-library -target "arm64-apple-macos13.0" "${SWIFT_FRAMEWORKS[@]}" "${SWIFT_FILES[@]}" -o "$MACOS_DIR/NoBorders-arm64" 2>/dev/null \
-  && swiftc -O -parse-as-library -target "x86_64-apple-macos13.0" "${SWIFT_FRAMEWORKS[@]}" "${SWIFT_FILES[@]}" -o "$MACOS_DIR/NoBorders-x86_64" 2>/dev/null; then
-  lipo -create "$MACOS_DIR/NoBorders-arm64" "$MACOS_DIR/NoBorders-x86_64" -output "$MACOS_DIR/NoBorders"
-  rm -f "$MACOS_DIR/NoBorders-arm64" "$MACOS_DIR/NoBorders-x86_64"
+if command -v lipo >/dev/null 2>&1; then
+  swiftc -O -parse-as-library -target "arm64-apple-macos13.0" "${SWIFT_FRAMEWORKS[@]}" "${SWIFT_FILES[@]}" -o "$MACOS_DIR/NoBorders-arm64" 2>/dev/null &
+  PID_ARM=$!
+  swiftc -O -parse-as-library -target "x86_64-apple-macos13.0" "${SWIFT_FRAMEWORKS[@]}" "${SWIFT_FILES[@]}" -o "$MACOS_DIR/NoBorders-x86_64" 2>/dev/null &
+  PID_X64=$!
+  ARM_OK=0
+  X64_OK=0
+  wait "$PID_ARM" && ARM_OK=1 || true
+  wait "$PID_X64" && X64_OK=1 || true
+  if [[ "$ARM_OK" == "1" && "$X64_OK" == "1" ]]; then
+    lipo -create "$MACOS_DIR/NoBorders-arm64" "$MACOS_DIR/NoBorders-x86_64" -output "$MACOS_DIR/NoBorders"
+    rm -f "$MACOS_DIR/NoBorders-arm64" "$MACOS_DIR/NoBorders-x86_64"
+  else
+    rm -f "$MACOS_DIR/NoBorders-arm64" "$MACOS_DIR/NoBorders-x86_64"
+    ARCH="$(uname -m)"
+    swiftc -O -parse-as-library \
+      -target "${ARCH}-apple-macos13.0" \
+      "${SWIFT_FRAMEWORKS[@]}" \
+      "${SWIFT_FILES[@]}" \
+      -o "$MACOS_DIR/NoBorders"
+  fi
 else
-  rm -f "$MACOS_DIR/NoBorders-arm64" "$MACOS_DIR/NoBorders-x86_64"
   ARCH="$(uname -m)"
   swiftc -O -parse-as-library \
     -target "${ARCH}-apple-macos13.0" \
@@ -158,7 +173,6 @@ if [[ "$STANDALONE" == "1" ]]; then
   .venv/bin/python -m PyInstaller \
     --onedir \
     --noconfirm \
-    --clean \
     --paths "$ROOT_DIR" \
     --name NoBordersHub \
     --collect-all noborders \

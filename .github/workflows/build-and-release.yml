@@ -16,7 +16,106 @@ concurrency:
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
 
 jobs:
+  detect-changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      python: ${{ steps.filter.outputs.python }}
+      windows: ${{ steps.filter.outputs.windows }}
+      android: ${{ steps.filter.outputs.android }}
+      apple: ${{ steps.filter.outputs.apple }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Determine affected jobs
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          set_all() {
+            echo "python=$1" >> "$GITHUB_OUTPUT"
+            echo "windows=$1" >> "$GITHUB_OUTPUT"
+            echo "android=$1" >> "$GITHUB_OUTPUT"
+            echo "apple=$1" >> "$GITHUB_OUTPUT"
+          }
+
+          # Release tags and manual dispatches always build and test every platform.
+          if [[ "$REF" == refs/tags/v* || "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            echo "Tag/manual run: enabling all jobs."
+            set_all true
+            exit 0
+          fi
+
+          # Avoid duplicate full builds when pushing main + a release tag together.
+          if [[ "$EVENT_NAME" == "push" && "$REF" == "refs/heads/main" ]]; then
+            sleep 3
+            if git ls-remote --tags origin 2>/dev/null | awk '{print $1}' | grep -qx "$SHA"; then
+              echo "Release tag already points to $SHA; skipping duplicate main push jobs."
+              set_all false
+              exit 0
+            fi
+          fi
+
+          if [[ "$EVENT_NAME" == "pull_request" && -n "$BASE_REF" ]]; then
+            git fetch --no-tags --depth=1 origin "$BASE_REF" >/dev/null 2>&1 || true
+            CHANGED="$(git diff --name-only "origin/${BASE_REF}...HEAD" 2>/dev/null || true)"
+          elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            CHANGED="$(git diff --name-only HEAD~1 HEAD 2>/dev/null || true)"
+          else
+            CHANGED=""
+          fi
+
+          if [[ -z "$CHANGED" ]]; then
+            echo "Could not determine changed files; enabling all jobs."
+            set_all true
+            exit 0
+          fi
+
+          echo "Changed files:"
+          echo "$CHANGED"
+
+          RUN_PYTHON=false
+          RUN_WINDOWS=false
+          RUN_ANDROID=false
+          RUN_APPLE=false
+
+          while IFS= read -r file; do
+            case "$file" in
+              .github/workflows/*)
+                RUN_PYTHON=true; RUN_WINDOWS=true; RUN_ANDROID=true; RUN_APPLE=true
+                ;;
+              mobile/android/*)
+                RUN_ANDROID=true
+                ;;
+              mobile/ios/*|noborders/mac/app/*|scripts/build-mac-app.sh|scripts/hub_entry.py)
+                RUN_APPLE=true
+                ;;
+              scripts/windows_entry.py|scripts/make_win_version_info.py|noborders/windows/*)
+                RUN_WINDOWS=true; RUN_PYTHON=true
+                ;;
+              noborders/core/*|noborders/mac/*|noborders/web/*|pyproject.toml)
+                RUN_PYTHON=true; RUN_WINDOWS=true; RUN_APPLE=true
+                ;;
+              noborders/*|tests/*|website/*|scripts/*)
+                RUN_PYTHON=true
+                ;;
+            esac
+          done <<< "$CHANGED"
+
+          echo "python=$RUN_PYTHON" >> "$GITHUB_OUTPUT"
+          echo "windows=$RUN_WINDOWS" >> "$GITHUB_OUTPUT"
+          echo "android=$RUN_ANDROID" >> "$GITHUB_OUTPUT"
+          echo "apple=$RUN_APPLE" >> "$GITHUB_OUTPUT"
+          echo "Selected: python=$RUN_PYTHON windows=$RUN_WINDOWS android=$RUN_ANDROID apple=$RUN_APPLE"
+
   test-python:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.python == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -24,16 +123,21 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: pip-linux-${{ hashFiles('pyproject.toml') }}
+          restore-keys: pip-linux-
       - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e . pytest pytest-asyncio pyflakes
+        run: pip install --prefer-binary -e . pytest pytest-asyncio pyflakes
       - name: Lint and test
         run: |
           python -m pyflakes noborders tests
           pytest -v
 
   build-windows:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.windows == 'true'
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -41,10 +145,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/pip/Cache
+          key: pip-win-${{ hashFiles('pyproject.toml') }}
+          restore-keys: pip-win-
       - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install . pytest pytest-asyncio pyflakes pyinstaller
+        run: pip install --prefer-binary . pytest pytest-asyncio pyflakes pyinstaller
       - name: Lint and test on Windows
         run: |
           python -m pyflakes noborders tests scripts/windows_entry.py scripts/make_win_version_info.py
@@ -81,7 +188,7 @@ jobs:
         run: |
           python noborders\mac\app\make_icon.py dist\NoBorders.ico
           python scripts\make_win_version_info.py dist\version_info.txt
-          pyinstaller --noconfirm --clean --onedir --windowed --paths . --name NoBorders --icon dist\NoBorders.ico --version-file dist\version_info.txt --collect-all noborders --collect-all aiohttp --collect-all cryptography --collect-all PIL --collect-all qrcode --collect-all pystray --hidden-import tkinter --hidden-import tkinter.filedialog --hidden-import tkinter.messagebox --hidden-import PIL._tkinter_finder --add-data "noborders/web;noborders/web" scripts\windows_entry.py
+          pyinstaller --noconfirm --onedir --windowed --paths . --name NoBorders --icon dist\NoBorders.ico --version-file dist\version_info.txt --collect-all noborders --collect-all aiohttp --collect-all cryptography --collect-all PIL --collect-all qrcode --collect-all pystray --hidden-import tkinter --hidden-import tkinter.filedialog --hidden-import tkinter.messagebox --hidden-import PIL._tkinter_finder --add-data "noborders/web;noborders/web" scripts\windows_entry.py
       - name: Smoke-test frozen NoBorders.exe on Windows
         shell: pwsh
         run: |
@@ -103,6 +210,8 @@ jobs:
           path: dist/NoBorders-Windows.zip
 
   build-android:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.android == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -118,10 +227,12 @@ jobs:
         run: |
           SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
-          SDKMGR="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-          if [ -x "$SDKMGR" ]; then
-            yes | "$SDKMGR" --licenses >/dev/null || true
-            "$SDKMGR" "platforms;android-35" "build-tools;35.0.0" >/dev/null || true
+          if [ ! -d "$SDK_ROOT/platforms/android-35" ] || [ ! -d "$SDK_ROOT/build-tools/35.0.0" ]; then
+            SDKMGR="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+            if [ -x "$SDKMGR" ]; then
+              yes | "$SDKMGR" --licenses >/dev/null || true
+              "$SDKMGR" "platforms;android-35" "build-tools;35.0.0" >/dev/null || true
+            fi
           fi
       - name: Resolve release version
         env:
@@ -162,12 +273,12 @@ jobs:
             echo "$KEYSTORE_B64" | base64 -d > release.keystore
             trap 'rm -f release.keystore' EXIT
             export NOBORDERS_KEYSTORE_PATH="$PWD/release.keystore"
-            gradle assembleRelease --no-daemon
+            gradle assembleRelease --no-daemon --parallel --build-cache
           elif [[ "${CI_REF:-}" == refs/tags/v* ]]; then
             echo "::error::Missing Android signing secrets for release tag ${CI_REF}. Refusing to publish an inconsistently signed APK."
             exit 1
           else
-            gradle assembleDebug --no-daemon
+            gradle assembleDebug --no-daemon --parallel --build-cache
           fi
       - name: Stage and verify APK artifact
         env:
@@ -197,6 +308,8 @@ jobs:
 
   build-apple:
     name: Build macOS & iOS
+    needs: detect-changes
+    if: needs.detect-changes.outputs.apple == 'true'
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
@@ -204,6 +317,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/pip
+          key: pip-macos-${{ hashFiles('pyproject.toml') }}
+          restore-keys: pip-macos-
       - name: Resolve release version
         env:
           CI_REF: ${{ github.ref }}
@@ -232,9 +350,7 @@ jobs:
           print(f"Resolved Apple version: {ver} (bundle/code={code})")
           PY
       - name: Install macOS Hub build dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install . pyinstaller
+        run: pip install --prefer-binary . pyinstaller
       - name: Build NoBorders.app
         run: |
           chmod +x scripts/build-mac-app.sh
@@ -252,7 +368,7 @@ jobs:
         env:
           HOMEBREW_NO_AUTO_UPDATE: 1
         run: |
-          brew install xcodegen
+          command -v xcodegen >/dev/null || brew install xcodegen
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${NOBORDERS_VERSION_NAME}" mobile/ios/NoBorders/Info.plist
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${NOBORDERS_BUNDLE_VERSION}" mobile/ios/NoBorders/Info.plist
           cd mobile/ios
@@ -260,7 +376,7 @@ jobs:
       - name: Build unsigned iOS device IPA
         working-directory: mobile/ios
         run: |
-          xcodebuild -project NoBorders.xcodeproj -scheme NoBorders -configuration Release -sdk iphoneos -derivedDataPath build_ios CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" MARKETING_VERSION="${NOBORDERS_VERSION_NAME}" CURRENT_PROJECT_VERSION="${NOBORDERS_BUNDLE_VERSION}" INFOPLIST_KEY_CFBundleShortVersionString="${NOBORDERS_VERSION_NAME}" INFOPLIST_KEY_CFBundleVersion="${NOBORDERS_BUNDLE_VERSION}" build
+          xcodebuild -jobs "$(sysctl -n hw.ncpu)" -project NoBorders.xcodeproj -scheme NoBorders -configuration Release -sdk iphoneos -derivedDataPath build_ios CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" MARKETING_VERSION="${NOBORDERS_VERSION_NAME}" CURRENT_PROJECT_VERSION="${NOBORDERS_BUNDLE_VERSION}" INFOPLIST_KEY_CFBundleShortVersionString="${NOBORDERS_VERSION_NAME}" INFOPLIST_KEY_CFBundleVersion="${NOBORDERS_BUNDLE_VERSION}" build
           mkdir -p ../../dist Payload
           cp -R build_ios/Build/Products/Release-iphoneos/NoBorders.app Payload/
           zip -qry ../../dist/NoBorders-iOS-Unsigned.ipa Payload
@@ -279,10 +395,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: pip-linux-${{ hashFiles('pyproject.toml') }}
+          restore-keys: pip-linux-
       - name: Install manifest dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install .
+        run: pip install --prefer-binary .
       - name: Resolve release version
         env:
           CI_REF: ${{ github.ref }}
