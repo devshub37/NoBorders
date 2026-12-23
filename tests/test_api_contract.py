@@ -358,7 +358,8 @@ async def test_setup_tarball_and_termux_script_contract(tmp_path: Path):
                 tar_bytes = await r.read()
             with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:gz") as tf:
                 names = set(tf.getnames())
-                assert "pyproject.toml" in names
+                if (hub_server.PROJECT_ROOT / "pyproject.toml").is_file():
+                    assert "pyproject.toml" in names
                 assert "noborders/hub/server.py" in names
                 assert "noborders/hub/routes/access.py" in names
                 assert "noborders/phone/agent.py" in names

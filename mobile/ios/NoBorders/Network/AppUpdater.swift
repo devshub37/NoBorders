@@ -8,9 +8,9 @@ enum AppUpdater {
     static let releasesPageUrl = "https://github.com/devshub37/NoBorders/releases/latest"
 
     static var currentAppVersion: String {
-        let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.5.0")
+        let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.5.1")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return raw.isEmpty ? "0.5.0" : raw
+        return raw.isEmpty ? "0.5.1" : raw
     }
 
     static func stripLeadingV(_ raw: String) -> String {

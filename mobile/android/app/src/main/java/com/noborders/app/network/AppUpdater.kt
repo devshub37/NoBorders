@@ -186,7 +186,7 @@ internal class AppUpdater(
                 ?.removePrefix("v")
                 ?.removePrefix("V")
                 ?.takeIf { it.isNotBlank() }
-                ?: "0.5.0"
+                ?: "0.5.1"
             val verCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 info.longVersionCode
             } else {
@@ -195,7 +195,7 @@ internal class AppUpdater(
             }
             verName to verCode
         } catch (_: Exception) {
-            "0.5.0" to 500L
+            "0.5.1" to 501L
         }
     }
 
