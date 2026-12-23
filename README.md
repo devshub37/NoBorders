@@ -8,10 +8,10 @@
 
 [![Live Site](https://img.shields.io/badge/WEBSITE-noborders--beta.vercel.app-FDADCA?style=for-the-badge&labelColor=221409&logo=vercel&logoColor=A6FF80)](https://noborders-beta.vercel.app)
 [![Firebase Hosting](https://img.shields.io/badge/FIREBASE-noboders.web.app-F2BD78?style=for-the-badge&labelColor=221409&logo=firebase&logoColor=FFCA28)](https://noboders.web.app)
-[![macOS](https://img.shields.io/badge/macOS-.zip%20(417%20KB)-FFE1D9?style=for-the-badge&labelColor=221409&logo=apple&logoColor=FFFFFF)](https://github.com/devshub37/NoBorders/releases/latest/download/NoBorders-macOS.zip)
-[![Windows](https://img.shields.io/badge/Windows-.zip%20(32.1%20MB)-EC5D4F?style=for-the-badge&labelColor=221409&logo=windows&logoColor=FFFFFF)](https://github.com/devshub37/NoBorders/releases/latest/download/NoBorders-Windows.zip)
-[![Android](https://img.shields.io/badge/Android-.apk%20(9.9%20MB)-A6FF80?style=for-the-badge&labelColor=221409&logo=android&logoColor=A6FF80)](https://github.com/devshub37/NoBorders/releases/latest/download/NoBorders.apk)
-[![iOS](https://img.shields.io/badge/iPhone%20%26%20iPad-Safari%20%7C%20.ipa-C2AD9F?style=for-the-badge&labelColor=221409&logo=apple&logoColor=FFFFFF)](https://github.com/devshub37/NoBorders/releases/latest/download/NoBorders-iOS-Unsigned.ipa)
+[![macOS](https://img.shields.io/badge/macOS-.zip%20(25.6%20MB)-FFE1D9?style=for-the-badge&labelColor=221409&logo=apple&logoColor=FFFFFF)](https://github.com/devshub37/NoBorders/releases/latest/download/NoBorders-macOS.zip)
+[![Windows](https://img.shields.io/badge/Windows-.zip%20(32.4%20MB)-EC5D4F?style=for-the-badge&labelColor=221409&logo=windows&logoColor=FFFFFF)](https://github.com/devshub37/NoBorders/releases/latest/download/NoBorders-Windows.zip)
+[![Android](https://img.shields.io/badge/Android-.apk%20(94.2%20MB)-A6FF80?style=for-the-badge&labelColor=221409&logo=android&logoColor=A6FF80)](https://github.com/devshub37/NoBorders/releases/latest/download/NoBorders.apk)
+[![iOS](https://img.shields.io/badge/iPhone%20%26%20iPad-Safari%20%7C%20.ipa%20(974%20KB)-C2AD9F?style=for-the-badge&labelColor=221409&logo=apple&logoColor=FFFFFF)](https://github.com/devshub37/NoBorders/releases/latest/download/NoBorders-iOS-Unsigned.ipa)
 
 **Wirelessly browse, stream, and sync files and clipboard between Mac, Windows, Android, and iPhone — over Wi-Fi or hotspot.**
 
@@ -47,10 +47,22 @@
 
 | | |
 | :--- | :--- |
-| **Phone as a Drive** | Mounts your phone at `~/NoBorders Drives` in **Finder** on Mac or as a mapped drive in **File Explorer** on Windows. Drag, drop, and delete safely to Trash / Recycle Bin. |
+| **Phone as a Drive** | Mounts your phone at `~/NoBorders Drives` in **Finder** on Mac, as a mapped drive in **File Explorer** on Windows, or in the phone **Files** app. Drag, drop, and delete safely to Trash / Recycle Bin. |
+| **View Only Default & Access Control** | Every newly paired device starts **View Only** (`readonly: true`). Switch to Full Access or allow/block individual folders and files anytime via the expandable **`Access ▾`** dropdown. |
+| **Media Player & Streaming** | Built-in Media Player across macOS, Windows, Web, Android, and iOS with direct streaming and live **MKV → HLS** playback. |
 | **Shared Clipboard** | Two-way text and image copy-paste between Mac, Windows, Android, and iPhone with instant history. |
-| **Stay Connected** | Android keeps background transfers alive with the screen locked, resumes dropped uploads, and reconnects automatically. |
-| **Stream & Protect** | Watch desktop videos directly over Wi-Fi, pinch-zoom photos, toggle **View Only** for guests, and keep everything encrypted locally without cloud limits. |
+| **Upfront Permissions, Settings & Guide** | Requests expected folder permissions once up front, consolidates options with **Recently Used** shortcuts in **Settings**, and adds a compact **`?` Quick Guide** button next to Settings in every app. |
+| **Stronger Device Recognition** | Hardware/identity fingerprinting prevents duplicate copies of the same device in **Linked Devices**, with one-tap **Clear Offline** cleanup. |
+| **Stay Connected & Private** | Android keeps background transfers alive with the screen locked, resumes dropped uploads, and encrypts every LAN/Hotspot or Private Relay link with zero cloud storage. |
+
+---
+
+## What's New in `v0.5.x`
+
+- **Quick Guide (`?`)** button next to Settings in Web, macOS, Windows, Android, and iOS — shows how to connect, all connection modes, and every feature at a glance.
+- **View Only by default** across every platform with expandable per-folder/file **`Access ▾`** control and canonical `access_policy` schema (`docs/PROTOCOL.md`).
+- **Consolidated Settings & Recently Used** shortcuts, upfront folder permission prompts, and deduplicated **Linked Devices** with consistent card alignment across desktop and mobile.
+- **Clean modular architecture**: shared `noborders/hub/` backend with split routes, zero-bundler ES modules under `noborders/web/js/`, modular Windows/macOS/Android/iOS app layers, split website CSS (`website/css/`), dynamic website version hydration from `noborders-release.json`, and unified `scripts/bump_version.py` + `scripts/resolve_version.py` tooling.
 
 ---
 
@@ -115,12 +127,13 @@ NOBORDERS_REQUIRE_BROWSER_TEST=1 .venv/bin/pytest -v
 - `noborders/hub/` — Cross-platform Hub server (`server.py`, `routes/`), CLI (`cli.py`), WebDAV Finder/Explorer bridge (`webdav.py`), clipboard sync (`clipboard.py`), and relay tunnel client (`relay_client.py`)
 - `noborders/mac/` — Native SwiftUI macOS menu-bar app (`app/`) plus backward-compatible re-export shims (`noborders.mac.*` -> `noborders.hub.*`)
 - `noborders/phone/` — Active Termux / headless Python peer agent (`noborders-phone` / `python3 -m noborders.phone.agent`) & E2E test harness
-- `noborders/windows/` — Native Tkinter Windows desktop app (`app.py`)
-- `noborders/web/` — Browser dual-pane & mobile web workspace
+- `noborders/windows/` — Modular Tkinter Windows desktop app (`app.py`, `controller.py`, `theme.py`, `dialogs/`, `views/`)
+- `noborders/web/` — Zero-bundler ES module dual-pane & mobile web workspace (`app.js`, `js/`, `player.*`)
 - `noborders/relay/` & `deploy/` — Cross-network relay server, Dockerfile & Fly.io config
 - `docs/` — Wire & HTTP/WS protocol specification (`PROTOCOL.md`)
-- `mobile/android/` & `mobile/ios/` — Native Jetpack Compose Android app & SwiftUI iOS app
-- `website/` — Promotional website ([noborders-beta.vercel.app](https://noborders-beta.vercel.app) · [noboders.web.app](https://noboders.web.app))
+- `mobile/android/` & `mobile/ios/` — Native Jetpack Compose Android app & SwiftUI iOS app (mirrored `network/` + `ui/tabs/` + `ui/components/` structure)
+- `scripts/` — Build launchers, `bump_version.py`, `resolve_version.py`, and release manifest generator
+- `website/` — Promotional website with split CSS (`website/css/`) & dynamic version hydration ([noborders-beta.vercel.app](https://noborders-beta.vercel.app) · [noboders.web.app](https://noboders.web.app))
 - `firebase.json` & `.firebaserc` — Firebase Hosting deployment config (`noboders`)
 - `tests/` — Cryptography, API contract, LAN/relay E2E, WebDAV, TLS, Windows & headless Chromium website tests
 
