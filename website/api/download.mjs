@@ -86,6 +86,7 @@ function buildResponseHeaders(filename, meta, upstreamHeaders) {
     headers.set('Accept-Ranges', 'bytes');
   } else {
     headers.set('Content-Disposition', 'inline');
+    headers.set('Access-Control-Allow-Origin', '*');
   }
   headers.set('Cache-Control', meta.cacheControl);
   headers.set('X-Content-Type-Options', 'nosniff');

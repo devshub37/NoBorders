@@ -14,7 +14,6 @@ mobile/android/app/build/
 mobile/android/local.properties
 mobile/ios/*.xcodeproj/
 mobile/ios/build/
-noborders/mac/menubar/NoBordersMenu
 noborders/web/downloads/*.apk
 NoBorders.app/
 dist/

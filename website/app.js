@@ -1143,4 +1143,47 @@
       syncChapter(active);
     });
   }
+
+  // Dynamic release version hydration (skipped on localhost/127.0.0.1 unless opted in)
+  async function hydrateReleaseVersion() {
+    const versionEls = document.querySelectorAll('[data-nb-version]');
+    if (!versionEls.length) return;
+
+    const host = (window.location && window.location.hostname) || '';
+    const isLoopback = host === '127.0.0.1' || host === 'localhost' || host === '';
+    const params = new URLSearchParams(window.location ? window.location.search : '');
+    const customUrl = typeof window.__NB_RELEASE_URL__ === 'string' ? window.__NB_RELEASE_URL__.trim() : '';
+    const optIn = params.get('release_check') === '1' || Boolean(customUrl);
+    if (isLoopback && !optIn) return;
+
+    const releaseUrl = customUrl || '/downloads/noborders-release.json';
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 3500) : null;
+    try {
+      const resp = await fetch(releaseUrl, {
+        cache: 'no-store',
+        signal: controller ? controller.signal : undefined,
+      });
+      if (!resp.ok) return;
+      const data = await resp.json();
+      const rawVer = typeof data?.version === 'string'
+        ? data.version.trim().replace(/^[vV]+/, '')
+        : '';
+      if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(rawVer)) return;
+
+      versionEls.forEach((el) => {
+        const prefix = el.dataset.nbVersionPrefix ?? 'v';
+        const formatted = el.dataset.nbVersionUpper === '1'
+          ? `${prefix}${rawVer}`.toUpperCase()
+          : `${prefix}${rawVer}`;
+        el.textContent = formatted;
+      });
+    } catch {
+      // Preserve static fallback version text on timeout or offline errors
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  hydrateReleaseVersion();
 })();

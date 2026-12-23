@@ -1,0 +1,317 @@
+/* =========================================================
+   INTERACTION, CHARACTER & SECTION KEYFRAME ANIMATIONS
+   ========================================================= */
+
+/* 01 Pulse to confirm + 03 Crossfade icons w blur */
+.pill-btn.is-confirmed {
+  background: var(--lime) !important;
+  color: var(--forest) !important;
+  border-color: var(--espresso) !important;
+  animation: siteConfirmPulse 0.52s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes siteConfirmPulse {
+  0% { transform: scale(0.96); box-shadow: 0 0 0 0 rgba(166, 255, 128, 0.72); }
+  55% { transform: scale(1.03); box-shadow: 0 0 0 9px rgba(166, 255, 128, 0); }
+  100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(166, 255, 128, 0); }
+}
+
+.site-icon-swap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  animation: siteIconCrossfadeBlur 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes siteIconCrossfadeBlur {
+  0% { opacity: 0; transform: scale(0.76); filter: blur(4px); }
+  100% { opacity: 1; transform: scale(1); filter: blur(0); }
+}
+
+.site-check-svg path {
+  stroke-dasharray: 22;
+  stroke-dashoffset: 22;
+  animation: siteCheckDraw 0.26s 0.04s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes siteCheckDraw {
+  to { stroke-dashoffset: 0; }
+}
+
+body.site-fast-nav .install-panel.is-active,
+body.site-fast-nav .faq-item,
+body.site-fast-nav .faq-toggle,
+body.site-fast-nav .faq-a {
+  animation-duration: 0.01ms !important;
+  transition-duration: 0.01ms !important;
+}
+
+/* =========================================================
+   CHARACTER MICRO-ANIMATIONS
+   ========================================================= */
+.char-eyes {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: charBlink 4.6s steps(1, end) infinite;
+}
+
+.android-antennas {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: antennaWiggle 3.4s ease-in-out infinite;
+}
+
+.apple-leaf {
+  transform-box: fill-box;
+  transform-origin: left bottom;
+  animation: leafWiggle 3.2s ease-in-out infinite;
+}
+
+.stage-revealed .apple-body,
+.stage-revealed .apple-leaf,
+.footer-section .apple-body,
+.footer-section .apple-leaf {
+  stroke: rgba(248, 245, 240, 0.45);
+  stroke-width: 6;
+  stroke-linejoin: round;
+}
+
+.stage-revealed .char-apple,
+.footer-flyers .char-sway {
+  filter: drop-shadow(0 0 12px rgba(255, 255, 255, 0.14)) drop-shadow(0 14px 24px rgba(0, 0, 0, 0.48));
+}
+
+@keyframes leafWiggle {
+  0%, 100% { transform: rotate(0deg); }
+  35% { transform: rotate(8deg); }
+  70% { transform: rotate(-5deg); }
+}
+
+.char-float {
+  animation: heroFloatA 4.8s ease-in-out infinite;
+}
+
+.char-float-alt {
+  animation: heroFloatB 4.8s ease-in-out infinite;
+}
+
+.char-sway {
+  transform-origin: 50% 90%;
+  animation: gentleSway 4.2s ease-in-out infinite;
+}
+
+.char-sway-alt {
+  transform-origin: 50% 90%;
+  animation: gentleSway 4.2s ease-in-out 0.8s infinite reverse;
+}
+
+.char-breathe {
+  animation: charBreathe 3.2s ease-in-out infinite;
+}
+
+.char-breathe-delay {
+  animation: charBreathe 3.2s ease-in-out 0.5s infinite;
+}
+
+@keyframes charBlink {
+  0%, 92%, 100% { transform: scaleY(1); }
+  95%, 97% { transform: scaleY(0.1); }
+}
+
+@keyframes antennaWiggle {
+  0%, 100% { transform: rotate(0deg); }
+  25% { transform: rotate(-2.5deg); }
+  75% { transform: rotate(2.5deg); }
+}
+
+@keyframes heroFloatA {
+  0%, 100% { transform: translateY(0) rotate(-2deg); }
+  50% { transform: translateY(-10px) rotate(2deg); }
+}
+
+@keyframes heroFloatB {
+  0%, 100% { transform: translateY(-4px) rotate(2deg); }
+  50% { transform: translateY(8px) rotate(-2deg); }
+}
+
+@keyframes gentleSway {
+  0%, 100% { transform: rotate(-1.5deg); }
+  50% { transform: rotate(1.5deg); }
+}
+
+@keyframes charBreathe {
+  0%, 100% { transform: scaleY(1) translateY(0); }
+  50% { transform: scaleY(1.04) translateY(-3px); }
+}
+
+/* =========================================================
+   BRIDGE BEAM, MARQUEE, WHEEL & SEAL ANIMATIONS
+   ========================================================= */
+.beam-dash {
+  stroke-dashoffset: 0;
+  animation: dashFlow 1.8s linear infinite;
+}
+
+.beam-dash-rev {
+  stroke-dashoffset: 0;
+  animation: dashFlowRev 1.8s linear infinite;
+}
+
+.flying-folder {
+  animation: folderHop 2.6s ease-in-out infinite;
+}
+
+@keyframes dashFlow {
+  to { stroke-dashoffset: -34; }
+}
+
+@keyframes dashFlowRev {
+  to { stroke-dashoffset: 34; }
+}
+
+@keyframes folderHop {
+  0%, 100% { transform: translate(65px, 46px) rotate(-6deg); }
+  50% { transform: translate(195px, 46px) rotate(6deg); }
+}
+
+.marquee-left { animation: tickerLeft 28s linear infinite; }
+.marquee-right { animation: tickerRight 32s linear infinite; }
+
+@keyframes tickerLeft {
+  from { transform: translateX(0); }
+  to { transform: translateX(-50%); }
+}
+
+@keyframes tickerRight {
+  from { transform: translateX(-50%); }
+  to { transform: translateX(0); }
+}
+
+.gate-choice:hover .choice-arrow-down { animation: arrowDown 0.7s ease-in-out infinite; }
+.gate-choice:hover .choice-arrow-right { animation: arrowRight 0.7s ease-in-out infinite; }
+
+@keyframes arrowDown {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(6px); }
+}
+
+@keyframes arrowRight {
+  0%, 100% { transform: translateX(0); }
+  50% { transform: translateX(6px); }
+}
+
+/* 05 Reveal with masks */
+.gate-response:not([hidden]) {
+  animation: siteMaskRevealDown 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.install-panel.is-active {
+  animation: siteMaskRevealDown 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.faq-toggle.is-swapping {
+  animation: siteIconCrossfadeBlur 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.faq-item.is-open .faq-a:not([hidden]) {
+  animation: siteMaskRevealDown 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes siteMaskRevealDown {
+  0% { opacity: 0.4; clip-path: inset(0 0 100% 0 round 24px); transform: translateY(-6px); }
+  100% { opacity: 1; clip-path: inset(0 0 0 0 round 24px); transform: translateY(0); }
+}
+
+.mini-qr-grid span {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  background: var(--ivory);
+  animation: qrPulse 2s ease-in-out infinite;
+}
+
+.mini-qr-grid span:nth-child(3n) { background: var(--lime); animation-delay: 0.4s; }
+.mini-qr-grid span:nth-child(2n) { animation-delay: 0.8s; }
+
+@keyframes qrPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+.scan-laser {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--coral);
+  box-shadow: 0 0 8px var(--coral);
+  animation: scanSweep 1.8s ease-in-out infinite;
+}
+
+@keyframes scanSweep {
+  0%, 100% { top: 3px; }
+  50% { top: 26px; }
+}
+
+.mini-os-pair {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  animation: charBob 2.2s ease-in-out infinite;
+}
+
+@keyframes charBob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-4px); }
+}
+
+.mini-bars span {
+  width: 6px;
+  border-radius: 3px;
+  background: var(--lime);
+  animation: barDance 1.1s ease-in-out infinite;
+}
+
+.mini-bars span:nth-child(2) { animation-delay: 0.15s; background: var(--pink); }
+.mini-bars span:nth-child(3) { animation-delay: 0.3s; }
+.mini-bars span:nth-child(4) { animation-delay: 0.45s; background: var(--apricot); }
+.mini-bars span:nth-child(5) { animation-delay: 0.6s; }
+.mini-bars span:nth-child(6) { animation-delay: 0.75s; background: var(--pink); }
+
+@keyframes barDance {
+  0%, 100% { height: 8px; }
+  50% { height: 24px; }
+}
+
+.faq-seal {
+  width: clamp(110px, 14vw, 175px);
+  height: auto;
+  animation: spinLinear 18s linear infinite;
+  flex-shrink: 0;
+}
+
+@keyframes spinLinear {
+  to { transform: rotate(360deg); }
+}
+
+.t-letter {
+  display: inline-block;
+  transform: translateY(-48px) rotate(var(--r));
+  opacity: 0.2;
+  transition: transform 0.7s cubic-bezier(0.22, 1, 0.36, 1) var(--d), opacity 0.5s ease var(--d);
+}
+
+.tumbling-word.is-in .t-letter {
+  transform: translateY(0) rotate(calc(var(--r) * 0.16));
+  opacity: 1;
+}
+
+.footer-flyers {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin-bottom: -10px;
+  animation: heroFloatA 4.6s ease-in-out infinite;
+}

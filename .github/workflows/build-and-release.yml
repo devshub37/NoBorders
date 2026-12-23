@@ -86,11 +86,14 @@ jobs:
 
           while IFS= read -r file; do
             case "$file" in
-              .github/workflows/*)
+              .github/workflows/*|scripts/resolve_version.py)
                 RUN_PYTHON=true; RUN_WINDOWS=true; RUN_ANDROID=true; RUN_APPLE=true
                 ;;
               mobile/android/*)
                 RUN_ANDROID=true
+                ;;
+              noborders/mac/app/make_icon.py)
+                RUN_WINDOWS=true; RUN_APPLE=true
                 ;;
               mobile/ios/*|noborders/mac/app/*|scripts/build-mac-app.sh|scripts/hub_entry.py)
                 RUN_APPLE=true
@@ -98,7 +101,7 @@ jobs:
               scripts/windows_entry.py|scripts/make_win_version_info.py|noborders/windows/*)
                 RUN_WINDOWS=true; RUN_PYTHON=true
                 ;;
-              noborders/core/*|noborders/mac/*|noborders/web/*|pyproject.toml)
+              noborders/core/*|noborders/hub/*|noborders/mac/*|noborders/web/*|pyproject.toml)
                 RUN_PYTHON=true; RUN_WINDOWS=true; RUN_APPLE=true
                 ;;
               noborders/*|tests/*|website/*|scripts/*)
@@ -158,31 +161,7 @@ jobs:
           pytest -v --ignore=tests/test_website.py
       - name: Resolve release version
         shell: bash
-        env:
-          CI_REF: ${{ github.ref }}
-          CI_REF_NAME: ${{ github.ref_name }}
-        run: |
-          python - <<'PY'
-          import os, pathlib, re
-          ref = os.environ.get("CI_REF", "")
-          ref_name = os.environ.get("CI_REF_NAME", "")
-          ver = ref_name.strip().lstrip("vV") if ref.startswith("refs/tags/v") else ""
-          if not ver:
-              m = re.search(r'^version\s*=\s*"([^"]+)"', pathlib.Path("pyproject.toml").read_text(encoding="utf-8"), re.M)
-              ver = m.group(1).strip() if m else "0.3.0"
-          core = ver.split("-", 1)[0]
-          nums = []
-          for part in core.split("."):
-              m = re.match(r"(\d+)", part.strip())
-              nums.append(int(m.group(1)) if m else 0)
-          while len(nums) < 3:
-              nums.append(0)
-          code = max(4, nums[0] * 10000 + nums[1] * 100 + nums[2])
-          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8", newline="\n") as fh:
-              fh.write(f"NOBORDERS_VERSION_NAME={ver}\n")
-              fh.write(f"NOBORDERS_VERSION_CODE={code}\n")
-          print(f"Resolved Windows version: {ver} (code={code})")
-          PY
+        run: python scripts/resolve_version.py --ref "${{ github.ref }}" --ref-name "${{ github.ref_name }}"
       - name: Build NoBorders Windows bundle
         shell: cmd
         run: |
@@ -235,31 +214,12 @@ jobs:
             fi
           fi
       - name: Resolve release version
-        env:
-          CI_REF: ${{ github.ref }}
-          CI_REF_NAME: ${{ github.ref_name }}
         run: |
-          python3 - <<'PY'
-          import os, pathlib, re
-          ref = os.environ.get("CI_REF", "")
-          ref_name = os.environ.get("CI_REF_NAME", "")
-          ver = ref_name.strip().lstrip("vV") if ref.startswith("refs/tags/v") else ""
-          if not ver:
-              m = re.search(r'^version\s*=\s*"([^"]+)"', pathlib.Path("pyproject.toml").read_text(encoding="utf-8"), re.M)
-              ver = m.group(1).strip() if m else "0.3.0"
-          core = ver.split("-", 1)[0]
-          nums = []
-          for part in core.split("."):
-              m = re.match(r"(\d+)", part.strip())
-              nums.append(int(m.group(1)) if m else 0)
-          while len(nums) < 3:
-              nums.append(0)
-          code = max(4, nums[0] * 10000 + nums[1] * 100 + nums[2])
-          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8", newline="\n") as fh:
-              fh.write(f"NOBORDERS_VERSION_NAME={ver}\n")
-              fh.write(f"NOBORDERS_VERSION_CODE={code}\n")
-          print(f"Resolved Android version: {ver} (code={code})")
-          PY
+          if command -v python >/dev/null 2>&1; then
+            python scripts/resolve_version.py --ref "${{ github.ref }}" --ref-name "${{ github.ref_name }}"
+          else
+            python3 scripts/resolve_version.py --ref "${{ github.ref }}" --ref-name "${{ github.ref_name }}"
+          fi
       - name: Build Android APK
         working-directory: mobile/android
         env:
@@ -323,32 +283,7 @@ jobs:
           key: pip-macos-${{ hashFiles('pyproject.toml') }}
           restore-keys: pip-macos-
       - name: Resolve release version
-        env:
-          CI_REF: ${{ github.ref }}
-          CI_REF_NAME: ${{ github.ref_name }}
-        run: |
-          python - <<'PY'
-          import os, pathlib, re
-          ref = os.environ.get("CI_REF", "")
-          ref_name = os.environ.get("CI_REF_NAME", "")
-          ver = ref_name.strip().lstrip("vV") if ref.startswith("refs/tags/v") else ""
-          if not ver:
-              m = re.search(r'^version\s*=\s*"([^"]+)"', pathlib.Path("pyproject.toml").read_text(encoding="utf-8"), re.M)
-              ver = m.group(1).strip() if m else "0.3.0"
-          core = ver.split("-", 1)[0]
-          nums = []
-          for part in core.split("."):
-              m = re.match(r"(\d+)", part.strip())
-              nums.append(int(m.group(1)) if m else 0)
-          while len(nums) < 3:
-              nums.append(0)
-          code = max(4, nums[0] * 10000 + nums[1] * 100 + nums[2])
-          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8", newline="\n") as fh:
-              fh.write(f"NOBORDERS_VERSION_NAME={ver}\n")
-              fh.write(f"NOBORDERS_VERSION_CODE={code}\n")
-              fh.write(f"NOBORDERS_BUNDLE_VERSION={code}\n")
-          print(f"Resolved Apple version: {ver} (bundle/code={code})")
-          PY
+        run: python scripts/resolve_version.py --ref "${{ github.ref }}" --ref-name "${{ github.ref_name }}"
       - name: Install macOS Hub build dependencies
         run: pip install --prefer-binary . pyinstaller
       - name: Build NoBorders.app
@@ -403,31 +338,7 @@ jobs:
       - name: Install manifest dependencies
         run: pip install --prefer-binary .
       - name: Resolve release version
-        env:
-          CI_REF: ${{ github.ref }}
-          CI_REF_NAME: ${{ github.ref_name }}
-        run: |
-          python - <<'PY'
-          import os, pathlib, re
-          ref = os.environ.get("CI_REF", "")
-          ref_name = os.environ.get("CI_REF_NAME", "")
-          ver = ref_name.strip().lstrip("vV") if ref.startswith("refs/tags/v") else ""
-          if not ver:
-              m = re.search(r'^version\s*=\s*"([^"]+)"', pathlib.Path("pyproject.toml").read_text(encoding="utf-8"), re.M)
-              ver = m.group(1).strip() if m else "0.3.0"
-          core = ver.split("-", 1)[0]
-          nums = []
-          for part in core.split("."):
-              m = re.match(r"(\d+)", part.strip())
-              nums.append(int(m.group(1)) if m else 0)
-          while len(nums) < 3:
-              nums.append(0)
-          code = max(4, nums[0] * 10000 + nums[1] * 100 + nums[2])
-          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8", newline="\n") as fh:
-              fh.write(f"NOBORDERS_VERSION_NAME={ver}\n")
-              fh.write(f"NOBORDERS_VERSION_CODE={code}\n")
-          print(f"Resolved release version: {ver} (code={code})")
-          PY
+        run: python scripts/resolve_version.py --ref "${{ github.ref }}" --ref-name "${{ github.ref_name }}"
       - uses: actions/download-artifact@v4
         with:
           path: artifacts

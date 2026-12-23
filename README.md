@@ -112,13 +112,16 @@ NOBORDERS_REQUIRE_BROWSER_TEST=1 .venv/bin/pytest -v
 ### Repository Structure
 
 - `noborders/core/` — Config, ECDH P-256 / AES-256-GCM crypto, pairing store, sandboxed file ops & Trash/Recycle Bin, pipelined RPC, discovery
-- `noborders/mac/` — Cross-platform hub server, WebDAV Finder/Explorer bridge, clipboard sync, native SwiftUI macOS app (`app/`), menu bar (`menubar/`)
+- `noborders/hub/` — Cross-platform Hub server (`server.py`, `routes/`), CLI (`cli.py`), WebDAV Finder/Explorer bridge (`webdav.py`), clipboard sync (`clipboard.py`), and relay tunnel client (`relay_client.py`)
+- `noborders/mac/` — Native SwiftUI macOS menu-bar app (`app/`) plus backward-compatible re-export shims (`noborders.mac.*` -> `noborders.hub.*`)
+- `noborders/phone/` — Active Termux / headless Python peer agent (`noborders-phone` / `python3 -m noborders.phone.agent`) & E2E test harness
 - `noborders/windows/` — Native Tkinter Windows desktop app (`app.py`)
 - `noborders/web/` — Browser dual-pane & mobile web workspace
 - `noborders/relay/` & `deploy/` — Cross-network relay server, Dockerfile & Fly.io config
+- `docs/` — Wire & HTTP/WS protocol specification (`PROTOCOL.md`)
 - `mobile/android/` & `mobile/ios/` — Native Jetpack Compose Android app & SwiftUI iOS app
 - `website/` — Promotional website ([noborders-beta.vercel.app](https://noborders-beta.vercel.app) · [noboders.web.app](https://noboders.web.app))
 - `firebase.json` & `.firebaserc` — Firebase Hosting deployment config (`noboders`)
-- `tests/` — Cryptography, LAN/relay E2E, WebDAV, TLS, Windows & headless Chromium website tests
+- `tests/` — Cryptography, API contract, LAN/relay E2E, WebDAV, TLS, Windows & headless Chromium website tests
 
 </details>

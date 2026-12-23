@@ -10,7 +10,7 @@ if not getattr(sys, "frozen", False):
     if _root not in sys.path:
         sys.path.insert(0, _root)
 
-from noborders.mac.cli import main  # noqa: E402
+from noborders.hub.cli import main  # noqa: E402
 
 if __name__ == "__main__":
     main()

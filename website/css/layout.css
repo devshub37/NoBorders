@@ -1,0 +1,416 @@
+/* =========================================================
+   PILL BUTTONS, FLOATING NAV, MENU DRAWER & TOAST
+   ========================================================= */
+.pill-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  border: 2px solid transparent;
+  border-radius: 999px;
+  padding: 11px 22px;
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  word-spacing: max(0.16em, 2px);
+  text-transform: uppercase;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.18s ease, color 0.18s ease, border-color 0.18s ease;
+}
+
+.pill-btn:hover {
+  transform: translateY(-2px);
+}
+
+.pill-btn:active {
+  transform: scale(0.97);
+}
+
+.pill-btn:focus-visible,
+a:focus-visible,
+button:focus-visible {
+  outline: 3px solid var(--lime);
+  outline-offset: 3px;
+}
+
+.pill-lg {
+  padding: 14px 28px;
+  font-size: 15px;
+}
+
+.pill-hero {
+  padding: 13px 24px;
+  font-size: 14.5px;
+  box-shadow: 0 8px 24px rgba(17, 15, 13, 0.28);
+}
+
+.pill-lime {
+  background: var(--lime);
+  color: var(--forest);
+}
+
+.pill-lime:hover {
+  background: var(--pink);
+  color: var(--espresso);
+}
+
+.pill-coral {
+  background: var(--coral);
+  color: var(--espresso);
+}
+
+.pill-coral:hover {
+  background: var(--pink);
+  color: var(--espresso);
+}
+
+.pill-pink {
+  background: var(--pink);
+  color: var(--espresso);
+}
+
+.pill-pink:hover {
+  background: var(--lime);
+  color: var(--forest);
+}
+
+.pill-dark {
+  background: var(--espresso);
+  color: var(--ivory);
+}
+
+.pill-dark:hover {
+  background: var(--forest);
+  color: var(--lime);
+}
+
+.pill-outline {
+  background: rgba(255, 255, 255, 0.56);
+  color: var(--espresso);
+  border-color: rgba(34, 20, 9, 0.32);
+}
+
+.pill-outline:hover {
+  background: var(--espresso);
+  color: var(--ivory);
+  border-color: var(--espresso);
+}
+
+.pill-github {
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--nav-ink);
+  border-color: rgba(255, 255, 255, 0.24);
+  padding: 8px 14px;
+  font-size: 12.5px;
+}
+
+.pill-github:hover {
+  background: var(--ivory);
+  color: var(--espresso);
+  border-color: var(--ivory);
+}
+
+.gh-icon {
+  filter: invert(1);
+  transition: filter 0.18s ease;
+}
+
+.pill-github:hover .gh-icon,
+.nav-pill.is-light .pill-github .gh-icon {
+  filter: none;
+}
+
+.nav-pill.is-light .pill-github {
+  background: rgba(34, 20, 9, 0.08);
+  border-color: rgba(34, 20, 9, 0.22);
+}
+
+.nav-pill.is-light .pill-github:hover {
+  background: var(--espresso);
+  color: var(--ivory);
+}
+
+.nav-pill.is-light .pill-github:hover .gh-icon {
+  filter: invert(1);
+}
+
+/* =========================================================
+   FLOATING TOP NAVIGATION
+   ========================================================= */
+.top-nav {
+  position: fixed;
+  top: 14px;
+  left: 0;
+  right: 0;
+  z-index: 80;
+  display: flex;
+  justify-content: center;
+  padding-inline: 20px;
+  pointer-events: none;
+}
+
+.nav-pill {
+  pointer-events: auto;
+  width: min(100%, 1240px);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 7px 9px 7px 16px;
+  border-radius: 999px;
+  background: var(--nav-bg);
+  color: var(--nav-ink);
+  border: 1px solid var(--nav-border);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 10px 30px rgba(17, 15, 13, 0.22);
+  transition: width 0.55s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.28s ease, color 0.28s ease, border-color 0.28s ease;
+}
+
+.nav-pill.is-compact {
+  width: min(100%, 1040px);
+  gap: 14px;
+}
+
+.nav-pill.is-compact .nav-links {
+  gap: 16px;
+}
+
+.nav-pill.is-light {
+  --nav-bg: rgba(248, 245, 240, 0.92);
+  --nav-ink: #221409;
+  --nav-border: rgba(34, 20, 9, 0.2);
+}
+
+.nav-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 900;
+  font-size: 15px;
+  letter-spacing: 0.05em;
+}
+
+.nb-mark {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.nav-links {
+  display: flex;
+  align-items: center;
+  gap: 22px;
+}
+
+.nav-link {
+  font-size: 13.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  opacity: 0.92;
+  transition: opacity 0.15s ease, transform 0.15s ease;
+}
+
+.nav-link:hover {
+  opacity: 1;
+  transform: translateY(-1px);
+}
+
+.nav-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.nav-dl-btn {
+  padding: 8px 15px;
+  font-size: 12.5px;
+}
+
+.menu-trigger {
+  padding: 8px 16px;
+  font-size: 12.5px;
+}
+
+.menu-bars {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.menu-bars span {
+  display: block;
+  width: 14px;
+  height: 2px;
+  background: currentColor;
+  border-radius: 2px;
+}
+
+/* =========================================================
+   FULL-SCREEN PINK MENU DRAWER
+   ========================================================= */
+.menu-drawer {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: var(--pink);
+  color: var(--espresso);
+  padding: 28px clamp(20px, 4vw, 60px) 44px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  opacity: 0;
+  pointer-events: none;
+  clip-path: circle(0% at var(--drawer-ox, 92%) var(--drawer-oy, 36px));
+  transition:
+    clip-path 0.38s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.24s ease;
+}
+
+.menu-drawer.is-open {
+  opacity: 1;
+  pointer-events: auto;
+  clip-path: circle(150% at var(--drawer-ox, 92%) var(--drawer-oy, 36px));
+}
+
+body.has-drawer .nav-pill {
+  opacity: 0.35;
+  transform: scale(0.96);
+  filter: blur(2px);
+}
+
+.menu-drawer-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.drawer-brand {
+  font-weight: 900;
+  font-size: 15px;
+  letter-spacing: 0.06em;
+}
+
+.menu-drawer-grid {
+  display: grid;
+  grid-template-columns: 1.15fr 0.85fr;
+  gap: 44px;
+  align-items: center;
+  margin-block: auto;
+}
+
+.menu-big-links {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.drawer-big-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--espresso);
+  color: var(--pink);
+  border-radius: 24px;
+  padding: clamp(14px, 2vw, 22px) clamp(18px, 2.4vw, 28px);
+  font-size: clamp(15px, 2vw, 26px);
+  font-weight: 900;
+  letter-spacing: 0em;
+  word-spacing: max(0.16em, 2px);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.2s ease, color 0.2s ease;
+}
+
+.drawer-big-pill:hover {
+  background: var(--lime);
+  color: var(--forest);
+  transform: translateX(8px);
+}
+
+.menu-drawer-side {
+  background: rgba(255, 255, 255, 0.65);
+  border: 2px solid var(--espresso);
+  border-radius: 28px;
+  padding: 32px;
+}
+
+.drawer-duo {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  margin-bottom: 22px;
+}
+
+.os-tile-row {
+  display: flex;
+  gap: 8px;
+}
+
+.os-badge-tile {
+  width: 52px;
+  height: 52px;
+  border-radius: 14px;
+  background: #FFFFFF;
+  border: 2px solid var(--espresso);
+  display: grid;
+  place-items: center;
+}
+
+.drawer-link-arrow {
+  font-size: 26px;
+  font-weight: 900;
+  color: var(--coral);
+}
+
+.drawer-tagline {
+  font-size: 17px;
+  line-height: 1.6;
+  font-weight: 600;
+  margin: 0 0 20px;
+}
+
+.drawer-sub-links {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.drawer-sub-links a {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+/* =========================================================
+   TOAST NOTIFICATION
+   ========================================================= */
+.toast {
+  position: fixed;
+  bottom: 22px;
+  left: 50%;
+  transform: translate(-50%, 16px);
+  background: var(--lime);
+  color: var(--forest);
+  border: 2px solid var(--espresso);
+  border-radius: 999px;
+  padding: 10px 20px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  opacity: 0;
+  clip-path: inset(100% 0 0 0 round 999px);
+  pointer-events: none;
+  z-index: 200;
+  transition: opacity 0.18s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), clip-path 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.toast.is-visible {
+  opacity: 1;
+  clip-path: inset(0 0 0 0 round 999px);
+  transform: translate(-50%, 0);
+}

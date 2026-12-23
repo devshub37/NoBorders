@@ -17,7 +17,15 @@ def _read_version() -> tuple[str, tuple[int, int, int, int]]:
             if m:
                 raw = m.group(1).strip()
     if not raw:
-        raw = "0.3.7"
+        init_py = Path(__file__).resolve().parent.parent / "noborders" / "__init__.py"
+        if init_py.exists():
+            m = re.search(r'^__version__\s*=\s*"([^"]+)"', init_py.read_text(encoding="utf-8"), re.M)
+            if m:
+                raw = m.group(1).strip().lstrip("vV")
+    if not raw:
+        raise ValueError(
+            "Could not resolve NoBorders version from NOBORDERS_VERSION_NAME, pyproject.toml, or noborders/__init__.py"
+        )
     core = raw.split("-", 1)[0]
     nums: list[int] = []
     for part in core.split("."):

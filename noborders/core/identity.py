@@ -201,14 +201,17 @@ class PairedPeer:
         return b64d(self.shared_key_b64)
 
     def access_policy_dict(self) -> dict[str, Any]:
+        """Return the canonical access_policy object (View Only readonly=True by default)."""
         return {
-            "readonly": self.readonly,
+            "readonly": bool(self.readonly),
             "allowed_roots": list(self.allowed_roots) if self.allowed_roots is not None else None,
             "allowed_paths": list(self.allowed_paths) if self.allowed_paths is not None else None,
             "denied_paths": list(self.denied_paths),
         }
 
     def public_dict(self) -> dict:
+        """Serialize peer metadata with canonical `access_policy` and deprecated flat aliases."""
+        policy = self.access_policy_dict()
         return {
             "peer_id": self.peer_id,
             "name": self.name,
@@ -218,16 +221,17 @@ class PairedPeer:
             "last_seen": self.last_seen,
             "last_transport": self.last_transport,
             "revoked": self.revoked,
-            "readonly": self.readonly,
             "hardware_id": self.hardware_id,
             "device_model": self.device_model,
             "client_type": self.client_type,
             "last_ip": self.last_ip,
             "aliases": list(self.aliases),
-            "allowed_roots": list(self.allowed_roots) if self.allowed_roots is not None else None,
-            "allowed_paths": list(self.allowed_paths) if self.allowed_paths is not None else None,
-            "denied_paths": list(self.denied_paths),
-            "access_policy": self.access_policy_dict(),
+            "access_policy": policy,
+            # Deprecated top-level compatibility aliases (prefer `access_policy`):
+            "readonly": policy["readonly"],
+            "allowed_roots": list(policy["allowed_roots"]) if policy["allowed_roots"] is not None else None,
+            "allowed_paths": list(policy["allowed_paths"]) if policy["allowed_paths"] is not None else None,
+            "denied_paths": list(policy["denied_paths"]),
         }
 
 
@@ -312,11 +316,19 @@ class PairStore:
         for pid, item in raw.items():
             if not isinstance(item, dict):
                 continue
+            nested_pol = item.get("access_policy") if isinstance(item.get("access_policy"), dict) else {}
             filtered = {k: v for k, v in item.items() if k in _PEER_FIELD_NAMES}
             filtered.setdefault("peer_id", pid)
             filtered.setdefault("name", "Phone")
             filtered.setdefault("platform", "unknown")
             filtered.setdefault("token_hash", "")
+            for key in ("readonly", "allowed_roots", "allowed_paths", "denied_paths"):
+                if key not in filtered and key in nested_pol:
+                    filtered[key] = nested_pol[key]
+            if "readonly" not in filtered:
+                filtered["readonly"] = True
+            else:
+                filtered["readonly"] = bool(filtered["readonly"])
             if not isinstance(filtered.get("known_ips"), list):
                 filtered["known_ips"] = []
             if not isinstance(filtered.get("aliases"), list):

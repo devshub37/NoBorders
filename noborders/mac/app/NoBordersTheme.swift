@@ -19,6 +19,15 @@ enum NBTheme {
     static let danger = Color(red: 155 / 255, green: 44 / 255, blue: 44 / 255)
     static let dangerBg = Color(red: 155 / 255, green: 44 / 255, blue: 44 / 255, opacity: 0.09)
     static let ok = Color(red: 45 / 255, green: 106 / 255, blue: 79 / 255)
+
+    // Canonical shared UI spacing tokens (SPEC §3.4)
+    static let cardCornerRadius: CGFloat = 14
+    static let linkedDeviceCornerRadius: CGFloat = 12
+    static let linkedDevicePadding: CGFloat = 12
+    static let linkedDeviceGap: CGFloat = 8
+    static let settingsSectionSpacing: CGFloat = 14
+    static let accessTreeIndent: CGFloat = 16
+    static let accessTreeRowMinHeight: CGFloat = 36
 }
 
 struct NBCard<Content: View>: View {
@@ -34,11 +43,28 @@ struct NBCard<Content: View>: View {
         content
             .padding(padding)
             .background(NBTheme.white)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: NBTheme.cardCornerRadius, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                RoundedRectangle(cornerRadius: NBTheme.cardCornerRadius, style: .continuous)
                     .stroke(NBTheme.border, lineWidth: 1)
             )
+    }
+}
+
+/// Shared SettingsCard primitive (SPEC §3.4): white card, 14pt radius, 1px #E4DDD3 border, 14–16pt padding.
+struct SettingsCard<Content: View>: View {
+    let padding: CGFloat
+    @ViewBuilder let content: Content
+
+    init(padding: CGFloat = 14, @ViewBuilder content: () -> Content) {
+        self.padding = padding
+        self.content = content()
+    }
+
+    var body: some View {
+        NBCard(padding: padding) {
+            content
+        }
     }
 }
 
@@ -47,12 +73,23 @@ struct NBBadgePill: View {
     let fg: Color
     let bg: Color
     let borderColor: Color
+    let horizontalPadding: CGFloat
+    let verticalPadding: CGFloat
 
-    init(_ text: String, fg: Color = NBTheme.brown, bg: Color = NBTheme.brownSoft, border: Color = Color.clear) {
+    init(
+        _ text: String,
+        fg: Color = NBTheme.brown,
+        bg: Color = NBTheme.brownSoft,
+        border: Color = Color.clear,
+        horizontalPadding: CGFloat = 9,
+        verticalPadding: CGFloat = 3.5
+    ) {
         self.text = text
         self.fg = fg
         self.bg = bg
         self.borderColor = border
+        self.horizontalPadding = horizontalPadding
+        self.verticalPadding = verticalPadding
     }
 
     var body: some View {
@@ -61,11 +98,25 @@ struct NBBadgePill: View {
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
             .foregroundStyle(fg)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 3.5)
+            .padding(.horizontal, horizontalPadding)
+            .padding(.vertical, verticalPadding)
             .background(bg)
             .clipShape(Capsule())
             .overlay(Capsule().stroke(borderColor, lineWidth: 1))
+    }
+}
+
+/// Shared ViewOnlyBadge primitive (SPEC §3.4): compact "View Only" capsule, 8x3 padding, brown-soft bg + border.
+struct ViewOnlyBadge: View {
+    var body: some View {
+        NBBadgePill(
+            "View Only",
+            fg: NBTheme.brown,
+            bg: NBTheme.brownSoft,
+            border: NBTheme.brown.opacity(0.28),
+            horizontalPadding: 8,
+            verticalPadding: 3
+        )
     }
 }
 
@@ -149,6 +200,46 @@ struct NBActionButtonStyle: ButtonStyle {
         case .outline: return NBTheme.border
         case .subtleDark: return Color(red: 56 / 255, green: 47 / 255, blue: 39 / 255)
         case .danger: return Color(red: 155 / 255, green: 44 / 255, blue: 44 / 255, opacity: 0.28)
+        }
+    }
+}
+
+/// Shared CompactActionButton primitive (SPEC §3.4).
+struct CompactActionButton<Label: View>: View {
+    let variant: NBActionButtonStyle.Variant
+    var compact: Bool = true
+    let action: () -> Void
+    @ViewBuilder let label: Label
+
+    init(
+        variant: NBActionButtonStyle.Variant = .outline,
+        compact: Bool = true,
+        action: @escaping () -> Void,
+        @ViewBuilder label: () -> Label
+    ) {
+        self.variant = variant
+        self.compact = compact
+        self.action = action
+        self.label = label()
+    }
+
+    var body: some View {
+        Button(action: action) {
+            label
+        }
+        .buttonStyle(NBActionButtonStyle(variant: variant, compact: compact))
+    }
+}
+
+extension CompactActionButton where Label == Text {
+    init(
+        _ title: String,
+        variant: NBActionButtonStyle.Variant = .outline,
+        compact: Bool = true,
+        action: @escaping () -> Void
+    ) {
+        self.init(variant: variant, compact: compact, action: action) {
+            Text(title)
         }
     }
 }

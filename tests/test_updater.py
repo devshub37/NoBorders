@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import importlib.util
 import io
+import json
 import os
+import sys
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -67,26 +70,26 @@ async def _start_ephemeral_server(routes: dict[str, tuple[int, Any, str]]) -> tu
 
 
 def test_version_parsing_comparison_and_android_code():
-    assert parse_version_tuple("v0.3.0") == ((0, 3, 0), "")
+    assert parse_version_tuple("v1.0.0") == ((1, 0, 0), "")
     assert parse_version_tuple("V1.2.3-beta.1") == ((1, 2, 3), "beta.1")
     assert parse_version_tuple("0.10") == ((0, 10, 0), "")
     assert parse_version_tuple("") == ((0,), "")
 
     # Multi-digit minor/patch comparison
-    assert is_newer_version("0.3.9", "0.10.0") is True
-    assert is_newer_version("0.10.0", "0.3.9") is False
-    assert is_newer_version("0.3.0", "v0.3.1") is True
-    assert is_newer_version("0.3.0", "0.3.0") is False
-    assert is_newer_version("0.4.0", "0.3.9") is False
+    assert is_newer_version("1.0.9", "1.10.0") is True
+    assert is_newer_version("1.10.0", "1.0.9") is False
+    assert is_newer_version("1.0.0", "v1.0.1") is True
+    assert is_newer_version("1.0.0", "1.0.0") is False
+    assert is_newer_version("1.1.0", "1.0.9") is False
 
     # Prerelease vs stable ordering
-    assert is_newer_version("0.4.0-rc1", "0.4.0") is True
-    assert is_newer_version("0.4.0", "0.4.0-rc1") is False
-    assert is_newer_version("0.4.0-alpha", "0.4.0-beta") is True
-    assert is_newer_version("0.3.9", "0.4.0-rc1") is True
+    assert is_newer_version("1.1.0-rc1", "1.1.0") is True
+    assert is_newer_version("1.1.0", "1.1.0-rc1") is False
+    assert is_newer_version("1.1.0-alpha", "1.1.0-beta") is True
+    assert is_newer_version("1.0.9", "1.1.0-rc1") is True
 
     # Android versionCode calculation
-    assert android_version_code_for_version("0.3.0") == 300
+    assert android_version_code_for_version("1.0.0") == 10000
     assert android_version_code_for_version("0.10.2") == 1002
     assert android_version_code_for_version("1.2.3") == 10203
     assert android_version_code_for_version("v2.0.0-rc1") == 20000
@@ -200,21 +203,21 @@ async def test_check_for_updates_manifest_fallback_and_url_security():
         # 3) Reject insecure non-loopback http:// manifest/API URLs and asset URLs
         with pytest.raises(ValueError, match="insecure"):
             await check_for_updates(
-                current_version="0.3.0",
+                current_version="1.0.0",
                 platform_key="windows",
                 manifest_url="http://evil.example.com/noborders-release.json",
                 api_url=f"{base}/api/latest",
             )
         with pytest.raises(ValueError, match="insecure"):
             await check_for_updates(
-                current_version="0.3.0",
+                current_version="1.0.0",
                 platform_key="windows",
                 manifest_url=f"{base}/missing-manifest.json",
                 api_url="http://evil.example.com/releases/latest",
             )
         with pytest.raises(ValueError, match="insecure"):
             await check_for_updates(
-                current_version="0.3.0",
+                current_version="1.0.0",
                 platform_key="windows",
                 manifest_url=f"{base}/missing-manifest.json",
                 api_url=f"{base}/bad-api",
@@ -352,30 +355,30 @@ def test_build_release_manifests_produces_valid_release_and_altstore(tmp_path: P
         (sub / fname).write_bytes(payloads[plat])
 
     release_manifest, altstore = build_release_manifests(
-        version="0.4.2",
-        tag="v0.4.2",
+        version="1.2.3",
+        tag="v1.2.3",
         artifacts_dir=artifacts,
         published_at="2026-12-16T00:00:00Z",
     )
 
     assert release_manifest["schema"] == 1
-    assert release_manifest["version"] == "0.4.2"
-    assert release_manifest["tag"] == "v0.4.2"
-    assert release_manifest["release_notes_url"] == "https://github.com/devshub37/NoBorders/releases/tag/v0.4.2"
+    assert release_manifest["version"] == "1.2.3"
+    assert release_manifest["tag"] == "v1.2.3"
+    assert release_manifest["release_notes_url"] == "https://github.com/devshub37/NoBorders/releases/tag/v1.2.3"
     for plat, fname in PLATFORM_ASSET_FILENAMES.items():
         asset = release_manifest["assets"][plat]
         assert asset["filename"] == fname
         assert asset["sha256"] == hashlib.sha256(payloads[plat]).hexdigest()
         assert asset["size"] == len(payloads[plat])
-        assert asset["url"].endswith(f"/releases/download/v0.4.2/{fname}")
-    assert release_manifest["assets"]["android"]["version_code"] == android_version_code_for_version("0.4.2") == 402
+        assert asset["url"].endswith(f"/releases/download/v1.2.3/{fname}")
+    assert release_manifest["assets"]["android"]["version_code"] == android_version_code_for_version("1.2.3") == 10203
 
     assert altstore["name"] == "NoBorders"
     assert altstore["identifier"] == "com.noborders.source"
     ios_app = altstore["apps"][0]
     assert ios_app["bundleIdentifier"] == "com.noborders.ios"
     ver_entry = ios_app["versions"][0]
-    assert ver_entry["version"] == "0.4.2"
+    assert ver_entry["version"] == "1.2.3"
     assert ver_entry["downloadURL"] == release_manifest["assets"]["ios"]["url"]
     assert ver_entry["size"] == len(payloads["ios"])
 
@@ -463,14 +466,14 @@ async def test_mac_hub_server_update_endpoints_integration(tmp_path: Path, monke
                 assert ver_info["platform"] == hub.identity.platform
                 assert isinstance(ver_info["frozen"], bool)
 
-            # 3) GET /api/app/update/check?platform=android&current_version=0.3.0
+            # 3) GET /api/app/update/check?platform=android&current_version=0.2.0
             async with session.get(
-                f"{base}/api/app/update/check?platform=android&current_version=0.3.0",
+                f"{base}/api/app/update/check?platform=android&current_version=0.2.0",
                 headers=admin_hdrs,
             ) as r:
                 assert r.status == 200
                 chk = await r.json()
-                assert chk["current_version"] == "0.3.0"
+                assert chk["current_version"] == "0.2.0"
                 assert chk["latest_version"] == "0.4.0"
                 assert chk["update_available"] is True
                 assert chk["platform"] == "android"
@@ -724,3 +727,227 @@ async def test_hub_controller_periodic_stale_update_check(tmp_path: Path):
     finally:
         await asyncio.to_thread(ctrl.stop)
         await runner.cleanup()
+
+
+def _load_script_module(name: str, rel_path: str):
+    repo_root = Path(__file__).resolve().parent.parent
+    spec = importlib.util.spec_from_file_location(name, repo_root / rel_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_resolve_version_script_tag_branch_and_errors(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    rv = _load_script_module("resolve_version", "scripts/resolve_version.py")
+
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text('[project]\nname = "noborders"\nversion = "2.3.4"\n', encoding="utf-8")
+    env_file = tmp_path / "github.env"
+
+    # 1) Branch ref reads pyproject.toml and writes GITHUB_ENV
+    rc = rv.main([
+        "--ref", "refs/heads/main",
+        "--ref-name", "main",
+        "--pyproject", str(pyproject),
+        "--github-env", str(env_file),
+        "--format", "json",
+    ])
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload == {
+        "NOBORDERS_VERSION_NAME": "2.3.4",
+        "NOBORDERS_VERSION_CODE": 20304,
+        "NOBORDERS_BUNDLE_VERSION": 20304,
+    }
+    env_lines = env_file.read_text(encoding="utf-8").splitlines()
+    assert env_lines == [
+        "NOBORDERS_VERSION_NAME=2.3.4",
+        "NOBORDERS_VERSION_CODE=20304",
+        "NOBORDERS_BUNDLE_VERSION=20304",
+    ]
+
+    # 2) Tag ref overrides pyproject.toml and strips leading v/V
+    rc_tag = rv.main([
+        "--ref", "refs/tags/v0.5.0",
+        "--ref-name", "v0.5.0",
+        "--pyproject", str(pyproject),
+        "--github-env", "",
+        "--format", "env",
+    ])
+    assert rc_tag == 0
+    out_lines = capsys.readouterr().out.splitlines()
+    assert out_lines == [
+        "NOBORDERS_VERSION_NAME=0.5.0",
+        "NOBORDERS_VERSION_CODE=500",
+        "NOBORDERS_BUNDLE_VERSION=500",
+    ]
+
+    # 2b) Uppercase tag ref resolves cleanly both with explicit --ref-name and empty --ref-name
+    for tag_ref_name in ("V1.2.3-beta.1", ""):
+        rc_upper = rv.main([
+            "--ref", "refs/tags/V1.2.3-beta.1",
+            "--ref-name", tag_ref_name,
+            "--pyproject", str(pyproject),
+            "--github-env", "",
+            "--format", "json",
+        ])
+        assert rc_upper == 0
+        upper_payload = json.loads(capsys.readouterr().out)
+        assert upper_payload == {
+            "NOBORDERS_VERSION_NAME": "1.2.3-beta.1",
+            "NOBORDERS_VERSION_CODE": 10203,
+            "NOBORDERS_BUNDLE_VERSION": 10203,
+        }
+
+    # 3) Missing or invalid semver fails loudly with SystemExit
+    with pytest.raises(SystemExit):
+        rv.main(["--ref", "refs/tags/vbad", "--ref-name", "vbad", "--github-env", ""])
+
+    bad_pyproject = tmp_path / "bad_pyproject.toml"
+    bad_pyproject.write_text('[project]\nname = "noborders"\n', encoding="utf-8")
+    with pytest.raises(SystemExit):
+        rv.main(["--ref", "refs/heads/main", "--pyproject", str(bad_pyproject), "--github-env", ""])
+
+
+def test_bump_version_script_wave2_layout(tmp_path: Path):
+    bv = _load_script_module("bump_version", "scripts/bump_version.py")
+
+    files = {
+        "pyproject.toml": '[project]\nname = "noborders"\nversion = "1.2.3"\n',
+        "noborders/__init__.py": '"""NoBorders."""\n\n__version__ = "1.2.3"\n',
+        "mobile/android/app/build.gradle.kts": (
+            'android {\n    defaultConfig {\n'
+            '        versionCode = System.getenv("NOBORDERS_VERSION_CODE")?.toIntOrNull()\n'
+            '            ?: System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull()\n'
+            '            ?: 10203\n'
+            '        versionName = System.getenv("NOBORDERS_VERSION_NAME")?.takeIf { it.isNotBlank() }\n'
+            '            ?: System.getenv("ANDROID_VERSION_NAME")?.takeIf { it.isNotBlank() }\n'
+            '            ?: "1.2.3"\n    }\n}\n'
+        ),
+        "mobile/android/app/src/main/java/com/noborders/app/network/AppUpdater.kt": (
+            'val verName = info.versionName?.trim()?.takeIf { it.isNotBlank() } ?: "1.2.3"\n'
+            '} catch (_: Exception) {\n'
+            '    "1.2.3" to 10203L\n'
+            '}\n'
+        ),
+        "mobile/android/app/src/test/java/com/noborders/app/network/AppUpdateDecisionTest.kt": (
+            'assertTrue(HybridConnectionManager.isNewerVersion("99.0.0", "99.0.1"))\n'
+            'assertTrue(HybridConnectionManager.isNewerVersion("99.0.0", "v99.2.0"))\n'
+            'assertTrue(HybridConnectionManager.shouldNotifyUpdate("99.0.2", "99.0.1", "99.0.1"))\n'
+        ),
+        "mobile/ios/NoBorders/Info.plist": (
+            '<plist><dict>\n'
+            '  <key>CFBundleShortVersionString</key>\n  <string>1.2.3</string>\n'
+            '  <key>CFBundleVersion</key>\n  <string>10203</string>\n'
+            '</dict></plist>\n'
+        ),
+        "mobile/ios/NoBorders/Network/AppUpdater.swift": (
+            'let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.2.3")\n'
+            'return raw.isEmpty ? "1.2.3" : raw\n'
+        ),
+        "noborders/mac/app/HubApiClient.swift": (
+            'let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.2.3"\n'
+            'return cleaned.isEmpty ? "1.2.3" : cleaned\n'
+        ),
+        "website/index.html": (
+            '<div class="drawer-brand">NOBORDERS · <span data-nb-version>v1.2.3</span></div>\n'
+            '<span class="chrome-label cl-br">NO BORDERS · <span data-nb-version>V1.2.3</span></span>\n'
+        ),
+    }
+    for rel, content in files.items():
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8")
+
+    # 1) --check passes on consistent Wave-2 repo
+    assert bv.main(["--check", "--root", str(tmp_path)]) == 0
+
+    # 2) --dry-run does not modify files
+    assert bv.main(["v1.3.0", "--root", str(tmp_path), "--dry-run"]) == 0
+    assert 'version = "1.2.3"' in (tmp_path / "pyproject.toml").read_text(encoding="utf-8")
+
+    # 3) Real bump updates all sites atomically and passes --check
+    assert bv.main(["1.3.0", "--root", str(tmp_path)]) == 0
+    assert 'version = "1.3.0"' in (tmp_path / "pyproject.toml").read_text(encoding="utf-8")
+    assert '__version__ = "1.3.0"' in (tmp_path / "noborders/__init__.py").read_text(encoding="utf-8")
+    gradle_txt = (tmp_path / "mobile/android/app/build.gradle.kts").read_text(encoding="utf-8")
+    assert "?: 10300" in gradle_txt and '?: "1.3.0"' in gradle_txt
+    kt_txt = (tmp_path / "mobile/android/app/src/main/java/com/noborders/app/network/AppUpdater.kt").read_text(encoding="utf-8")
+    assert '?: "1.3.0"' in kt_txt and '"1.3.0" to 10300L' in kt_txt
+    plist_txt = (tmp_path / "mobile/ios/NoBorders/Info.plist").read_text(encoding="utf-8")
+    assert "<string>1.3.0</string>" in plist_txt and "<string>10300</string>" in plist_txt
+    ios_txt = (tmp_path / "mobile/ios/NoBorders/Network/AppUpdater.swift").read_text(encoding="utf-8")
+    assert '?? "1.3.0"' in ios_txt and 'return raw.isEmpty ? "1.3.0" : raw' in ios_txt
+    mac_txt = (tmp_path / "noborders/mac/app/HubApiClient.swift").read_text(encoding="utf-8")
+    assert '?? "1.3.0"' in mac_txt and 'return cleaned.isEmpty ? "1.3.0" : cleaned' in mac_txt
+    html_txt = (tmp_path / "website/index.html").read_text(encoding="utf-8")
+    assert "v1.3.0" in html_txt and "V1.3.0" in html_txt
+
+    assert bv.main(["--check", "--root", str(tmp_path)]) == 0
+    assert bv.main(["1.2.3", "--check", "--root", str(tmp_path)]) != 0
+
+    # 4) Stale previous-version literal in AppUpdateDecisionTest.kt aborts bump cleanly
+    test_kt = tmp_path / "mobile/android/app/src/test/java/com/noborders/app/network/AppUpdateDecisionTest.kt"
+    test_kt.write_text('assertTrue(HybridConnectionManager.isNewerVersion("99.0.0", "v1.3.0"))\n', encoding="utf-8")
+    assert bv.main(["1.4.0", "--root", str(tmp_path)]) != 0
+    assert 'version = "1.3.0"' in (tmp_path / "pyproject.toml").read_text(encoding="utf-8")
+
+    # 5) Consecutive bumps 0.4.2 -> 1.0.0 -> 1.0.1 succeed cleanly with 99.x fixtures in AppUpdateDecisionTest.kt
+    seq_root = tmp_path / "consecutive"
+    seq_files = {
+        "pyproject.toml": '[project]\nname = "noborders"\nversion = "0.4.2"\n',
+        "noborders/__init__.py": '"""NoBorders."""\n\n__version__ = "0.4.2"\n',
+        "mobile/android/app/build.gradle.kts": (
+            'android {\n    defaultConfig {\n'
+            '        versionCode = System.getenv("NOBORDERS_VERSION_CODE")?.toIntOrNull()\n'
+            '            ?: System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull()\n'
+            '            ?: 402\n'
+            '        versionName = System.getenv("NOBORDERS_VERSION_NAME")?.takeIf { it.isNotBlank() }\n'
+            '            ?: System.getenv("ANDROID_VERSION_NAME")?.takeIf { it.isNotBlank() }\n'
+            '            ?: "0.4.2"\n    }\n}\n'
+        ),
+        "mobile/android/app/src/main/java/com/noborders/app/network/AppUpdater.kt": (
+            'val verName = info.versionName?.trim()?.takeIf { it.isNotBlank() } ?: "0.4.2"\n'
+            '} catch (_: Exception) {\n'
+            '    "0.4.2" to 402L\n'
+            '}\n'
+        ),
+        "mobile/android/app/src/test/java/com/noborders/app/network/AppUpdateDecisionTest.kt": (
+            'assertTrue(HybridConnectionManager.isNewerVersion("99.0.0", "99.0.1"))\n'
+            'assertTrue(HybridConnectionManager.isNewerVersion("99.0.0", "v99.2.0"))\n'
+            'assertTrue(HybridConnectionManager.shouldNotifyUpdate("99.0.2", "99.0.1", "99.0.1"))\n'
+        ),
+        "mobile/ios/NoBorders/Info.plist": (
+            '<plist><dict>\n'
+            '  <key>CFBundleShortVersionString</key>\n  <string>0.4.2</string>\n'
+            '  <key>CFBundleVersion</key>\n  <string>402</string>\n'
+            '</dict></plist>\n'
+        ),
+        "mobile/ios/NoBorders/Network/AppUpdater.swift": (
+            'let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.2")\n'
+            'return raw.isEmpty ? "0.4.2" : raw\n'
+        ),
+        "noborders/mac/app/HubApiClient.swift": (
+            'let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.4.2"\n'
+            'return cleaned.isEmpty ? "0.4.2" : cleaned\n'
+        ),
+        "website/index.html": (
+            '<div class="drawer-brand">NOBORDERS · <span data-nb-version>v0.4.2</span></div>\n'
+            '<span class="chrome-label cl-br">NO BORDERS · <span data-nb-version>V0.4.2</span></span>\n'
+        ),
+    }
+    for rel, content in seq_files.items():
+        p = seq_root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8")
+
+    assert bv.main(["--check", "--root", str(seq_root)]) == 0
+    assert bv.main(["1.0.0", "--root", str(seq_root)]) == 0
+    assert bv.main(["--check", "--root", str(seq_root)]) == 0
+    assert bv.main(["1.0.1", "--root", str(seq_root)]) == 0
+    assert bv.main(["--check", "--root", str(seq_root)]) == 0
+    assert 'version = "1.0.1"' in (seq_root / "pyproject.toml").read_text(encoding="utf-8")
+    seq_gradle = (seq_root / "mobile/android/app/build.gradle.kts").read_text(encoding="utf-8")
+    assert "?: 10001" in seq_gradle and '?: "1.0.1"' in seq_gradle

@@ -1,0 +1,856 @@
+import CryptoKit
+import Darwin
+import Foundation
+
+final class UpdateDownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    private let destURL: URL
+    private let maxBytes: Int64
+    private let progressHandler: @Sendable (Double) -> Void
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<URL, Error>?
+    private var moveError: Error?
+
+    init(
+        destURL: URL,
+        maxBytes: Int64 = 512 * 1024 * 1024,
+        continuation: CheckedContinuation<URL, Error>,
+        progressHandler: @escaping @Sendable (Double) -> Void
+    ) {
+        self.destURL = destURL
+        self.maxBytes = maxBytes
+        self.continuation = continuation
+        self.progressHandler = progressHandler
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didWriteData bytesWritten: Int64,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        if totalBytesWritten > maxBytes {
+            downloadTask.cancel()
+            return
+        }
+        if totalBytesExpectedToWrite > 0 {
+            let pct = min(1.0, max(0.0, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)))
+            progressHandler(pct)
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didFinishDownloadingTo location: URL
+    ) {
+        do {
+            let fm = FileManager.default
+            if fm.fileExists(atPath: destURL.path) {
+                try fm.removeItem(at: destURL)
+            }
+            try fm.moveItem(at: location, to: destURL)
+        } catch {
+            lock.lock()
+            moveError = error
+            lock.unlock()
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didCompleteWithError error: Error?
+    ) {
+        lock.lock()
+        let cont = continuation
+        let mErr = moveError
+        continuation = nil
+        lock.unlock()
+
+        guard let cont else { return }
+        if let error {
+            cont.resume(throwing: error)
+        } else if let mErr {
+            cont.resume(throwing: mErr)
+        } else if let http = task.response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            cont.resume(throwing: NSError(
+                domain: "NoBordersUpdater",
+                code: http.statusCode,
+                userInfo: [NSLocalizedDescriptionKey: "Download failed (HTTP \(http.statusCode))"]
+            ))
+        } else {
+            cont.resume(returning: destURL)
+        }
+    }
+}
+
+@MainActor
+final class HubApiClient {
+    let hubPort: Int
+    var adminToken: String? = nil
+
+    private var wsTask: URLSessionWebSocketTask? = nil
+    private var wsReconnectTask: Task<Void, Never>? = nil
+
+    static var currentAppVersion: String {
+        let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.5.0"
+        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.hasPrefix("v") || cleaned.hasPrefix("V") {
+            return String(cleaned.dropFirst())
+        }
+        return cleaned.isEmpty ? "0.5.0" : cleaned
+    }
+
+    init(port: Int) {
+        self.hubPort = port
+    }
+
+    // MARK: - Auth & Requests
+
+    func fetchBootstrapToken() async -> String? {
+        guard let url = URL(string: "http://127.0.0.1:\(hubPort)/api/local/bootstrap") else { return nil }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 1.2
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            guard let http = resp as? HTTPURLResponse, http.statusCode == 200,
+                  let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let tok = obj["token"] as? String else {
+                return nil
+            }
+            return tok
+        } catch {
+            return nil
+        }
+    }
+
+    func authorizedRequest(path: String, method: String = "GET", body: [String: Any]? = nil) -> URLRequest? {
+        guard let url = URL(string: "http://127.0.0.1:\(hubPort)\(path)"),
+              let token = adminToken else { return nil }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.timeoutInterval = 8
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        if let body {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        }
+        return req
+    }
+
+    // MARK: - WebSocket Client
+
+    func disconnectWebSocket() {
+        wsReconnectTask?.cancel()
+        wsReconnectTask = nil
+        wsTask?.cancel(with: .goingAway, reason: nil)
+        wsTask = nil
+    }
+
+    func connectClientWebSocket(
+        onEvent: @escaping @MainActor ([String: Any]) -> Void,
+        shouldReconnect: @escaping @MainActor () -> Bool
+    ) {
+        guard let token = adminToken else { return }
+        wsTask?.cancel(with: .goingAway, reason: nil)
+        wsReconnectTask?.cancel()
+
+        guard let encoded = token.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let url = URL(string: "ws://127.0.0.1:\(hubPort)/ws/client?token=\(encoded)") else { return }
+        let task = URLSession.shared.webSocketTask(with: url)
+        self.wsTask = task
+        task.resume()
+
+        wsReconnectTask = Task { [weak self] in
+            while let self, !Task.isCancelled {
+                do {
+                    let msg = try await task.receive()
+                    if case .string(let text) = msg,
+                       let data = text.data(using: .utf8),
+                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                        onEvent(obj)
+                    }
+                } catch {
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    if !Task.isCancelled && shouldReconnect() {
+                        self.connectClientWebSocket(onEvent: onEvent, shouldReconnect: shouldReconnect)
+                    }
+                    break
+                }
+            }
+        }
+    }
+
+    // MARK: - Hub REST APIs
+
+    func fetchNetworkStatus() async throws -> (statusCode: Int, json: [String: Any]?) {
+        guard let req = authorizedRequest(path: "/api/network/status") else {
+            return (0, nil)
+        }
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        guard let http = resp as? HTTPURLResponse else { return (0, nil) }
+        let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        return (http.statusCode, obj)
+    }
+
+    func fetchPeers() async -> [[String: Any]]? {
+        guard let req = authorizedRequest(path: "/api/peers") else { return nil }
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            guard let http = resp as? HTTPURLResponse, http.statusCode == 200,
+                  let j = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let arr = j["peers"] as? [[String: Any]] else { return nil }
+            return arr
+        } catch {
+            return nil
+        }
+    }
+
+    func fetchLatestClipboard() async -> [String: Any]? {
+        guard let req = authorizedRequest(path: "/api/clipboard") else { return nil }
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            guard let http = resp as? HTTPURLResponse, http.statusCode == 200,
+                  let j = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let latest = j["latest"] as? [String: Any] else { return nil }
+            return latest
+        } catch {
+            return nil
+        }
+    }
+
+    func createPairing() async {
+        guard let req = authorizedRequest(path: "/api/pair/create", method: "POST", body: [:]) else { return }
+        _ = try? await URLSession.shared.data(for: req)
+    }
+
+    func mountPeerInFinder(peerId: String) async throws -> [String: Any]? {
+        guard let req = authorizedRequest(path: "/api/finder/mount", method: "POST", body: ["device_id": peerId, "open": true]) else {
+            return nil
+        }
+        let (data, _) = try await URLSession.shared.data(for: req)
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
+    func unlinkPeer(peerId: String) async {
+        guard let req = authorizedRequest(path: "/api/peers/\(peerId)", method: "DELETE") else { return }
+        _ = try? await URLSession.shared.data(for: req)
+    }
+
+    func postPeerAccessPolicy(peerId: String, policy: DeviceAccessPolicy, readonly: Bool? = nil) async {
+        let payload = policy.toPeerAccessRequestBody(readonlyOverride: readonly)
+        guard let req = authorizedRequest(path: "/api/peers/\(peerId)/access", method: "POST", body: payload) else { return }
+        _ = try? await URLSession.shared.data(for: req)
+    }
+
+    func postDefaultAccessPolicy(_ policy: DeviceAccessPolicy, applyToExisting: Bool) async {
+        let payload = policy.toDefaultAccessRequestBody(applyToExisting: applyToExisting)
+        guard let req = authorizedRequest(path: "/api/access/default", method: "POST", body: payload) else { return }
+        _ = try? await URLSession.shared.data(for: req)
+    }
+
+    func clearOfflinePeers() async -> [String: Any]? {
+        guard let req = authorizedRequest(path: "/api/peers/offline", method: "DELETE") else { return nil }
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse, http.statusCode == 200,
+              let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        return j
+    }
+
+    func setAutoMountFinder(_ enabled: Bool) async {
+        guard let req = authorizedRequest(path: "/api/finder/settings", method: "POST", body: ["auto_mount_finder": enabled]) else { return }
+        _ = try? await URLSession.shared.data(for: req)
+    }
+
+    func addSharedRoot(path: String, name: String) async -> [[String: Any]]? {
+        guard let req = authorizedRequest(
+            path: "/api/mac/roots",
+            method: "POST",
+            body: ["action": "add", "path": path, "name": name]
+        ) else { return nil }
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse, http.statusCode == 200,
+              let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rootArr = j["roots"] as? [[String: Any]] else {
+            return nil
+        }
+        return rootArr
+    }
+
+    func removeSharedRoot(id: String) async -> [[String: Any]]? {
+        guard let req = authorizedRequest(
+            path: "/api/mac/roots",
+            method: "POST",
+            body: ["action": "remove", "id": id]
+        ) else { return nil }
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse, http.statusCode == 200,
+              let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rootArr = j["roots"] as? [[String: Any]] else {
+            return nil
+        }
+        return rootArr
+    }
+
+    func sendClipboard(_ text: String) async {
+        guard let req = authorizedRequest(path: "/api/clipboard", method: "POST", body: ["text": text]) else { return }
+        _ = try? await URLSession.shared.data(for: req)
+    }
+
+    func listRemoteEntries(side: String, peerId: String?, path: String) async -> [[String: Any]] {
+        let basePath: String
+        if side == "peer", let peerId, !peerId.isEmpty {
+            basePath = "/api/peers/\(peerId)/fs/list"
+        } else {
+            basePath = "/api/mac/fs/list"
+        }
+        let encodedPath = path.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        guard let req = authorizedRequest(path: "\(basePath)?path=\(encodedPath)") else { return [] }
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            guard let http = resp as? HTTPURLResponse, http.statusCode == 200,
+                  let j = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let arr = j["entries"] as? [[String: Any]] else { return [] }
+            return arr
+        } catch {
+            return []
+        }
+    }
+
+    func mediaStreamURL(side: String, peerId: String?, vpath: String) -> URL? {
+        guard let token = adminToken, !token.isEmpty else { return nil }
+        let route: String
+        if side == "peer", let peerId, !peerId.isEmpty {
+            route = "/api/peers/\(peerId)/fs/download"
+        } else {
+            route = "/api/mac/fs/download"
+        }
+        var comps = URLComponents(string: "http://127.0.0.1:\(hubPort)\(route)")
+        comps?.queryItems = [
+            URLQueryItem(name: "path", value: vpath),
+            URLQueryItem(name: "download", value: "0"),
+            URLQueryItem(name: "token", value: token),
+        ]
+        return comps?.url
+    }
+
+    func mediaHlsURL(side: String, peerId: String?, vpath: String) -> URL? {
+        guard let token = adminToken, !token.isEmpty else { return nil }
+        let route: String
+        if side == "peer", let peerId, !peerId.isEmpty {
+            route = "/api/peers/\(peerId)/fs/hls/playlist.m3u8"
+        } else {
+            route = "/api/mac/fs/hls/playlist.m3u8"
+        }
+        var comps = URLComponents(string: "http://127.0.0.1:\(hubPort)\(route)")
+        comps?.queryItems = [
+            URLQueryItem(name: "path", value: vpath),
+            URLQueryItem(name: "token", value: token),
+        ]
+        return comps?.url
+    }
+
+    // MARK: - Release Fetch & Download
+
+    func fetchLatestRelease(manifestURLString: String, apiURLString: String) async throws -> ReleaseCandidate {
+        let appVersion = Self.currentAppVersion
+        if let manifestURL = try? Self.validateUpdateURL(manifestURLString) {
+            var req = URLRequest(url: manifestURL)
+            req.timeoutInterval = 12
+            req.cachePolicy = .reloadIgnoringLocalCacheData
+            req.setValue("NoBorders/\(appVersion)", forHTTPHeaderField: "User-Agent")
+
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+               let http = resp as? HTTPURLResponse,
+               http.statusCode == 200,
+               let parsed = Self.parseReleaseManifest(data: data) {
+                return parsed
+            }
+        }
+
+        let apiURL = try Self.validateUpdateURL(apiURLString)
+        var req = URLRequest(url: apiURL)
+        req.timeoutInterval = 12
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        req.setValue("NoBorders/\(appVersion)", forHTTPHeaderField: "User-Agent")
+
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        guard let http = resp as? HTTPURLResponse else {
+            throw Self.updaterError("Invalid response from GitHub")
+        }
+        guard http.statusCode == 200 else {
+            throw Self.updaterError("GitHub returned HTTP \(http.statusCode)")
+        }
+        guard let parsed = Self.parseGitHubRelease(data: data) else {
+            throw Self.updaterError("Invalid release metadata from GitHub")
+        }
+        return parsed
+    }
+
+    func downloadUpdateZip(
+        from url: URL,
+        to destURL: URL,
+        progressHandler: @escaping @Sendable (Double) -> Void
+    ) async throws -> URL {
+        let userAgent = "NoBorders/\(Self.currentAppVersion)"
+        return try await withCheckedThrowingContinuation { continuation in
+            let delegate = UpdateDownloadDelegate(destURL: destURL, continuation: continuation, progressHandler: progressHandler)
+            let config = URLSessionConfiguration.ephemeral
+            config.timeoutIntervalForRequest = 30
+            config.timeoutIntervalForResource = 600
+            let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+            var req = URLRequest(url: url)
+            req.cachePolicy = .reloadIgnoringLocalCacheData
+            req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+            let task = session.downloadTask(with: req)
+            task.resume()
+            session.finishTasksAndInvalidate()
+        }
+    }
+
+    // MARK: - Updater Helpers
+
+    nonisolated static func updaterError(_ message: String) -> NSError {
+        NSError(domain: "NoBordersUpdater", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+    }
+
+    nonisolated static func validateUpdateURL(_ raw: String) throws -> URL {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              let host = url.host?.lowercased(),
+              !host.isEmpty else {
+            throw updaterError("Invalid update URL")
+        }
+        if scheme == "https" {
+            return url
+        }
+        if scheme == "http" && (host == "127.0.0.1" || host == "localhost" || host == "::1") {
+            return url
+        }
+        throw updaterError("Insecure update URL rejected")
+    }
+
+    nonisolated static func stripVersionPrefix(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("v") || s.hasPrefix("V") {
+            s.removeFirst()
+        }
+        return s
+    }
+
+    nonisolated static func parseVersionTuple(_ raw: String) -> ([Int], String) {
+        let cleaned = stripVersionPrefix(raw)
+        if cleaned.isEmpty {
+            return ([0, 0, 0], "")
+        }
+        let parts = cleaned.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+        let core = String(parts[0])
+        let pre = parts.count > 1 ? String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased() : ""
+        var nums: [Int] = core.split(separator: ".").map { seg in
+            let digits = seg.trimmingCharacters(in: .whitespaces).prefix { $0.isNumber }
+            return Int(digits) ?? 0
+        }
+        while nums.count < 3 {
+            nums.append(0)
+        }
+        return (nums, pre)
+    }
+
+    nonisolated static func isNewerVersion(current: String, candidate: String) -> Bool {
+        let (curNumsRaw, curPre) = parseVersionTuple(current)
+        let (candNumsRaw, candPre) = parseVersionTuple(candidate)
+        let count = max(curNumsRaw.count, candNumsRaw.count)
+        let curNums = curNumsRaw + Array(repeating: 0, count: max(0, count - curNumsRaw.count))
+        let candNums = candNumsRaw + Array(repeating: 0, count: max(0, count - candNumsRaw.count))
+
+        for i in 0..<count {
+            if candNums[i] != curNums[i] {
+                return candNums[i] > curNums[i]
+            }
+        }
+        if !curPre.isEmpty && candPre.isEmpty {
+            return true
+        }
+        if curPre.isEmpty && !candPre.isEmpty {
+            return false
+        }
+        return candPre > curPre
+    }
+
+    nonisolated static func parseReleaseManifest(data: Data) -> ReleaseCandidate? {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let rawVer = (obj["version"] as? String) ?? (obj["tag"] as? String) ?? ""
+        let version = stripVersionPrefix(rawVer)
+        guard !version.isEmpty else { return nil }
+        let notes = obj["release_notes_url"] as? String
+        let assets = obj["assets"] as? [String: Any]
+        let mac = assets?["macos"] as? [String: Any]
+        let macUrl = mac?["url"] as? String
+        let macSha = (mac?["sha256"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return ReleaseCandidate(
+            version: version,
+            releaseNotesUrl: notes,
+            macAssetUrl: macUrl,
+            macAssetSha256: macSha
+        )
+    }
+
+    nonisolated static func parseGitHubRelease(data: Data) -> ReleaseCandidate? {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let tag = (obj["tag_name"] as? String) ?? ""
+        let version = stripVersionPrefix(tag)
+        guard !version.isEmpty else { return nil }
+        let notes = obj["html_url"] as? String
+        let assets = obj["assets"] as? [[String: Any]] ?? []
+        let macAsset = assets.first { ($0["name"] as? String) == "NoBorders-macOS.zip" }
+        let macUrl = macAsset?["browser_download_url"] as? String
+        var macSha: String? = nil
+        if let digest = macAsset?["digest"] as? String {
+            let trimmed = digest.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.lowercased().hasPrefix("sha256:"), let idx = trimmed.firstIndex(of: ":") {
+                macSha = String(trimmed[trimmed.index(after: idx)...]).lowercased()
+            }
+        }
+        return ReleaseCandidate(
+            version: version,
+            releaseNotesUrl: notes,
+            macAssetUrl: macUrl,
+            macAssetSha256: macSha
+        )
+    }
+
+    nonisolated static func sha256Hex(of fileURL: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: fileURL)
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while true {
+            let chunk = try handle.read(upToCount: 262_144) ?? Data()
+            if chunk.isEmpty { break }
+            hasher.update(data: chunk)
+        }
+        let digest = hasher.finalize()
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    nonisolated static func runSyncProcess(executable: String, arguments: [String]) throws {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: executable)
+        proc.arguments = arguments
+        let errPipe = Pipe()
+        proc.standardError = errPipe
+        try proc.run()
+        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        if proc.terminationStatus != 0 {
+            let errMsg = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            throw updaterError(errMsg.isEmpty ? "Command \(executable) failed (\(proc.terminationStatus))" : errMsg)
+        }
+    }
+
+    nonisolated static func findExtractedApp(in stagedDir: URL) -> URL? {
+        let direct = stagedDir.appendingPathComponent("NoBorders.app", isDirectory: true)
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: direct.path, isDirectory: &isDir), isDir.boolValue {
+            return direct
+        }
+        if let enumerator = FileManager.default.enumerator(
+            at: stagedDir,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            for case let item as URL in enumerator {
+                if item.lastPathComponent == "NoBorders.app" {
+                    var subDir: ObjCBool = false
+                    if FileManager.default.fileExists(atPath: item.path, isDirectory: &subDir), subDir.boolValue {
+                        return item
+                    }
+                }
+                if item.pathExtension == "app" {
+                    enumerator.skipDescendants()
+                }
+            }
+        }
+        return nil
+    }
+
+    nonisolated static func shellQuote(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    nonisolated static func isTranslocatedPath(_ path: String) -> Bool {
+        path.contains("/AppTranslocation/")
+    }
+
+    private nonisolated static func isVolumeReadOnly(_ url: URL) -> Bool {
+        (try? url.resourceValues(forKeys: [.volumeIsReadOnlyKey]).volumeIsReadOnly) == true
+    }
+
+    private nonisolated static func resolveOriginalURLFromTranslocation(_ url: URL) -> (isTranslocated: Bool, originalURL: URL?) {
+        guard let handle = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY) else {
+            return (isTranslocatedPath(url.path), nil)
+        }
+        defer { dlclose(handle) }
+
+        typealias IsTranslocatedFn = @convention(c) (CFURL, UnsafeMutablePointer<ObjCBool>, UnsafeMutablePointer<Unmanaged<CFError>?>?) -> Bool
+        typealias CreateOriginalPathFn = @convention(c) (CFURL, UnsafeMutablePointer<Unmanaged<CFError>?>?) -> Unmanaged<CFURL>?
+
+        var flagged = false
+        if let isTransSym = dlsym(handle, "SecTranslocateIsTranslocatedURL") {
+            let isTransFn = unsafeBitCast(isTransSym, to: IsTranslocatedFn.self)
+            var isTrans: ObjCBool = false
+            if isTransFn(url as CFURL, &isTrans, nil) {
+                flagged = isTrans.boolValue
+            }
+        }
+        let isTranslocated = flagged || isTranslocatedPath(url.path)
+        guard isTranslocated else {
+            return (false, nil)
+        }
+        guard let origSym = dlsym(handle, "SecTranslocateCreateOriginalPathForURL") else {
+            return (true, nil)
+        }
+        let origFn = unsafeBitCast(origSym, to: CreateOriginalPathFn.self)
+        guard let origCF = origFn(url as CFURL, nil)?.takeRetainedValue() else {
+            return (true, nil)
+        }
+        let origURL = origCF as URL
+        if origURL.standardizedFileURL.path == url.standardizedFileURL.path || isTranslocatedPath(origURL.path) {
+            return (true, nil)
+        }
+        return (true, origURL)
+    }
+
+    nonisolated static func resolveUpdateTargetURL(
+        launchedBundleURL: URL,
+        isTranslocated: Bool,
+        originalURL: URL?,
+        isReadOnly: (URL) -> Bool,
+        fileExists: (String) -> Bool,
+        fallbackAppURL: URL = URL(fileURLWithPath: "/Applications/NoBorders.app", isDirectory: true)
+    ) -> URL {
+        let launched = launchedBundleURL.resolvingSymlinksInPath().standardizedFileURL
+        let fallback = fallbackAppURL.standardizedFileURL
+
+        if isTranslocated || isTranslocatedPath(launched.path) {
+            if let orig = originalURL?.resolvingSymlinksInPath().standardizedFileURL,
+               !isTranslocatedPath(orig.path),
+               orig.pathExtension == "app",
+               fileExists(orig.path),
+               !isReadOnly(orig) {
+                return orig
+            }
+            return fallback
+        }
+
+        let path = launched.path
+        let inTempDir = path.hasPrefix("/private/var/folders/")
+            || path.hasPrefix("/var/folders/")
+            || path.hasPrefix("/private/tmp/")
+            || path.hasPrefix("/tmp/")
+        if isReadOnly(launched) || inTempDir {
+            return fallback
+        }
+        return launched
+    }
+
+    nonisolated static func resolveUpdateTargetURL(for launchedBundleURL: URL) -> URL {
+        let (isTranslocated, originalURL) = resolveOriginalURLFromTranslocation(launchedBundleURL)
+        return resolveUpdateTargetURL(
+            launchedBundleURL: launchedBundleURL,
+            isTranslocated: isTranslocated,
+            originalURL: originalURL,
+            isReadOnly: { isVolumeReadOnly($0) },
+            fileExists: { FileManager.default.fileExists(atPath: $0) }
+        )
+    }
+
+    nonisolated static func writeUpdaterScript(
+        updatesDir: URL,
+        stagedAppURL: URL,
+        stagedDir: URL,
+        zipURL: URL,
+        targetAppURL: URL,
+        launchedAppURL: URL,
+        parentPid: Int32
+    ) throws -> URL {
+        let fm = FileManager.default
+        let targetParent = targetAppURL.deletingLastPathComponent()
+        let parentWritable = fm.isWritableFile(atPath: targetParent.path)
+        let targetWritable = !fm.fileExists(atPath: targetAppURL.path) || fm.isWritableFile(atPath: targetAppURL.path)
+        let needsAdmin = !(parentWritable && targetWritable)
+        let targetUID = getuid()
+        let targetGID = getgid()
+
+        let scriptURL = updatesDir.appendingPathComponent("apply_update.sh")
+        let rootScriptURL = updatesDir.appendingPathComponent("apply_update_root.sh")
+        let logFileURL = updatesDir.appendingPathComponent("updater.log")
+        let lsregisterPath = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+
+        let swapBlock: String
+        if needsAdmin {
+            let rootBody = """
+            #!/bin/sh
+            set -u
+            STAGED_APP=\(shellQuote(stagedAppURL.path))
+            TARGET_APP=\(shellQuote(targetAppURL.path))
+            BACKUP_APP="${TARGET_APP}.nb-backup.$$"
+            TARGET_UID=\(targetUID)
+            TARGET_GID=\(targetGID)
+
+            /usr/bin/xattr -dr com.apple.quarantine "$STAGED_APP" 2>/dev/null || true
+            /usr/bin/xattr -cr "$STAGED_APP" 2>/dev/null || true
+            rm -rf "$BACKUP_APP"
+            if [ -e "$TARGET_APP" ]; then
+              mv "$TARGET_APP" "$BACKUP_APP" || exit 1
+            fi
+            if /usr/bin/ditto "$STAGED_APP" "$TARGET_APP"; then
+              rm -rf "$BACKUP_APP"
+              /usr/bin/xattr -dr com.apple.quarantine "$TARGET_APP" 2>/dev/null || true
+              /usr/bin/xattr -cr "$TARGET_APP" 2>/dev/null || true
+              /usr/sbin/chown -R "$TARGET_UID:$TARGET_GID" "$TARGET_APP" 2>/dev/null || true
+              exit 0
+            else
+              rm -rf "$TARGET_APP"
+              if [ -e "$BACKUP_APP" ]; then
+                mv "$BACKUP_APP" "$TARGET_APP"
+              fi
+              exit 1
+            fi
+            """
+            try rootBody.write(to: rootScriptURL, atomically: true, encoding: .utf8)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: rootScriptURL.path)
+
+            swapBlock = """
+            ROOT_SCRIPT=\(shellQuote(rootScriptURL.path))
+            if /usr/bin/osascript - "$ROOT_SCRIPT" <<'APPLESCRIPT'
+            on run argv
+              do shell script "/bin/sh " & quoted form of (item 1 of argv) with administrator privileges
+            end run
+            APPLESCRIPT
+            then
+              if [ -x "$LSREG" ]; then
+                if [ "$LAUNCHED_APP" != "$TARGET_APP" ]; then
+                  "$LSREG" -u "$LAUNCHED_APP" 2>/dev/null || true
+                fi
+                "$LSREG" -f "$TARGET_APP" 2>/dev/null || true
+              fi
+              rm -rf "$STAGED_DIR" "$ZIP_FILE" "$ROOT_SCRIPT" "$SELF_SCRIPT"
+              echo "Update complete; launching $TARGET_APP"
+              /usr/bin/open "$TARGET_APP"
+            else
+              echo "Administrator authorization failed or was cancelled"
+              rm -f "$ROOT_SCRIPT" "$SELF_SCRIPT"
+              if [ -e "$TARGET_APP" ]; then
+                /usr/bin/open "$TARGET_APP" 2>/dev/null || true
+              elif [ -e "$LAUNCHED_APP" ]; then
+                /usr/bin/open "$LAUNCHED_APP" 2>/dev/null || true
+              fi
+              exit 1
+            fi
+            """
+        } else {
+            swapBlock = """
+            BACKUP_APP="${TARGET_APP}.nb-backup.$$"
+            rm -rf "$BACKUP_APP"
+            if [ -e "$TARGET_APP" ]; then
+              if ! mv "$TARGET_APP" "$BACKUP_APP"; then
+                echo "Failed to move current bundle to backup"
+                if [ -e "$TARGET_APP" ]; then
+                  /usr/bin/open "$TARGET_APP" 2>/dev/null || true
+                elif [ -e "$LAUNCHED_APP" ]; then
+                  /usr/bin/open "$LAUNCHED_APP" 2>/dev/null || true
+                fi
+                exit 1
+              fi
+            fi
+            if /usr/bin/ditto "$STAGED_APP" "$TARGET_APP"; then
+              rm -rf "$BACKUP_APP"
+              /usr/bin/xattr -dr com.apple.quarantine "$TARGET_APP" 2>/dev/null || true
+              /usr/bin/xattr -cr "$TARGET_APP" 2>/dev/null || true
+              if [ -x "$LSREG" ]; then
+                if [ "$LAUNCHED_APP" != "$TARGET_APP" ]; then
+                  "$LSREG" -u "$LAUNCHED_APP" 2>/dev/null || true
+                fi
+                "$LSREG" -f "$TARGET_APP" 2>/dev/null || true
+              fi
+              rm -rf "$STAGED_DIR" "$ZIP_FILE" "$SELF_SCRIPT"
+              echo "Update complete; launching $TARGET_APP"
+              /usr/bin/open "$TARGET_APP"
+            else
+              echo "Failed to install staged bundle; restoring previous bundle"
+              rm -rf "$TARGET_APP"
+              if [ -e "$BACKUP_APP" ]; then
+                mv "$BACKUP_APP" "$TARGET_APP"
+              fi
+              if [ -e "$TARGET_APP" ]; then
+                /usr/bin/open "$TARGET_APP" 2>/dev/null || true
+              elif [ -e "$LAUNCHED_APP" ]; then
+                /usr/bin/open "$LAUNCHED_APP" 2>/dev/null || true
+              fi
+              exit 1
+            fi
+            """
+        }
+
+        let body = """
+        #!/bin/sh
+        set -u
+        PARENT_PID=\(parentPid)
+        STAGED_APP=\(shellQuote(stagedAppURL.path))
+        STAGED_DIR=\(shellQuote(stagedDir.path))
+        ZIP_FILE=\(shellQuote(zipURL.path))
+        TARGET_APP=\(shellQuote(targetAppURL.path))
+        LAUNCHED_APP=\(shellQuote(launchedAppURL.standardizedFileURL.path))
+        LSREG=\(shellQuote(lsregisterPath))
+        LOG_FILE=\(shellQuote(logFileURL.path))
+        SELF_SCRIPT=\(shellQuote(scriptURL.path))
+
+        exec >> "$LOG_FILE" 2>&1
+        echo "--- NoBorders updater started at $(date) ---"
+        echo "Target: $TARGET_APP (launched from: $LAUNCHED_APP)"
+
+        i=0
+        while [ "$i" -lt 120 ]; do
+          if ! kill -0 "$PARENT_PID" 2>/dev/null; then
+            break
+          fi
+          sleep 0.25
+          i=$((i + 1))
+        done
+        sleep 0.3
+
+        /usr/bin/xattr -dr com.apple.quarantine "$STAGED_APP" 2>/dev/null || true
+        /usr/bin/xattr -cr "$STAGED_APP" 2>/dev/null || true
+
+        \(swapBlock)
+        """
+
+        try body.write(to: scriptURL, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+        return scriptURL
+    }
+
+    nonisolated static func launchDetachedShellScript(_ scriptURL: URL) throws {
+        let launcher = Process()
+        launcher.executableURL = URL(fileURLWithPath: "/bin/sh")
+        launcher.arguments = [
+            "-c",
+            "nohup /bin/sh \"$1\" >/dev/null 2>&1 </dev/null &",
+            "_",
+            scriptURL.path,
+        ]
+        launcher.standardInput = FileHandle.nullDevice
+        launcher.standardOutput = FileHandle.nullDevice
+        launcher.standardError = FileHandle.nullDevice
+        try launcher.run()
+        launcher.waitUntilExit()
+        if launcher.terminationStatus != 0 {
+            throw updaterError("Failed to start detached updater script")
+        }
+    }
+}

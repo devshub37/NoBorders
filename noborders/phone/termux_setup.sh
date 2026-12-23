@@ -1,4 +1,6 @@
 #!/data/data/com.termux/files/usr/bin/bash
+# Reference standalone Termux setup script for `python3 -m noborders.phone.agent` (`noborders-phone`).
+# For one-command Hub bootstrap with pre-filled host URL & tarball download, see `GET /setup/termux.sh`.
 set -euo pipefail
 
 echo "=== NoBorders Android Termux Agent Setup ==="

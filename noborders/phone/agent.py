@@ -1,4 +1,10 @@
-"""Bidirectional Phone Peer Agent with Hybrid LAN/Hotspot + Relay auto-failover and E2EE."""
+"""Termux & headless Python peer agent (`noborders-phone`) with LAN/Hotspot + Relay auto-failover and E2EE.
+
+Active roles:
+- Termux Android CLI agent installed via `GET /setup/termux.sh` (`python3 -m noborders.phone.agent`)
+- Standalone headless Python peer agent (`noborders-phone` console script)
+- End-to-end integration test harness for Hub <-> Peer RPC, streaming, and relay failover
+"""
 
 from __future__ import annotations
 
@@ -67,7 +73,7 @@ class PhonePeerAgent:
 
         self.pairing_path = self.config.state_dir / "pairing.json"
         self.pairing: dict[str, Any] = self._load_pairing()
-        self.readonly: bool = bool(self.pairing.get("readonly", True))
+        self.readonly: bool = self._extract_readonly(self.pairing, True)
 
         self.rpc: Optional[RpcPeer] = None
         self.active_transport: Optional[str] = None
@@ -81,6 +87,22 @@ class PhonePeerAgent:
             shutil.which("termux-clipboard-get") is not None
             and shutil.which("termux-clipboard-set") is not None
         )
+
+    @staticmethod
+    def _extract_readonly(payload: Any, default: bool = True) -> bool:
+        if not isinstance(payload, dict):
+            return bool(default)
+        ap = payload.get("access_policy")
+        if isinstance(ap, dict) and "readonly" in ap and ap["readonly"] is not None:
+            return bool(ap["readonly"])
+        peer_obj = payload.get("peer")
+        if isinstance(peer_obj, dict):
+            peer_ap = peer_obj.get("access_policy")
+            if isinstance(peer_ap, dict) and "readonly" in peer_ap and peer_ap["readonly"] is not None:
+                return bool(peer_ap["readonly"])
+        if "readonly" in payload and payload["readonly"] is not None:
+            return bool(payload["readonly"])
+        return bool(default)
 
     def _load_pairing(self) -> dict[str, Any]:
         if self.pairing_path.exists():
@@ -154,18 +176,19 @@ class PhonePeerAgent:
             if u and u not in lan_candidates:
                 lan_candidates.append(u)
 
+        ro = self._extract_readonly(data, True)
         saved = {
             "mac_id": data["mac_id"],
             "mac_name": data["mac_name"],
             "auth_token": data["auth_token"],
-            "readonly": bool(data.get("readonly", True)),
+            "readonly": ro,
             "mac_pub_b64": data.get("mac_pub_b64"),
             "shared_key_b64": shared_b64,
             "lan_urls": lan_candidates,
             "tls_cert_sha256": data.get("tls_cert_sha256"),
             "relay_url": data.get("relay_url") or relay_url,
         }
-        self.readonly = bool(saved["readonly"])
+        self.readonly = ro
         self._save_pairing(saved)
         return saved
 
@@ -333,7 +356,8 @@ class PhonePeerAgent:
                         if ack.get("type") != "peer_auth_ok":
                             raise PermissionError(ack.get("error", "Auth failed"))
 
-                        self.readonly = bool(ack.get("readonly", self.pairing.get("readonly", True)))
+                        fallback_ro = self._extract_readonly(self.pairing, True)
+                        self.readonly = self._extract_readonly(ack, fallback_ro)
                         if ack.get("tls_cert_sha256") and not self.pairing.get("tls_cert_sha256"):
                             self.pairing["tls_cert_sha256"] = ack["tls_cert_sha256"]
                             self._save_pairing(self.pairing)
@@ -405,7 +429,7 @@ class PhonePeerAgent:
                     await res
 
         async def on_access_changed(params: dict[str, Any]) -> None:
-            self.readonly = bool(params.get("readonly", True))
+            self.readonly = self._extract_readonly(params, True)
             self.pairing["readonly"] = self.readonly
             self._save_pairing(self.pairing)
 

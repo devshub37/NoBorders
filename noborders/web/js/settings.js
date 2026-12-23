@@ -1,0 +1,211 @@
+'use strict';
+
+import {
+  $,
+  IS_RELAY,
+  apiFetch,
+  closeModal,
+  defaultDeviceLabel,
+  escapeHtml,
+  getRecentOptions,
+  getSavedClientDeviceName,
+  openModalFrom,
+  policySummaryText,
+  recordRecentOption,
+  saveClientDeviceName,
+  state,
+  toast,
+} from './api.js';
+import { openBrowserAccessModal, openDefaultAccessModal } from './access-modal.js';
+import { renderLocalShareLists } from './browser-bridge.js';
+import { loadPane } from './explorer.js';
+import { refreshPeers, showPairModal } from './pairing.js';
+
+export async function refreshBrowserPermissionsStatus() {
+  const list = $('settingsPermList');
+  if (!list) return;
+  const rows = [];
+  if ('Notification' in window) {
+    const st = Notification.permission;
+    rows.push({
+      name: 'Notifications',
+      status: st === 'granted' ? 'ok' : st === 'denied' ? 'bad' : 'warn',
+      label: st === 'granted' ? 'Allowed' : st === 'denied' ? 'Blocked' : 'Ask',
+    });
+  }
+  if (navigator.permissions && navigator.permissions.query) {
+    try {
+      const c = await navigator.permissions.query({ name: 'clipboard-read' });
+      rows.push({
+        name: 'Clipboard Read',
+        status: c.state === 'granted' ? 'ok' : c.state === 'denied' ? 'bad' : 'warn',
+        label: c.state,
+      });
+    } catch (_) {}
+    try {
+      const cam = await navigator.permissions.query({ name: 'camera' });
+      rows.push({
+        name: 'Camera (QR Scan)',
+        status: cam.state === 'granted' ? 'ok' : cam.state === 'denied' ? 'bad' : 'warn',
+        label: cam.state,
+      });
+    } catch (_) {}
+  }
+  rows.push({
+    name: 'Shared Folders',
+    status: state.writableDirHandles.size > 0 || state.sharedFiles.size > 0 ? 'ok' : 'warn',
+    label:
+      state.writableDirHandles.size > 0
+        ? `${state.writableDirHandles.size} writable`
+        : state.sharedFiles.size > 0
+          ? `${state.sharedFiles.size} file(s)`
+          : 'None yet',
+  });
+  list.innerHTML = rows
+    .map(
+      (r) =>
+        `<div class="settings-perm-item"><span>${escapeHtml(r.name)}</span><span class="perm-badge ${r.status}">${escapeHtml(r.label)}</span></div>`
+    )
+    .join('');
+}
+
+export function updateSettingsSummaries() {
+  const isAdmin = state.role === 'mac_admin';
+  $('settingsAdminAccessRow').classList.toggle('hidden', !isAdmin);
+  $('settingsDevicesCard').classList.toggle('hidden', !isAdmin);
+  $('settingsPeerAccessRow').classList.toggle('hidden', isAdmin || !state.token);
+  if ($('settingsDefaultAccessSummary')) {
+    $('settingsDefaultAccessSummary').textContent = policySummaryText(
+      state.defaultAccessPolicy,
+      state.defaultAccessPolicy?.readonly !== false
+    );
+  }
+  if ($('settingsPeerAccessSummary')) {
+    $('settingsPeerAccessSummary').textContent = policySummaryText(
+      state.browserAccessPolicy,
+      state.browserAccessPolicy?.readonly !== false
+    );
+  }
+  if ($('settingsDevicesSummary')) {
+    const offline = state.peers.filter((p) => !p.connected).length;
+    $('settingsDevicesSummary').textContent = `${state.peers.length} remembered · ${offline} offline`;
+  }
+  if ($('settingsRelaySummary')) {
+    $('settingsRelaySummary').textContent = IS_RELAY
+      ? 'Connected via Private Relay'
+      : state.networkInfo?.pairing?.relay_web_url
+        ? 'Wi-Fi + Relay Ready'
+        : 'Same Wi-Fi / Hotspot';
+  }
+}
+
+export function renderRecentChips() {
+  const sec = $('settingsRecentSection');
+  const box = $('settingsRecentChips');
+  if (!sec || !box) return;
+  const recent = getRecentOptions();
+  sec.classList.toggle('hidden', !recent.length);
+  box.innerHTML = '';
+  for (const lbl of recent.slice(0, 6)) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'settings-chip';
+    b.textContent = lbl;
+    b.onclick = () => {
+      if (lbl === 'Default Device Access' && state.role === 'mac_admin') openDefaultAccessModal(b);
+      else if (lbl === 'Shared File Access') openBrowserAccessModal(b);
+      else if (lbl === 'Clear Offline Devices' && $('btnClearOfflinePeers')) $('btnClearOfflinePeers').click();
+      else if (lbl === 'Grant All Permissions' && $('btnGrantAllPerms')) $('btnGrantAllPerms').click();
+      else if (lbl === 'Connect / QR') {
+        closeModal('settingsModal');
+        showPairModal(Boolean(state.token), b);
+      } else toast(lbl);
+    };
+    box.appendChild(b);
+  }
+}
+
+export function openSettingsModal(triggerEl) {
+  $('settingsDeviceName').value = getSavedClientDeviceName() || defaultDeviceLabel();
+  $('settingsAutoClip').checked = Boolean($('chkAutoClip').checked);
+  try {
+    $('settingsShowHidden').checked = localStorage.getItem('nb_show_hidden') === '1';
+  } catch (_) {}
+  renderRecentChips();
+  updateSettingsSummaries();
+  refreshBrowserPermissionsStatus();
+
+  $('btnSaveDeviceName').onclick = () => {
+    const val = $('settingsDeviceName').value.trim();
+    if (!val) return;
+    saveClientDeviceName(val);
+    recordRecentOption('Device Display Name');
+    toast('Saved device name: ' + val);
+    renderRecentChips();
+  };
+  $('settingsShowHidden').onchange = (e) => {
+    try {
+      localStorage.setItem('nb_show_hidden', e.target.checked ? '1' : '0');
+    } catch (_) {}
+    state.panes.mac.includeHidden = e.target.checked;
+    state.panes.phone.includeHidden = e.target.checked;
+    $('hiddenMac').checked = e.target.checked;
+    $('hiddenPhone').checked = e.target.checked;
+    recordRecentOption('Show Hidden Files');
+    loadPane('mac', state.panes.mac.path);
+  };
+  $('settingsAutoClip').onchange = (e) => {
+    $('chkAutoClip').checked = e.target.checked;
+    $('chkAutoClip').dispatchEvent(new Event('change'));
+    recordRecentOption('Auto-sync Clipboard');
+  };
+  $('btnSettingsDefaultAccess').onclick = (ev) => openDefaultAccessModal(ev.currentTarget);
+  $('btnSettingsPeerAccess').onclick = (ev) => openBrowserAccessModal(ev.currentTarget);
+  $('btnSettingsOpenPair').onclick = () => {
+    recordRecentOption('Connect / QR');
+    closeModal('settingsModal');
+    showPairModal(Boolean(state.token), $('btnOpenPair'));
+  };
+  $('btnClearOfflinePeers').onclick = async () => {
+    try {
+      const res = await apiFetch('/api/peers/offline', { method: 'DELETE' });
+      recordRecentOption('Clear Offline Devices');
+      await refreshPeers();
+      updateSettingsSummaries();
+      renderRecentChips();
+      toast(res.removed ? `Cleared ${res.removed} offline device(s)` : 'No offline devices to clear');
+    } catch (err) {
+      toast('Error: ' + err.message);
+    }
+  };
+  $('btnGrantAllPerms').onclick = async () => {
+    recordRecentOption('Grant All Permissions');
+    if ('Notification' in window && Notification.permission === 'default') {
+      try {
+        await Notification.requestPermission();
+      } catch (_) {}
+    }
+    if (navigator.clipboard && navigator.clipboard.readText) {
+      try {
+        await navigator.clipboard.readText();
+      } catch (_) {}
+    }
+    if (window.showDirectoryPicker && state.role === 'peer' && state.writableDirHandles.size === 0) {
+      try {
+        const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
+        state.writableDirHandles.set('dir_' + (state.writableDirHandles.size + 1), { name: handle.name, handle });
+        renderLocalShareLists();
+      } catch (_) {}
+    }
+    await refreshBrowserPermissionsStatus();
+    renderRecentChips();
+    toast('Permissions checked');
+  };
+
+  openModalFrom('settingsModal', triggerEl, 'modal_settings');
+}
+
+export function bindSettingsEvents() {
+  if ($('btnOpenSettings')) $('btnOpenSettings').onclick = () => openSettingsModal($('btnOpenSettings'));
+  if ($('btnCloseSettings')) $('btnCloseSettings').onclick = () => closeModal('settingsModal');
+}

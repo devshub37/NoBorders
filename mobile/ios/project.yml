@@ -1,6 +1,7 @@
 name: NoBorders
 options:
   bundleIdPrefix: com.noborders
+  createIntermediateGroups: true
   deploymentTarget:
     iOS: "16.0"
 targets:
@@ -9,9 +10,11 @@ targets:
     platform: iOS
     sources:
       - path: NoBorders
-    info:
-      path: NoBorders/Info.plist
+        excludes:
+          - "Info.plist"
     settings:
       base:
+        INFOPLIST_FILE: NoBorders/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
         PRODUCT_BUNDLE_IDENTIFIER: com.noborders.ios
         SWIFT_VERSION: "5.9"

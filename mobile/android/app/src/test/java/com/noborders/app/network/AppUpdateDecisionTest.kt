@@ -8,43 +8,43 @@ class AppUpdateDecisionTest {
 
     @Test
     fun isNewerVersionComparesSemverAndPrerelease() {
-        assertTrue(HybridConnectionManager.isNewerVersion("0.3.2", "0.3.3"))
-        assertTrue(HybridConnectionManager.isNewerVersion("0.3.2", "v0.4.2"))
-        assertTrue(HybridConnectionManager.isNewerVersion("0.3.3-beta.1", "0.3.3"))
-        assertFalse(HybridConnectionManager.isNewerVersion("0.3.2", "0.3.2"))
-        assertFalse(HybridConnectionManager.isNewerVersion("0.3.2", "0.3.2-rc.1"))
-        assertFalse(HybridConnectionManager.isNewerVersion("0.3.2", "0.3.1"))
+        assertTrue(HybridConnectionManager.isNewerVersion("99.0.0", "99.0.1"))
+        assertTrue(HybridConnectionManager.isNewerVersion("99.0.0", "v99.2.0"))
+        assertTrue(HybridConnectionManager.isNewerVersion("99.0.1-beta.1", "99.0.1"))
+        assertFalse(HybridConnectionManager.isNewerVersion("99.0.0", "99.0.0"))
+        assertFalse(HybridConnectionManager.isNewerVersion("99.0.0", "99.0.0-rc.1"))
+        assertFalse(HybridConnectionManager.isNewerVersion("99.0.1", "99.0.0"))
     }
 
     @Test
     fun shouldNotifyUpdateTriggersOncePerPublishedVersionAndRespectsSkip() {
         assertTrue(
             HybridConnectionManager.shouldNotifyUpdate(
-                latestVersion = "0.3.3",
+                latestVersion = "99.0.1",
                 skippedVersion = null,
                 lastNotifiedVersion = null,
             )
         )
         assertFalse(
             HybridConnectionManager.shouldNotifyUpdate(
-                latestVersion = "0.3.3",
+                latestVersion = "99.0.1",
                 skippedVersion = null,
-                lastNotifiedVersion = "0.3.3",
+                lastNotifiedVersion = "99.0.1",
             )
         )
         assertFalse(
             HybridConnectionManager.shouldNotifyUpdate(
-                latestVersion = "0.3.3",
-                skippedVersion = "0.3.3",
+                latestVersion = "99.0.1",
+                skippedVersion = "99.0.1",
                 lastNotifiedVersion = null,
             )
         )
-        // New release v0.3.4 notifies even if v0.3.3 was skipped or previously notified
+        // New release v99.0.2 notifies even if v99.0.1 was skipped or previously notified
         assertTrue(
             HybridConnectionManager.shouldNotifyUpdate(
-                latestVersion = "0.3.4",
-                skippedVersion = "0.3.3",
-                lastNotifiedVersion = "0.3.3",
+                latestVersion = "99.0.2",
+                skippedVersion = "99.0.1",
+                lastNotifiedVersion = "99.0.1",
             )
         )
     }
@@ -53,7 +53,7 @@ class AppUpdateDecisionTest {
     fun shouldSurfaceUpdateDialogRespectsChoiceAndAllowsManualCheck() {
         assertTrue(
             HybridConnectionManager.shouldSurfaceUpdateDialog(
-                latestVersion = "0.3.3",
+                latestVersion = "99.0.1",
                 force = false,
                 skippedVersion = null,
                 dismissedPromptVersion = null,
@@ -62,36 +62,36 @@ class AppUpdateDecisionTest {
         // Choosing "Later" or "Skip" suppresses automatic modal popup for that same release
         assertFalse(
             HybridConnectionManager.shouldSurfaceUpdateDialog(
-                latestVersion = "0.3.3",
+                latestVersion = "99.0.1",
                 force = false,
                 skippedVersion = null,
-                dismissedPromptVersion = "0.3.3",
+                dismissedPromptVersion = "99.0.1",
             )
         )
         assertFalse(
             HybridConnectionManager.shouldSurfaceUpdateDialog(
-                latestVersion = "0.3.3",
+                latestVersion = "99.0.1",
                 force = false,
-                skippedVersion = "0.3.3",
+                skippedVersion = "99.0.1",
                 dismissedPromptVersion = null,
             )
         )
         // Manual "Check for Updates" still offers the dialog for user decision
         assertTrue(
             HybridConnectionManager.shouldSurfaceUpdateDialog(
-                latestVersion = "0.3.3",
+                latestVersion = "99.0.1",
                 force = true,
-                skippedVersion = "0.3.3",
-                dismissedPromptVersion = "0.3.3",
+                skippedVersion = "99.0.1",
+                dismissedPromptVersion = "99.0.1",
             )
         )
         // Next published version surfaces automatically again
         assertTrue(
             HybridConnectionManager.shouldSurfaceUpdateDialog(
-                latestVersion = "0.3.4",
+                latestVersion = "99.0.2",
                 force = false,
-                skippedVersion = "0.3.3",
-                dismissedPromptVersion = "0.3.3",
+                skippedVersion = "99.0.1",
+                dismissedPromptVersion = "99.0.1",
             )
         )
     }

@@ -49,7 +49,14 @@ echo "Generating NoBorders.app icon..."
 echo "Compiling NoBorders native macOS app..."
 SWIFT_FILES=(
   "$ROOT_DIR/noborders/mac/app/NoBordersTheme.swift"
+  "$ROOT_DIR/noborders/mac/app/Models.swift"
+  "$ROOT_DIR/noborders/mac/app/HubApiClient.swift"
   "$ROOT_DIR/noborders/mac/app/NoBordersHubClient.swift"
+  "$ROOT_DIR/noborders/mac/app/Views/PeerRowView.swift"
+  "$ROOT_DIR/noborders/mac/app/Views/AccessPopover.swift"
+  "$ROOT_DIR/noborders/mac/app/Views/SettingsView.swift"
+  "$ROOT_DIR/noborders/mac/app/Views/MediaPlayerModels.swift"
+  "$ROOT_DIR/noborders/mac/app/Views/MediaPlayerControls.swift"
   "$ROOT_DIR/noborders/mac/app/NoBordersMediaPlayer.swift"
   "$ROOT_DIR/noborders/mac/app/NoBordersViews.swift"
   "$ROOT_DIR/noborders/mac/app/NoBordersAppMain.swift"
@@ -87,7 +94,34 @@ fi
 
 RAW_VERSION="${NOBORDERS_VERSION_NAME:-}"
 if [[ -z "$RAW_VERSION" ]]; then
-  RAW_VERSION="$(.venv/bin/python -c "import re, pathlib; m=re.search(r'^version\\s*=\\s*\"([^\"]+)\"', pathlib.Path('pyproject.toml').read_text(), re.M); print(m.group(1) if m else '0.3.7')")"
+  RAW_VERSION="$(.venv/bin/python - <<'PY'
+import pathlib, re, sys
+
+py_ver = ""
+init_path = pathlib.Path("noborders/__init__.py")
+if init_path.is_file():
+    m = re.search(r'^__version__\s*=\s*"([^"]+)"', init_path.read_text(encoding="utf-8"), re.M)
+    if m:
+        py_ver = m.group(1).strip()
+
+proj_ver = ""
+pyproject_path = pathlib.Path("pyproject.toml")
+if pyproject_path.is_file():
+    m = re.search(r'^version\s*=\s*"([^"]+)"', pyproject_path.read_text(encoding="utf-8"), re.M)
+    if m:
+        proj_ver = m.group(1).strip()
+
+ver = py_ver or proj_ver
+if not ver:
+    sys.stderr.write("ERROR: Could not resolve NoBorders version from noborders/__init__.py or pyproject.toml\n")
+    sys.exit(1)
+print(ver)
+PY
+)"
+fi
+if [[ -z "${RAW_VERSION// }" ]]; then
+  echo "ERROR: Resolved NoBorders version is empty" >&2
+  exit 1
 fi
 APP_VERSION="${RAW_VERSION#v}"
 APP_VERSION="${APP_VERSION#V}"

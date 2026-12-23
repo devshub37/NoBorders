@@ -25,44 +25,35 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
-import com.noborders.app.R
 import com.noborders.app.network.HybridConnectionManager
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -78,15 +69,10 @@ import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlin.math.abs
 
 private val audioExtensions = setOf(
     "mp3", "m4a", "aac", "wav", "flac", "ogg", "opus", "amr", "3ga", "wma", "mid", "midi"
 )
-
-private enum class GestureMode {
-    NONE, BRIGHTNESS, VOLUME, SEEK, FASTPLAY, PINCH
-}
 
 /**
  * Full-featured VLC media player Activity ported faithfully from videolan/vlc-android
@@ -105,7 +91,6 @@ class VlcPlayerActivity : ComponentActivity() {
         private const val KEY_AUDIO_BOOST = "audio_boost_enabled"
         private const val KEY_SHOW_REMAINING = "show_remaining_time"
         private const val KEY_ORIENTATION = "orientation_mode"
-        private const val DOUBLE_TAP_JUMP_MS = 10_000L
 
         fun createIntent(context: Context, uri: Uri, title: String? = null, isAudio: Boolean? = null): Intent {
             return Intent(context, VlcPlayerActivity::class.java).apply {
@@ -135,7 +120,6 @@ class VlcPlayerActivity : ComponentActivity() {
     private var mediaUri: Uri? = null
     private var mediaKey: String = ""
 
-    // Observable Compose state synced from Activity & LibVLC callbacks
     private var mediaTitle by mutableStateOf("Media")
     private var isAudioMode by mutableStateOf(false)
     private var isPlaying by mutableStateOf(false)
@@ -168,7 +152,6 @@ class VlcPlayerActivity : ComponentActivity() {
     private var chapters by mutableStateOf<List<VlcChapterUi>>(emptyList())
     private var currentChapter by mutableIntStateOf(-1)
 
-    // Equalizer state
     private var eqEnabled by mutableStateOf(false)
     private var eqPresetNames by mutableStateOf<List<String>>(emptyList())
     private var eqSelectedPreset by mutableIntStateOf(0)
@@ -176,11 +159,9 @@ class VlcPlayerActivity : ComponentActivity() {
     private var eqBandFreqs by mutableStateOf<List<Float>>(emptyList())
     private var eqBandAmps by mutableStateOf<List<Float>>(emptyList())
 
-    // Sleep timer state
     private var sleepEndAtMs by mutableLongStateOf(0L)
     private var sleepStopAtEnd by mutableStateOf(false)
 
-    // Transient HUD info
     private var infoBanner by mutableStateOf<String?>(null)
     private var infoBannerSeq by mutableIntStateOf(0)
     private var gestureOverlayLabel by mutableStateOf<String?>(null)
@@ -213,7 +194,6 @@ class VlcPlayerActivity : ComponentActivity() {
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         audioMax = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
 
-        // Load persisted VLC player preferences
         hwAccelEnabled = prefs.getBoolean(KEY_HW_ACCEL, true)
         audioBoostEnabled = prefs.getBoolean(KEY_AUDIO_BOOST, true)
         showRemaining = prefs.getBoolean(KEY_SHOW_REMAINING, false)
@@ -238,7 +218,6 @@ class VlcPlayerActivity : ComponentActivity() {
         mediaKey = hashKey("${incomingUri}|$mediaTitle")
         pendingResumeMs = prefs.getLong("pos_$mediaKey", 0L)
 
-        // Back button closes sheets / unlocks controls before exiting player
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when {
@@ -304,7 +283,6 @@ class VlcPlayerActivity : ComponentActivity() {
         libVlc = vlc
         mediaPlayer = mp
 
-        // Populate built-in Equalizer presets and band frequencies
         val pCount = runCatching { MediaPlayer.Equalizer.getPresetCount() }.getOrDefault(0)
         eqPresetNames = (0 until pCount).map { i ->
             runCatching { MediaPlayer.Equalizer.getPresetName(i) }.getOrDefault("Preset $i")
@@ -420,7 +398,7 @@ class VlcPlayerActivity : ComponentActivity() {
             val layout = attachedLayout ?: return
             if (!viewsAttached) {
                 runCatching {
-                    mp.attachViews(layout, null, /* subtitles = */ true, /* textureView = */ false)
+                    mp.attachViews(layout, null, true, false)
                     viewsAttached = true
                     mp.videoScale = currentScale
                 }
@@ -432,8 +410,6 @@ class VlcPlayerActivity : ComponentActivity() {
         isBuffering = true
         isEnded = false
 
-        // Stream NoBorders DocumentsProvider URIs over the multi-threaded HTTP 206 Range proxy
-        // instead of single-threaded FUSE ProxyFileDescriptor, fixing 5-6GB+ video playback & seeking.
         if (uri.authority == "${packageName}.documents") {
             streamResolveJob = lifecycleScope.launch {
                 try {
@@ -454,7 +430,6 @@ class VlcPlayerActivity : ComponentActivity() {
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    // Fall back to direct file descriptor only if proxy resolution failed unexpectedly
                     if (activeMedia == null && mediaPlayer === mp && libVlc === vlc) {
                         openMediaViaFileDescriptor(mp, vlc, uri, startPositionMs)
                     }
@@ -912,7 +887,6 @@ class VlcPlayerActivity : ComponentActivity() {
             if (uri != null) loadExternalSubtitle(uri)
         }
 
-        // Keep screen awake while playing video
         DisposableEffect(isPlaying, isAudioMode) {
             if (!isAudioMode && isPlaying) {
                 window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -922,7 +896,6 @@ class VlcPlayerActivity : ComponentActivity() {
             onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
         }
 
-        // Auto-hide HUD after 3.6s while playing video
         LaunchedEffect(controlsVisible, isPlaying, isScrubbing, activeSheet, isLocked, isAudioMode, interactionTick) {
             if (!isAudioMode && controlsVisible && isPlaying && !isScrubbing && activeSheet == VlcOverlaySheet.NONE && !isLocked) {
                 delay(3600L)
@@ -930,7 +903,6 @@ class VlcPlayerActivity : ComponentActivity() {
             }
         }
 
-        // Info banner timeout
         LaunchedEffect(infoBannerSeq) {
             if (infoBannerSeq > 0) {
                 delay(1800L)
@@ -938,7 +910,6 @@ class VlcPlayerActivity : ComponentActivity() {
             }
         }
 
-        // Double-tap seek feedback timeout
         LaunchedEffect(doubleTapSeekSeq) {
             if (doubleTapSeekSeq > 0) {
                 delay(750L)
@@ -948,7 +919,6 @@ class VlcPlayerActivity : ComponentActivity() {
             }
         }
 
-        // Live clock + Sleep timer countdown + live stats sampler
         LaunchedEffect(sleepEndAtMs, sleepStopAtEnd, activeSheet) {
             val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
             while (true) {
@@ -975,11 +945,8 @@ class VlcPlayerActivity : ComponentActivity() {
             }
         }
 
-        // Re-attach audio-only playback if started directly in audio mode
         LaunchedEffect(isAudioMode) {
-            if (isAudioMode) {
-                attachAndStartIfReady()
-            } else if (attachedLayout != null) {
+            if (isAudioMode || attachedLayout != null) {
                 attachAndStartIfReady()
             }
         }
@@ -989,53 +956,18 @@ class VlcPlayerActivity : ComponentActivity() {
                 .fillMaxSize()
                 .background(Color.Black)
         ) {
-            // Video surface OR Audio-only stage
             if (isAudioMode) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 32.dp)
-                        .clickable {
-                            controlsVisible = true
-                            interactionTick++
-                        },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(28.dp),
-                        color = Color(0xFF1A1A1A),
-                        border = BorderStroke(1.dp, VlcDivider),
-                        modifier = Modifier.size(136.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_music_note),
-                                contentDescription = null,
-                                tint = VlcOrange,
-                                modifier = Modifier.size(60.dp)
-                            )
-                        }
+                VlcAudioStage(
+                    mediaTitle = mediaTitle,
+                    isBuffering = isBuffering,
+                    errorMsg = errorMsg,
+                    isEnded = isEnded,
+                    isPlaying = isPlaying,
+                    onTapStage = {
+                        controlsVisible = true
+                        interactionTick++
                     }
-                    Spacer(Modifier.height(22.dp))
-                    Text(
-                        text = mediaTitle,
-                        color = Color.White,
-                        fontSize = 19.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = if (isBuffering && errorMsg.isEmpty()) "Loading…"
-                        else if (isEnded) "Finished"
-                        else if (isPlaying) "Playing audio"
-                        else "Paused",
-                        color = VlcTextMuted,
-                        fontSize = 13.sp
-                    )
-                }
+                )
             } else {
                 AndroidView(
                     factory = { viewCtx ->
@@ -1054,702 +986,131 @@ class VlcPlayerActivity : ComponentActivity() {
                 )
             }
 
-            // Full official VLC Gesture Layer (skipped in PiP or when a modal sheet is open)
             if (!isInPip && activeSheet == VlcOverlaySheet.NONE) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .pointerInput(isLocked, isAudioMode, durationMs, isSeekable) {
-                            val touchSlop = viewConfiguration.touchSlop
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                val downX = down.position.x
-                                val downY = down.position.y
-                                val w = size.width.toFloat().coerceAtLeast(1f)
-                                val h = size.height.toFloat().coerceAtLeast(1f)
-                                val inSafeBounds = downX in safetyMarginPx..(w - safetyMarginPx) &&
-                                    downY in safetyMarginPx..(h - safetyMarginPx)
-
-                                var gestureMode = GestureMode.NONE
-                                var lastX = downX
-                                var lastY = downY
-                                var totalDx = 0f
-                                var totalDy = 0f
-                                var savedRateForFastPlay = playbackRate
-                                var pendingSeekJumpMs = 0
-                                val downTime = System.currentTimeMillis()
-                                var multiTouch = false
-                                var longPressedFastPlay = false
-
-                                while (true) {
-                                    val event = awaitPointerEvent(PointerEventPass.Main)
-                                    val activePointers = event.changes.filter { it.pressed }
-
-                                    if (activePointers.isEmpty()) {
-                                        // Gesture released
-                                        val elapsed = System.currentTimeMillis() - downTime
-                                        if (longPressedFastPlay) {
-                                            fastPlayActive = false
-                                            mediaPlayer?.rate = savedRateForFastPlay
-                                            playbackRate = savedRateForFastPlay
-                                        } else if (gestureMode == GestureMode.SEEK && pendingSeekJumpMs != 0 && isSeekable) {
-                                            seekToMs(positionMs + pendingSeekJumpMs)
-                                            gestureOverlayLabel = null
-                                            gestureOverlayPercent = -1f
-                                        } else if (gestureMode == GestureMode.BRIGHTNESS || gestureMode == GestureMode.VOLUME) {
-                                            gestureOverlayLabel = null
-                                            gestureOverlayPercent = -1f
-                                        } else if (!multiTouch && gestureMode == GestureMode.NONE && elapsed < 350L && abs(totalDx) < touchSlop && abs(totalDy) < touchSlop) {
-                                            // Tap or double-tap detection
-                                            if (isLocked) {
-                                                controlsVisible = !controlsVisible
-                                                interactionTick++
-                                            } else {
-                                                val now = System.currentTimeMillis()
-                                                val isDoubleTap = (now - lastTapAtMs) < 280L && abs(downX - lastTapX) < w * 0.22f
-                                                if (isDoubleTap) {
-                                                    lastTapAtMs = 0L
-                                                    when {
-                                                        downX < w * 0.28f && isSeekable -> {
-                                                            seekToMs(positionMs - DOUBLE_TAP_JUMP_MS)
-                                                            doubleTapSeekAccum = if (doubleTapLastDir == -1) doubleTapSeekAccum + 10 else 10
-                                                            doubleTapLastDir = -1
-                                                            doubleTapSeekText = "-${doubleTapSeekAccum}s"
-                                                            doubleTapSeekSeq++
-                                                        }
-                                                        downX > w * 0.72f && isSeekable -> {
-                                                            seekToMs(positionMs + DOUBLE_TAP_JUMP_MS)
-                                                            doubleTapSeekAccum = if (doubleTapLastDir == 1) doubleTapSeekAccum + 10 else 10
-                                                            doubleTapLastDir = 1
-                                                            doubleTapSeekText = "+${doubleTapSeekAccum}s"
-                                                            doubleTapSeekSeq++
-                                                        }
-                                                        else -> {
-                                                            togglePlayPause()
-                                                            interactionTick++
-                                                        }
-                                                    }
-                                                } else {
-                                                    lastTapAtMs = now
-                                                    lastTapX = downX
-                                                    controlsVisible = !controlsVisible
-                                                    if (controlsVisible) interactionTick++
-                                                }
-                                            }
-                                        }
-                                        break
-                                    }
-
-                                    // Multi-touch pinch to zoom (SURFACE_FIT_SCREEN vs SURFACE_BEST_FIT)
-                                    if (activePointers.size >= 2 && !isLocked && !isAudioMode) {
-                                        multiTouch = true
-                                        gestureMode = GestureMode.PINCH
-                                        val zoom = event.calculateZoom()
-                                        if (zoom > 1.12f && currentScale != MediaPlayer.ScaleType.SURFACE_FIT_SCREEN) {
-                                            setVideoScaleMode(MediaPlayer.ScaleType.SURFACE_FIT_SCREEN)
-                                        } else if (zoom < 0.88f && currentScale == MediaPlayer.ScaleType.SURFACE_FIT_SCREEN) {
-                                            setVideoScaleMode(MediaPlayer.ScaleType.SURFACE_BEST_FIT)
-                                        }
-                                        event.changes.forEach { it.consume() }
-                                        continue
-                                    }
-
-                                    val p = activePointers.first()
-                                    val delta = p.positionChange()
-                                    totalDx += delta.x
-                                    totalDy += delta.y
-                                    val dxStep = p.position.x - lastX
-                                    val dyStep = p.position.y - lastY
-                                    lastX = p.position.x
-                                    lastY = p.position.y
-
-                                    if (isLocked || isAudioMode) continue
-
-                                    // Hold-to-2x FastPlay (250ms hold with minimal movement)
-                                    if (gestureMode == GestureMode.NONE && inSafeBounds &&
-                                        System.currentTimeMillis() - downTime > 260L &&
-                                        abs(totalDx) < touchSlop && abs(totalDy) < touchSlop && isPlaying
-                                    ) {
-                                        longPressedFastPlay = true
-                                        gestureMode = GestureMode.FASTPLAY
-                                        savedRateForFastPlay = playbackRate
-                                        mediaPlayer?.rate = 2.0f
-                                        playbackRate = 2.0f
-                                        fastPlayActive = true
-                                        controlsVisible = false
-                                        continue
-                                    }
-
-                                    if (gestureMode == GestureMode.FASTPLAY) continue
-
-                                    if (gestureMode == GestureMode.NONE && inSafeBounds && (abs(totalDx) > touchSlop * 1.4f || abs(totalDy) > touchSlop * 1.4f)) {
-                                        val coef = if (abs(totalDx) < 0.01f) 99f else abs(totalDy / totalDx)
-                                        gestureMode = if (coef > 2f) {
-                                            when {
-                                                downX < w * 3f / 7f -> GestureMode.BRIGHTNESS
-                                                downX > w * 4f / 7f -> GestureMode.VOLUME
-                                                else -> GestureMode.NONE
-                                            }
-                                        } else if (isSeekable && durationMs > 0L) {
-                                            GestureMode.SEEK
-                                        } else {
-                                            GestureMode.NONE
-                                        }
-                                        if (gestureMode != GestureMode.NONE) controlsVisible = false
-                                    }
-
-                                    when (gestureMode) {
-                                        GestureMode.BRIGHTNESS -> {
-                                            adjustBrightnessByDelta(dyStep, yRangePx)
-                                            p.consume()
-                                        }
-                                        GestureMode.VOLUME -> {
-                                            adjustVolumeByDelta(dyStep, yRangePx)
-                                            p.consume()
-                                        }
-                                        GestureMode.SEEK -> {
-                                            val gestureSizeCm = totalDx / xdpi * 2.54f
-                                            val vCoef = (((abs(downY - p.position.y) / xdpi) + 0.5f) * 2f).toInt().coerceAtLeast(1)
-                                            pendingSeekJumpMs = VlcPlayerCore.computeSwipeSeekJumpMs(
-                                                gestureSizeCm = gestureSizeCm,
-                                                verticalCoef = vCoef,
-                                                currentTimeMs = positionMs,
-                                                lengthMs = durationMs
-                                            )
-                                            val target = (positionMs + pendingSeekJumpMs).coerceIn(0L, durationMs)
-                                            val signPrefix = if (pendingSeekJumpMs >= 0) "+" else ""
-                                            gestureOverlayLabel = "$signPrefix${VlcPlayerCore.millisToString(pendingSeekJumpMs.toLong())} (${VlcPlayerCore.millisToString(target)})"
-                                            gestureOverlayPercent = -1f
-                                            p.consume()
-                                        }
-                                        else -> {}
-                                    }
-                                }
-                            }
-                        }
+                VlcPlayerGestureLayer(
+                    isLocked = isLocked,
+                    isAudioMode = isAudioMode,
+                    isPlaying = isPlaying,
+                    isSeekable = isSeekable,
+                    durationMs = durationMs,
+                    positionMs = positionMs,
+                    playbackRate = playbackRate,
+                    currentScale = currentScale,
+                    safetyMarginPx = safetyMarginPx,
+                    xdpi = xdpi,
+                    yRangePx = yRangePx,
+                    onToggleControls = {
+                        controlsVisible = !controlsVisible
+                        if (controlsVisible) interactionTick++
+                    },
+                    onHideControls = { controlsVisible = false },
+                    onTouchInteraction = { interactionTick++ },
+                    onTogglePlayPause = { togglePlayPause() },
+                    onSeekToMs = { seekToMs(it) },
+                    onAdjustBrightness = { dy, range -> adjustBrightnessByDelta(dy, range) },
+                    onAdjustVolume = { dy, range -> adjustVolumeByDelta(dy, range) },
+                    onUpdateGestureFeedback = { label, pct ->
+                        gestureOverlayLabel = label
+                        gestureOverlayPercent = pct
+                    },
+                    onSetFastPlay = { active, rate ->
+                        fastPlayActive = active
+                        mediaPlayer?.rate = rate
+                        playbackRate = rate
+                    },
+                    onDoubleTapSeekFeedback = { dir ->
+                        doubleTapSeekAccum = if (doubleTapLastDir == dir) doubleTapSeekAccum + 10 else 10
+                        doubleTapLastDir = dir
+                        doubleTapSeekText = if (dir < 0) "-${doubleTapSeekAccum}s" else "+${doubleTapSeekAccum}s"
+                        doubleTapSeekSeq++
+                    },
+                    onSetVideoScaleMode = { setVideoScaleMode(it) }
                 )
             }
 
-            // Buffering Spinner
-            if (isBuffering && errorMsg.isEmpty() && !isInPip) {
-                CircularProgressIndicator(
-                    color = VlcOrange,
-                    modifier = Modifier.align(Alignment.Center)
-                )
-            }
+            VlcPlayerStatusOverlays(
+                isInPip = isInPip,
+                isBuffering = isBuffering,
+                errorMsg = errorMsg,
+                hwAccelEnabled = hwAccelEnabled,
+                fastPlayActive = fastPlayActive,
+                gestureOverlayLabel = gestureOverlayLabel,
+                gestureOverlayPercent = gestureOverlayPercent,
+                gestureOverlayIsBrightness = gestureOverlayIsBrightness,
+                doubleTapSeekText = doubleTapSeekText,
+                doubleTapLastDir = doubleTapLastDir,
+                infoBanner = infoBanner,
+                isLocked = isLocked,
+                controlsVisible = controlsVisible,
+                onUnlock = {
+                    isLocked = false
+                    controlsVisible = true
+                    interactionTick++
+                },
+                onToggleDecodeMode = { reloadEngineKeepingPosition(!hwAccelEnabled) },
+                onClose = { finish() }
+            )
 
-            // Hold-to-2x FastPlay Pill
-            AnimatedVisibility(
-                visible = fastPlayActive && !isInPip,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier.align(Alignment.TopCenter).padding(top = 28.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = VlcHudBg,
-                    border = BorderStroke(1.dp, VlcOrange)
-                ) {
-                    Text(
-                        text = "2x  »",
-                        color = VlcOrange,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)
-                    )
-                }
-            }
+            val showHud = !isInPip && !isLocked && (controlsVisible || isAudioMode) && activeSheet == VlcOverlaySheet.NONE
+            VlcPlayerTopBar(
+                visible = showHud,
+                mediaTitle = mediaTitle,
+                canPip = canUsePip(),
+                isAudioMode = isAudioMode,
+                clockText = clockText,
+                playbackRate = playbackRate,
+                sleepRemainingLabel = sleepRemainingLabel,
+                audioDelayUs = audioDelayUs,
+                spuDelayUs = spuDelayUs,
+                eqEnabled = eqEnabled,
+                onBack = { finish() },
+                onEnterPip = { enterPip() },
+                onOpenSheet = { activeSheet = it }
+            )
 
-            // Gesture Feedback Pill (Brightness / Volume+Boost / Bi-cubic Seek)
-            AnimatedVisibility(
-                visible = gestureOverlayLabel != null && !isInPip,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier.align(Alignment.Center)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = VlcHudBg,
-                    border = BorderStroke(1.dp, VlcDivider)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            if (gestureOverlayPercent >= 0f) {
-                                Icon(
-                                    painter = painterResource(
-                                        if (gestureOverlayIsBrightness) R.drawable.ic_vlc_brightness else R.drawable.ic_volume_up
-                                    ),
-                                    contentDescription = null,
-                                    tint = VlcOrange,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                            Text(
-                                text = gestureOverlayLabel.orEmpty(),
-                                color = Color.White,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 15.sp,
-                                fontFamily = FontFamily.Monospace
-                            )
-                        }
-                        if (gestureOverlayPercent >= 0f) {
-                            LinearProgressIndicator(
-                                progress = { gestureOverlayPercent.coerceIn(0f, 1f) },
-                                color = VlcOrange,
-                                trackColor = Color(0x44FFFFFF),
-                                modifier = Modifier.width(140.dp).height(5.dp).clip(RoundedCornerShape(3.dp))
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Double-tap seek pill (-10s / +10s stacked)
-            AnimatedVisibility(
-                visible = doubleTapSeekText != null && !isInPip,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier
-                    .align(if (doubleTapLastDir < 0) Alignment.CenterStart else Alignment.CenterEnd)
-                    .padding(horizontal = 36.dp)
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = VlcHudBg,
-                    border = BorderStroke(1.dp, VlcOrange)
-                ) {
-                    Text(
-                        text = doubleTapSeekText.orEmpty(),
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp)
-                    )
-                }
-            }
-
-            // Transient Info Banner
-            AnimatedVisibility(
-                visible = infoBanner != null && !isInPip && gestureOverlayLabel == null,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier.align(Alignment.TopCenter).padding(top = 74.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = VlcHudBg,
-                    border = BorderStroke(1.dp, VlcDivider)
-                ) {
-                    Text(
-                        text = infoBanner.orEmpty(),
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-                    )
-                }
-            }
-
-            // Error Overlay
-            if (errorMsg.isNotEmpty() && !isInPip) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = VlcSheetBg,
-                    border = BorderStroke(1.dp, VlcDivider),
-                    modifier = Modifier.align(Alignment.Center).padding(horizontal = 24.dp)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(20.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Text(errorMsg, color = Color.White, fontSize = 14.5.sp)
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Button(
-                                onClick = { reloadEngineKeepingPosition(!hwAccelEnabled) },
-                                colors = ButtonDefaults.buttonColors(containerColor = VlcOrange, contentColor = Color.Black)
-                            ) { Text("Try ${if (hwAccelEnabled) "SW" else "HW"} Decode") }
-                            OutlinedButton(
-                                onClick = { finish() },
-                                border = BorderStroke(1.dp, VlcDivider)
-                            ) { Text("Close", color = Color.White) }
-                        }
-                    }
-                }
-            }
-
-            // Lock Mode Floating Unlock Pill
-            AnimatedVisibility(
-                visible = isLocked && controlsVisible && !isInPip,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 36.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = VlcHudBg,
-                    border = BorderStroke(1.dp, VlcOrange),
-                    modifier = Modifier.clickable {
-                        isLocked = false
-                        controlsVisible = true
+            VlcPlayerBottomBar(
+                visible = showHud,
+                isScrubbing = isScrubbing,
+                scrubFraction = scrubFraction,
+                positionMs = positionMs,
+                durationMs = durationMs,
+                isSeekable = isSeekable,
+                showRemaining = showRemaining,
+                isPlaying = isPlaying,
+                isEnded = isEnded,
+                isAudioMode = isAudioMode,
+                abRepeat = abRepeat,
+                onSetScrubbing = { scrubbing, frac ->
+                    isScrubbing = scrubbing
+                    scrubFraction = frac
+                },
+                onSeekToMs = { seekToMs(it) },
+                onToggleRemaining = {
+                    showRemaining = !showRemaining
+                    prefs.edit().putBoolean(KEY_SHOW_REMAINING, showRemaining).apply()
+                },
+                onUpdateAbRepeat = { abRepeat = it },
+                onLock = { isLocked = true },
+                onOpenTracks = {
+                    refreshTracksAndChapters()
+                    activeSheet = VlcOverlaySheet.TRACKS
+                },
+                onTogglePlayPause = { togglePlayPause() },
+                onCycleScaleOrEq = {
+                    if (isAudioMode) {
+                        activeSheet = VlcOverlaySheet.EQUALIZER
+                    } else {
+                        cycleMainVideoScale()
                         interactionTick++
                     }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_vlc_unlock),
-                            contentDescription = "Unlock",
-                            tint = VlcOrange,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Text("Tap to unlock", color = Color.White, fontWeight = FontWeight.Medium, fontSize = 13.5.sp)
-                    }
-                }
-            }
+                },
+                onOpenOptions = {
+                    refreshTracksAndChapters()
+                    activeSheet = VlcOverlaySheet.OPTIONS
+                },
+                onInteraction = { interactionTick++ }
+            )
 
-            // Full Official VLC HUD Top Bar (player_hud_right.xml)
-            AnimatedVisibility(
-                visible = !isInPip && !isLocked && (controlsVisible || isAudioMode) && activeSheet == VlcOverlaySheet.NONE,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier.align(Alignment.TopCenter)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Brush.verticalGradient(listOf(Color(0xD9000000), Color.Transparent)))
-                        .statusBarsPadding()
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(onClick = { finish() }) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_vlc_back),
-                                contentDescription = "Back",
-                                tint = Color.White,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                        Text(
-                            text = mediaTitle,
-                            color = Color.White,
-                            fontSize = 16.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (canUsePip() && !isAudioMode) {
-                            IconButton(onClick = { enterPip() }) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_vlc_pip),
-                                    contentDescription = "Picture-in-Picture",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(21.dp)
-                                )
-                            }
-                        }
-                        Text(
-                            text = clockText,
-                            color = Color.White,
-                            fontSize = 13.5.sp,
-                            modifier = Modifier.padding(end = 10.dp)
-                        )
-                    }
-
-                    // Quick Action Chips (matching player_hud_right.xml)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 10.dp, vertical = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (playbackRate != 1.0f) {
-                            VlcHudChip(VlcPlayerCore.formatRateString(playbackRate)) {
-                                activeSheet = VlcOverlaySheet.SPEED
-                            }
-                        }
-                        if (sleepRemainingLabel != null) {
-                            VlcHudChip("Sleep: $sleepRemainingLabel") {
-                                activeSheet = VlcOverlaySheet.SLEEP_TIMER
-                            }
-                        }
-                        if (audioDelayUs != 0L) {
-                            VlcHudChip("Audio: ${audioDelayUs / 1000L}ms") {
-                                activeSheet = VlcOverlaySheet.AUDIO_DELAY
-                            }
-                        }
-                        if (spuDelayUs != 0L) {
-                            VlcHudChip("Sub: ${spuDelayUs / 1000L}ms") {
-                                activeSheet = VlcOverlaySheet.SUB_DELAY
-                            }
-                        }
-                        if (eqEnabled) {
-                            VlcHudChip("EQ") {
-                                activeSheet = VlcOverlaySheet.EQUALIZER
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Full Official VLC HUD Bottom Bar (player_hud.xml)
-            AnimatedVisibility(
-                visible = !isInPip && !isLocked && (controlsVisible || isAudioMode) && activeSheet == VlcOverlaySheet.NONE,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier.align(Alignment.BottomCenter)
-            ) {
-                val displayedPos = if (isScrubbing && durationMs > 0L) {
-                    (scrubFraction * durationMs).toLong()
-                } else {
-                    positionMs
-                }
-                val sliderVal = if (isScrubbing) {
-                    scrubFraction
-                } else if (durationMs > 0L) {
-                    (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-                } else {
-                    0f
-                }
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xE0000000))))
-                        .navigationBarsPadding()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    // A–B repeat controls bar (ab_repeat_controls.xml)
-                    if (abRepeat.active) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.padding(bottom = 4.dp)
-                        ) {
-                            Surface(
-                                color = VlcOrange,
-                                shape = RoundedCornerShape(999.dp),
-                                modifier = Modifier.clickable {
-                                    abRepeat = abRepeat.setNextMarker(positionMs)
-                                    interactionTick++
-                                }
-                            ) {
-                                Text(
-                                    text = when {
-                                        abRepeat.startMs < 0L -> "Set A"
-                                        abRepeat.stopMs < 0L -> "Set B (${VlcPlayerCore.millisToString(abRepeat.startMs)})"
-                                        else -> "A ${VlcPlayerCore.millisToString(abRepeat.startMs)} – B ${VlcPlayerCore.millisToString(abRepeat.stopMs)}"
-                                    },
-                                    color = Color.Black,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 12.sp,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                                )
-                            }
-                            TextButton(
-                                onClick = { abRepeat = abRepeat.resetMarkers() },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                            ) { Text("Reset", color = Color.White, fontSize = 12.sp) }
-                            TextButton(
-                                onClick = { abRepeat = abRepeat.disable() },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                            ) { Text("Off", color = VlcTextMuted, fontSize = 12.sp) }
-                        }
-                    }
-
-                    // Elapsed + Remaining/Total time row
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = VlcPlayerCore.millisToString(displayedPos),
-                            color = Color.White,
-                            fontSize = 12.5.sp,
-                            fontFamily = FontFamily.Monospace
-                        )
-                        Text(
-                            text = VlcPlayerCore.formatLengthDisplay(displayedPos, durationMs, showRemaining),
-                            color = Color.White,
-                            fontSize = 12.5.sp,
-                            fontFamily = FontFamily.Monospace,
-                            modifier = Modifier.clickable {
-                                showRemaining = !showRemaining
-                                prefs.edit().putBoolean(KEY_SHOW_REMAINING, showRemaining).apply()
-                                interactionTick++
-                            }
-                        )
-                    }
-
-                    // Orange VLC Seekbar with A/B Repeat Marker Pins
-                    Box(modifier = Modifier.fillMaxWidth()) {
-                        Slider(
-                            value = sliderVal,
-                            enabled = isSeekable && durationMs > 0L,
-                            onValueChange = { f ->
-                                isScrubbing = true
-                                scrubFraction = f
-                                interactionTick++
-                            },
-                            onValueChangeFinished = {
-                                if (durationMs > 0L) {
-                                    seekToMs((scrubFraction * durationMs).toLong())
-                                }
-                                isScrubbing = false
-                                interactionTick++
-                            },
-                            colors = SliderDefaults.colors(
-                                thumbColor = VlcOrange,
-                                activeTrackColor = VlcOrange,
-                                inactiveTrackColor = Color(0x55FFFFFF)
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        val aFrac = abRepeat.startFraction(durationMs)
-                        val bFrac = abRepeat.stopFraction(durationMs)
-                        if (aFrac >= 0f || bFrac >= 0f) {
-                            BoxWithConstraints(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(10.dp)
-                                    .align(Alignment.TopCenter)
-                                    .padding(horizontal = 8.dp)
-                            ) {
-                                if (aFrac >= 0f) {
-                                    Box(
-                                        modifier = Modifier
-                                            .offset(x = maxWidth * aFrac)
-                                            .width(3.dp)
-                                            .height(10.dp)
-                                            .background(VlcOrange)
-                                    )
-                                }
-                                if (bFrac >= 0f) {
-                                    Box(
-                                        modifier = Modifier
-                                            .offset(x = maxWidth * bFrac)
-                                            .width(3.dp)
-                                            .height(10.dp)
-                                            .background(VlcOrange)
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // Bottom Control Bar (Tracks | Lock/Orientation | -10s | Play/Pause | +10s | Aspect | More)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        IconButton(onClick = { isLocked = true }) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_vlc_lock),
-                                contentDescription = "Lock controls",
-                                tint = Color.White,
-                                modifier = Modifier.size(21.dp)
-                            )
-                        }
-                        IconButton(onClick = {
-                            refreshTracksAndChapters()
-                            activeSheet = VlcOverlaySheet.TRACKS
-                        }) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_vlc_tracks),
-                                contentDescription = "Audio and Subtitles",
-                                tint = Color.White,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                        IconButton(onClick = { seekToMs(positionMs - DOUBLE_TAP_JUMP_MS); interactionTick++ }) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_replay_10),
-                                contentDescription = "Rewind 10 seconds",
-                                tint = Color.White,
-                                modifier = Modifier.size(26.dp)
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(56.dp)
-                                .clip(CircleShape)
-                                .background(VlcOrange)
-                                .clickable {
-                                    togglePlayPause()
-                                    interactionTick++
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                painter = painterResource(
-                                    if (isPlaying && !isEnded) R.drawable.ic_pause else R.drawable.ic_play
-                                ),
-                                contentDescription = if (isPlaying && !isEnded) "Pause" else "Play",
-                                tint = Color.Black,
-                                modifier = Modifier.size(28.dp)
-                            )
-                        }
-                        IconButton(onClick = { seekToMs(positionMs + DOUBLE_TAP_JUMP_MS); interactionTick++ }) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_forward_10),
-                                contentDescription = "Forward 10 seconds",
-                                tint = Color.White,
-                                modifier = Modifier.size(26.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                if (isAudioMode) {
-                                    activeSheet = VlcOverlaySheet.EQUALIZER
-                                } else {
-                                    cycleMainVideoScale()
-                                    interactionTick++
-                                }
-                            }
-                        ) {
-                            Icon(
-                                painter = painterResource(
-                                    if (isAudioMode) R.drawable.ic_vlc_equalizer else R.drawable.ic_aspect_fit
-                                ),
-                                contentDescription = if (isAudioMode) "Equalizer" else "Aspect ratio",
-                                tint = Color.White,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                        IconButton(onClick = {
-                            refreshTracksAndChapters()
-                            activeSheet = VlcOverlaySheet.OPTIONS
-                        }) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_vlc_more),
-                                contentDescription = "More options",
-                                tint = Color.White,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Active VLC Sheets & Floating Delay Adjusters
             if (!isInPip) {
                 when (activeSheet) {
                     VlcOverlaySheet.OPTIONS -> VlcOptionsSheet(
@@ -2007,26 +1368,5 @@ class VlcPlayerActivity : ComponentActivity() {
                 }
             }
         }
-    }
-
-    private var lastTapAtMs = 0L
-    private var lastTapX = 0f
-}
-
-@Composable
-private fun VlcHudChip(text: String, onClick: () -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = VlcHudBg,
-        border = BorderStroke(1.dp, VlcOrange.copy(alpha = 0.65f)),
-        modifier = Modifier.clickable(onClick = onClick)
-    ) {
-        Text(
-            text = text,
-            color = VlcOrange,
-            fontSize = 11.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-        )
     }
 }

@@ -374,3 +374,195 @@ async def test_bidirectional_instant_unlink_closes_websocket(tmp_path: Path):
                 assert hub.pair_store.verify_token(p2["auth_token"]) is None
     finally:
         await hub.stop()
+
+
+async def test_hub_controller_clear_offline_peers_and_access_policy(tmp_path: Path):
+    import json
+    import aiohttp
+
+    ctrl = HubController(state_dir=tmp_path, port=0, tls_port=-1, webdav_port=-1, enable_bonjour=False)
+    await asyncio.to_thread(ctrl.start)
+    try:
+        snap = await asyncio.to_thread(ctrl.snapshot)
+        assert snap["online"] is True
+        base = f"http://127.0.0.1:{snap['port']}"
+
+        async with aiohttp.ClientSession() as session:
+            pin1 = (await asyncio.to_thread(ctrl.snapshot))["pairing"]["pin"]
+            async with session.post(
+                f"{base}/api/pair/complete",
+                json={"pin": pin1, "device_id": "peer_online", "device_name": "OnlinePhone", "platform": "android"},
+            ) as r1:
+                assert r1.status == 200
+                p_online = await r1.json()
+
+            pin2 = (await asyncio.to_thread(ctrl.snapshot))["pairing"]["pin"]
+            async with session.post(
+                f"{base}/api/pair/complete",
+                json={"pin": pin2, "device_id": "peer_offline", "device_name": "OfflinePhone", "platform": "ios"},
+            ) as r2:
+                assert r2.status == 200
+                p_offline = await r2.json()
+
+            async with session.ws_connect(f"{base}/ws/peer") as ws_online:
+                await ws_online.send_str(
+                    json.dumps({"type": "peer_auth", "token": p_online["auth_token"], "e2ee": False})
+                )
+                ack = json.loads(await ws_online.receive_str(timeout=2.0))
+                assert ack["type"] == "peer_auth_ok"
+
+                # Omitting `readonly` kwarg preserves policy["readonly"] = False
+                saved_pol = await asyncio.to_thread(
+                    ctrl.set_peer_access_policy,
+                    "peer_online",
+                    {"readonly": False, "allowed_roots": ["home"], "allowed_paths": None, "denied_paths": []},
+                )
+                assert saved_pol["readonly"] is False
+                assert saved_pol["allowed_roots"] == ["home"]
+
+                notify_raw = json.loads(await ws_online.receive_str(timeout=2.0))
+                assert notify_raw["type"] == "notify"
+                assert notify_raw["method"] == "peer.access_changed"
+                assert notify_raw["params"]["readonly"] is False
+                assert notify_raw["params"]["access_policy"]["readonly"] is False
+
+                # set_default_access_policy also preserves policy["readonly"] = False when kwarg is omitted,
+                # and defaults to True when omitted in both policy and readonly kwarg.
+                def_false = await asyncio.to_thread(
+                    ctrl.set_default_access_policy,
+                    {"readonly": False, "allowed_roots": ["home"], "allowed_paths": None, "denied_paths": []},
+                )
+                assert def_false["readonly"] is False
+                def_default = await asyncio.to_thread(ctrl.set_default_access_policy, {"allowed_roots": None})
+                assert def_default["readonly"] is True
+
+                # clear_offline_peers deletes disconnected peers without AttributeError while keeping online peers
+                removed = await asyncio.to_thread(ctrl.clear_offline_peers)
+                assert removed == 1
+
+                after_snap = await asyncio.to_thread(ctrl.snapshot)
+                peer_ids = [p["peer_id"] for p in after_snap["peers"]]
+                assert "peer_online" in peer_ids
+                assert "peer_offline" not in peer_ids
+                online_entry = next(p for p in after_snap["peers"] if p["peer_id"] == "peer_online")
+                assert online_entry["access_policy"]["readonly"] is False
+
+                async def _check_store(h: MacHubServer) -> tuple[bool, bool]:
+                    return (
+                        h.pair_store.get_peer("peer_offline") is None
+                        and h.pair_store.verify_token(p_offline["auth_token"]) is None,
+                        h.pair_store.get_peer("peer_online") is not None,
+                    )
+
+                offline_gone, online_kept = await asyncio.to_thread(ctrl.submit, _check_store)
+                assert offline_gone is True
+                assert online_kept is True
+    finally:
+        await asyncio.to_thread(ctrl.stop)
+
+
+async def test_phone_agent_reads_canonical_access_policy_readonly(tmp_path: Path):
+    import json
+    from aiohttp import web
+    from noborders.core.config import PhoneAgentConfig
+    from noborders.phone.agent import PhonePeerAgent
+
+    phone_root = tmp_path / "phone_root"
+    phone_root.mkdir()
+    agent = PhonePeerAgent(
+        PhoneAgentConfig(
+            device_name="TestPhone",
+            state_dir=tmp_path / "phone_state",
+            roots=[RootSpec(id="internal", name="Phone", path=phone_root)],
+            enable_clipboard_sync=False,
+        ),
+        prefer_lan=True,
+    )
+
+    # 1) _extract_readonly prefers canonical access_policy.readonly over top-level readonly
+    assert PhonePeerAgent._extract_readonly({"access_policy": {"readonly": False}, "readonly": True}) is False
+    assert PhonePeerAgent._extract_readonly({"peer": {"access_policy": {"readonly": False}}, "readonly": True}) is False
+    assert PhonePeerAgent._extract_readonly({"readonly": False}) is False
+    assert PhonePeerAgent._extract_readonly({}) is True
+
+    # 2) End-to-end check for pair(), peer_auth_ok, and peer.access_changed RPC notification
+    app = web.Application()
+    send_access_changed = asyncio.Event()
+
+    async def handle_health(_req: web.Request) -> web.Response:
+        return web.json_response({"ok": True, "device_id": "hub_1"})
+
+    async def handle_pair_complete(_req: web.Request) -> web.Response:
+        return web.json_response(
+            {
+                "mac_id": "hub_1",
+                "mac_name": "MockHub",
+                "auth_token": "tok_1",
+                "access_policy": {"readonly": False},
+                "readonly": True,  # conflicting legacy top-level field must lose to access_policy.readonly
+            }
+        )
+
+    async def handle_ws_peer(request: web.Request) -> web.WebSocketResponse:
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        _ = json.loads(await ws.receive_str())
+        await ws.send_str(
+            json.dumps(
+                {
+                    "type": "peer_auth_ok",
+                    "mac_id": "hub_1",
+                    "mac_name": "MockHub",
+                    "e2ee": False,
+                    "access_policy": {"readonly": True},
+                    "readonly": False,  # conflicting legacy field must lose to access_policy.readonly
+                }
+            )
+        )
+        await send_access_changed.wait()
+        await ws.send_str(
+            json.dumps(
+                {
+                    "type": "notify",
+                    "method": "peer.access_changed",
+                    "params": {
+                        "access_policy": {"readonly": False},
+                        "readonly": True,  # conflicting legacy field must lose to access_policy.readonly
+                    },
+                }
+            )
+        )
+        async for _msg in ws:
+            pass
+        return ws
+
+    app.router.add_get("/api/health", handle_health)
+    app.router.add_post("/api/pair/complete", handle_pair_complete)
+    app.router.add_get("/ws/peer", handle_ws_peer)
+
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    try:
+        port = site._server.sockets[0].getsockname()[1]
+        base = f"http://127.0.0.1:{port}"
+        saved = await agent.pair(pin="123456", mac_url=base)
+        assert saved["readonly"] is False
+        assert agent.readonly is False
+
+        await agent.start()
+        await asyncio.wait_for(agent.connected_event.wait(), timeout=3.0)
+        assert agent.readonly is True
+
+        send_access_changed.set()
+        for _ in range(40):
+            if agent.readonly is False:
+                break
+            await asyncio.sleep(0.05)
+        assert agent.readonly is False
+        assert agent.pairing["readonly"] is False
+    finally:
+        send_access_changed.set()
+        await agent.stop()
+        await runner.cleanup()

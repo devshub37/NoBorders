@@ -1,0 +1,768 @@
+'use strict';
+
+import {
+  $,
+  API_BASE,
+  IS_ANDROID_UA,
+  base64ToBytes,
+  bytesToBase64,
+  clientIdentityPayload,
+  defaultDeviceLabel,
+  detectedPlatform,
+  escapeHtml,
+  formatBytes,
+  getSavedClientDeviceName,
+  guessMimeByName,
+  hooks,
+  hostLabel,
+  isBrowserPathAllowed,
+  isEditableMime,
+  isImageExt,
+  isRootVisibleByPolicy,
+  normalizePath,
+  state,
+  storageKey,
+  toast,
+  triggerBrowserDownload,
+} from './api.js';
+import { applyPeerAccessUi, renderEntries } from './explorer.js';
+
+export function browserRoots() {
+  const roots = [
+    {
+      name: 'Shared from Phone',
+      path: 'shared',
+      root_id: 'shared',
+      is_dir: true,
+      is_root: true,
+      size: 0,
+      mtime: Date.now() / 1000,
+      ctime: Date.now() / 1000,
+      mime: 'inode/directory',
+      ext: '',
+      has_thumb: false,
+      editable: false,
+      readonly: true,
+    },
+    {
+      name: 'Inbox (From Mac)',
+      path: 'inbox',
+      root_id: 'inbox',
+      is_dir: true,
+      is_root: true,
+      size: 0,
+      mtime: Date.now() / 1000,
+      ctime: Date.now() / 1000,
+      mime: 'inode/directory',
+      ext: '',
+      has_thumb: false,
+      editable: false,
+      readonly: false,
+    },
+  ];
+  for (const [rid, info] of state.writableDirHandles.entries()) {
+    roots.push({
+      name: info.name,
+      path: rid,
+      root_id: rid,
+      is_dir: true,
+      is_root: true,
+      size: 0,
+      mtime: Date.now() / 1000,
+      ctime: Date.now() / 1000,
+      mime: 'inode/directory',
+      ext: '',
+      has_thumb: false,
+      editable: false,
+      readonly: false,
+    });
+  }
+  return roots;
+}
+
+export function visibleBrowserRoots() {
+  return browserRoots().filter((r) => isRootVisibleByPolicy(r.root_id || r.path, state.browserAccessPolicy));
+}
+
+export async function resolveWritableHandle(vpath, createParents = false) {
+  const parts = normalizePath(vpath).split('/');
+  const rootId = parts[0];
+  const info = state.writableDirHandles.get(rootId);
+  if (!info) return null;
+  let dir = info.handle;
+  for (let i = 1; i < parts.length - 1; i++) {
+    dir = await dir.getDirectoryHandle(parts[i], { create: createParents });
+  }
+  return { dir, leaf: parts[parts.length - 1], rootId, parts };
+}
+
+export function findBrowserFile(vpath) {
+  const norm = normalizePath(vpath);
+  return state.sharedFiles.get(norm) || state.inboxFiles.get(norm) || null;
+}
+
+export function assertBrowserAllowed(vpath, isWrite = false) {
+  if (isWrite && state.browserAccessPolicy && state.browserAccessPolicy.readonly !== false) {
+    const err = new Error('View-only mode enabled by browser owner');
+    err.status = 403;
+    throw err;
+  }
+  const norm = normalizePath(vpath || '');
+  if (!norm) return;
+  if (!isBrowserPathAllowed(norm)) {
+    const err = new Error('Access blocked by device owner: ' + norm);
+    err.status = 403;
+    throw err;
+  }
+}
+
+export async function handleBrowserStorageRpc(method, params) {
+  if (method === 'device.info') {
+    return {
+      device_name: getSavedClientDeviceName() || defaultDeviceLabel(),
+      platform: detectedPlatform(),
+      roots: visibleBrowserRoots(),
+    };
+  }
+  if (method === 'fs.roots') {
+    return { roots: visibleBrowserRoots() };
+  }
+  if (method === 'fs.list') {
+    const norm = normalizePath(params.path || '');
+    if (!norm) return { path: '', name: 'Phone Storage', entries: visibleBrowserRoots() };
+    assertBrowserAllowed(norm);
+
+    const rootId = norm.split('/')[0];
+    if (state.writableDirHandles.has(rootId)) {
+      const info = state.writableDirHandles.get(rootId);
+      let dir = info.handle;
+      for (const seg of norm.split('/').slice(1)) {
+        dir = await dir.getDirectoryHandle(seg);
+      }
+      const entries = [];
+      for await (const [name, handle] of dir.entries()) {
+        const vp = `${norm}/${name}`;
+        if (!isBrowserPathAllowed(vp)) continue;
+        if (handle.kind === 'directory') {
+          entries.push({
+            name,
+            path: vp,
+            is_dir: true,
+            size: 0,
+            mtime: Date.now() / 1000,
+            mime: 'inode/directory',
+            ext: '',
+            has_thumb: false,
+            editable: false,
+          });
+        } else {
+          const f = await handle.getFile();
+          const mime = f.type || guessMimeByName(name);
+          entries.push({
+            name,
+            path: vp,
+            is_dir: false,
+            size: f.size,
+            mtime: f.lastModified / 1000,
+            mime,
+            ext: '',
+            has_thumb: isImageExt(name),
+            editable: isEditableMime(name, mime, f.size),
+          });
+        }
+      }
+      entries.sort((a, b) => (a.is_dir === b.is_dir ? a.name.localeCompare(b.name) : a.is_dir ? -1 : 1));
+      return { path: norm, name: norm.split('/').pop(), entries };
+    }
+
+    const map = rootId === 'inbox' ? state.inboxFiles : state.sharedFiles;
+    const prefix = norm + '/';
+    const seenDirs = new Set();
+    const entries = [];
+
+    if (rootId === 'shared') {
+      for (const d of state.sharedDirs) {
+        if (d.startsWith(prefix)) {
+          const rest = d.slice(prefix.length);
+          const first = rest.split('/')[0];
+          const vp = `${norm}/${first}`;
+          if (first && !seenDirs.has(first) && isBrowserPathAllowed(vp)) {
+            seenDirs.add(first);
+            entries.push({
+              name: first,
+              path: vp,
+              is_dir: true,
+              size: 0,
+              mtime: Date.now() / 1000,
+              mime: 'inode/directory',
+              ext: '',
+              has_thumb: false,
+              editable: false,
+            });
+          }
+        }
+      }
+    }
+    for (const [vp, item] of map.entries()) {
+      if (!vp.startsWith(prefix)) continue;
+      const rest = vp.slice(prefix.length);
+      if (!rest) continue;
+      if (rest.includes('/')) {
+        const folder = rest.split('/')[0];
+        const dvp = `${norm}/${folder}`;
+        if (!seenDirs.has(folder) && isBrowserPathAllowed(dvp)) {
+          seenDirs.add(folder);
+          entries.push({
+            name: folder,
+            path: dvp,
+            is_dir: true,
+            size: 0,
+            mtime: item.mtime,
+            mime: 'inode/directory',
+            ext: '',
+            has_thumb: false,
+            editable: false,
+          });
+        }
+      } else if (isBrowserPathAllowed(vp)) {
+        entries.push({
+          name: item.name,
+          path: vp,
+          is_dir: false,
+          size: item.size,
+          mtime: item.mtime,
+          ctime: item.mtime,
+          mime: item.mime,
+          ext: '',
+          has_thumb: isImageExt(item.name),
+          editable: isEditableMime(item.name, item.mime, item.size),
+        });
+      }
+    }
+    entries.sort((a, b) => (a.is_dir === b.is_dir ? a.name.localeCompare(b.name) : a.is_dir ? -1 : 1));
+    return { path: norm, name: norm.split('/').pop(), entries };
+  }
+
+  if (method === 'fs.stat') {
+    const norm = normalizePath(params.path || '');
+    if (!norm) return { name: 'Phone Storage', path: '', is_dir: true };
+    assertBrowserAllowed(norm);
+    const r = browserRoots().find((x) => x.path === norm);
+    if (r) return r;
+    const rootId = norm.split('/')[0];
+    if (state.writableDirHandles.has(rootId)) {
+      const res = await resolveWritableHandle(norm, false);
+      try {
+        await res.dir.getDirectoryHandle(res.leaf);
+        return {
+          name: res.leaf,
+          path: norm,
+          is_dir: true,
+          size: 0,
+          mtime: Date.now() / 1000,
+          mime: 'inode/directory',
+          has_thumb: false,
+          editable: false,
+        };
+      } catch (_) {
+        const fh = await res.dir.getFileHandle(res.leaf);
+        const f = await fh.getFile();
+        const mime = f.type || guessMimeByName(f.name);
+        return {
+          name: f.name,
+          path: norm,
+          is_dir: false,
+          size: f.size,
+          mtime: f.lastModified / 1000,
+          mime,
+          has_thumb: isImageExt(f.name),
+          editable: isEditableMime(f.name, mime, f.size),
+        };
+      }
+    }
+    const item = findBrowserFile(norm);
+    if (item) {
+      return {
+        name: item.name,
+        path: norm,
+        is_dir: false,
+        size: item.size,
+        mtime: item.mtime,
+        mime: item.mime,
+        has_thumb: isImageExt(item.name),
+        editable: isEditableMime(item.name, item.mime, item.size),
+      };
+    }
+    const prefix = norm + '/';
+    if (
+      state.sharedDirs.has(norm) ||
+      Array.from(state.sharedFiles.keys()).some((k) => k.startsWith(prefix)) ||
+      Array.from(state.inboxFiles.keys()).some((k) => k.startsWith(prefix))
+    ) {
+      return {
+        name: norm.split('/').pop(),
+        path: norm,
+        is_dir: true,
+        size: 0,
+        mtime: Date.now() / 1000,
+        mime: 'inode/directory',
+        has_thumb: false,
+        editable: false,
+      };
+    }
+    const err = new Error('Not found: ' + norm);
+    err.status = 404;
+    throw err;
+  }
+
+  if (method === 'fs.read_chunk') {
+    const norm = normalizePath(params.path || '');
+    assertBrowserAllowed(norm);
+    const offset = Number(params.offset || 0);
+    const length = Number(params.length || 262144);
+    let blob;
+    const rootId = norm.split('/')[0];
+    if (state.writableDirHandles.has(rootId)) {
+      const res = await resolveWritableHandle(norm, false);
+      blob = await (await res.dir.getFileHandle(res.leaf)).getFile();
+    } else {
+      const item = findBrowserFile(norm);
+      if (!item) {
+        const e = new Error('File not found');
+        e.status = 404;
+        throw e;
+      }
+      blob = item.file || item.blob;
+    }
+    const slice = blob.slice(offset, offset + length);
+    const bytes = new Uint8Array(await slice.arrayBuffer());
+    return {
+      path: norm,
+      offset,
+      length: bytes.length,
+      total_size: blob.size,
+      eof: offset + bytes.length >= blob.size,
+      data_b64: bytesToBase64(bytes),
+    };
+  }
+
+  if (method === 'fs.read_text') {
+    const norm = normalizePath(params.path || '');
+    assertBrowserAllowed(norm);
+    let blob;
+    const rootId = norm.split('/')[0];
+    if (state.writableDirHandles.has(rootId)) {
+      const res = await resolveWritableHandle(norm, false);
+      blob = await (await res.dir.getFileHandle(res.leaf)).getFile();
+    } else {
+      const item = findBrowserFile(norm);
+      if (!item) {
+        const e = new Error('File not found');
+        e.status = 404;
+        throw e;
+      }
+      blob = item.file || item.blob;
+    }
+    return { path: norm, text: await blob.text() };
+  }
+
+  if (method === 'fs.thumbnail') {
+    const norm = normalizePath(params.path || '');
+    assertBrowserAllowed(norm);
+    let blob;
+    const rootId = norm.split('/')[0];
+    if (state.writableDirHandles.has(rootId)) {
+      const res = await resolveWritableHandle(norm, false);
+      blob = await (await res.dir.getFileHandle(res.leaf)).getFile();
+    } else {
+      const item = findBrowserFile(norm);
+      if (!item) {
+        const e = new Error('Image not found');
+        e.status = 404;
+        throw e;
+      }
+      blob = item.file || item.blob;
+    }
+    const bmp = await createImageBitmap(blob);
+    const max = Number(params.max_size || 320);
+    const scale = Math.min(max / bmp.width, max / bmp.height, 1);
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(bmp.width * scale));
+    canvas.height = Math.max(1, Math.round(bmp.height * scale));
+    canvas.getContext('2d').drawImage(bmp, 0, 0, canvas.width, canvas.height);
+    const jpgBlob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.8));
+    const bytes = new Uint8Array(await jpgBlob.arrayBuffer());
+    return { data_b64: bytesToBase64(bytes), mime: 'image/jpeg' };
+  }
+
+  if (method === 'fs.write_chunk') {
+    const norm = normalizePath(params.path || '');
+    assertBrowserAllowed(norm, true);
+    const rootId = norm.split('/')[0];
+    const bytes = base64ToBytes(params.data_b64 || '');
+    if (state.writableDirHandles.has(rootId)) {
+      const res = await resolveWritableHandle(norm, true);
+      const fh = await res.dir.getFileHandle(res.leaf, { create: true });
+      const writable = await fh.createWritable({ keepExistingData: !params.truncate });
+      await writable.seek(Number(params.offset || 0));
+      await writable.write(bytes);
+      await writable.close();
+      const f = await fh.getFile();
+      return { name: f.name, path: norm, is_dir: false, size: f.size, mtime: f.lastModified / 1000, mime: guessMimeByName(f.name) };
+    }
+
+    if (params.truncate || !state.writeBuffers.has(norm)) {
+      state.writeBuffers.set(norm, []);
+    }
+    state.writeBuffers.get(norm).push(bytes);
+
+    const totalExpected = params.total_size;
+    const isComplete =
+      params.eof === true ||
+      (typeof totalExpected === 'number' && Number(params.offset || 0) + bytes.length >= totalExpected) ||
+      params.eof === undefined;
+    if (isComplete) {
+      const chunks = state.writeBuffers.get(norm) || [bytes];
+      state.writeBuffers.delete(norm);
+      const name = norm.split('/').pop() || 'file';
+      const mime = guessMimeByName(name);
+      const blob = new Blob(chunks, { type: mime });
+      const inboxPath = norm.startsWith('inbox/') ? norm : `inbox/${norm.replace(/^shared\//, '')}`;
+      const url = URL.createObjectURL(blob);
+      state.inboxFiles.set(inboxPath, {
+        blob,
+        name,
+        path: inboxPath,
+        size: blob.size,
+        mtime: Date.now() / 1000,
+        mime,
+        url,
+      });
+      renderLocalShareLists();
+      triggerBrowserDownload(name, blob);
+      toast(`Received from ${hostLabel()}: ` + name);
+      return { name, path: inboxPath, is_dir: false, size: blob.size, mtime: Date.now() / 1000, mime };
+    }
+    return {
+      name: norm.split('/').pop(),
+      path: norm,
+      is_dir: false,
+      size: 0,
+      mtime: Date.now() / 1000,
+      mime: 'application/octet-stream',
+    };
+  }
+
+  if (method === 'fs.write_text') {
+    const norm = normalizePath(params.path || '');
+    assertBrowserAllowed(norm, true);
+    const text = params.text || '';
+    const bytes = new TextEncoder().encode(text);
+    const rootId = norm.split('/')[0];
+    if (state.writableDirHandles.has(rootId)) {
+      const res = await resolveWritableHandle(norm, true);
+      const fh = await res.dir.getFileHandle(res.leaf, { create: true });
+      const w = await fh.createWritable();
+      await w.write(bytes);
+      await w.close();
+      return {
+        name: res.leaf,
+        path: norm,
+        is_dir: false,
+        size: bytes.length,
+        mtime: Date.now() / 1000,
+        mime: 'text/plain',
+        editable: true,
+      };
+    }
+    const name = norm.split('/').pop() || 'note.txt';
+    const blob = new Blob([bytes], { type: 'text/plain' });
+    const inboxPath = norm.startsWith('inbox/') ? norm : `inbox/${norm.replace(/^shared\//, '')}`;
+    const url = URL.createObjectURL(blob);
+    state.inboxFiles.set(inboxPath, {
+      blob,
+      name,
+      path: inboxPath,
+      size: blob.size,
+      mtime: Date.now() / 1000,
+      mime: 'text/plain',
+      url,
+    });
+    renderLocalShareLists();
+    triggerBrowserDownload(name, blob);
+    return {
+      name,
+      path: inboxPath,
+      is_dir: false,
+      size: blob.size,
+      mtime: Date.now() / 1000,
+      mime: 'text/plain',
+      editable: true,
+    };
+  }
+
+  if (method === 'fs.mkdir') {
+    const norm = normalizePath(params.path || '');
+    assertBrowserAllowed(norm, true);
+    const rootId = norm.split('/')[0];
+    if (state.writableDirHandles.has(rootId)) {
+      const info = state.writableDirHandles.get(rootId);
+      let dir = info.handle;
+      for (const seg of norm.split('/').slice(1)) {
+        dir = await dir.getDirectoryHandle(seg, { create: true });
+      }
+    } else {
+      state.sharedDirs.add(norm);
+    }
+    return { name: norm.split('/').pop(), path: norm, is_dir: true, size: 0, mtime: Date.now() / 1000, mime: 'inode/directory' };
+  }
+
+  if (method === 'fs.delete') {
+    const norm = normalizePath(params.path || '');
+    assertBrowserAllowed(norm, true);
+    state.sharedFiles.delete(norm);
+    state.inboxFiles.delete(norm);
+    renderLocalShareLists();
+    return { deleted: norm };
+  }
+
+  if (method === 'fs.search') {
+    const q = String(params.query || '').toLowerCase().trim();
+    const out = [];
+    if (q) {
+      for (const item of [...state.sharedFiles.values(), ...state.inboxFiles.values()]) {
+        if (item.name.toLowerCase().includes(q) && isBrowserPathAllowed(item.path)) {
+          out.push({
+            name: item.name,
+            path: item.path,
+            is_dir: false,
+            size: item.size,
+            mtime: item.mtime,
+            mime: item.mime,
+            has_thumb: isImageExt(item.name),
+          });
+        }
+      }
+    }
+    return { entries: out };
+  }
+
+  const e = new Error('Unsupported in browser mode: ' + method);
+  e.status = 400;
+  throw e;
+}
+
+export function connectPhonePeerBridge() {
+  if (!state.token || state.role !== 'peer') return;
+  if (state.peerWs && state.peerWs.readyState <= 1) return;
+
+  const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const wsUrl = `${wsProto}//${location.host}${API_BASE}/ws/peer`;
+  const ws = new WebSocket(wsUrl);
+  state.peerWs = ws;
+  let authed = false;
+
+  const setBadge = (text, ok) => {
+    $('bridgePill').textContent = text;
+    $('bridgePill').classList.toggle('hidden', !ok);
+    $('mobileBridgeBadge').textContent = text;
+    $('mobileBridgeBadge').className = ok ? 'pill' : 'pill warn';
+  };
+
+  ws.onopen = () => {
+    const ident = clientIdentityPayload();
+    ws.send(
+      JSON.stringify({
+        type: 'peer_auth',
+        token: state.token,
+        e2ee: false,
+        device_info: {
+          platform: ident.platform,
+          device_name: ident.device_name,
+          device_model: ident.device_model,
+          client_type: 'web',
+          device_fingerprint: ident.device_fingerprint,
+          browser_bridge: true,
+        },
+      })
+    );
+  };
+
+  ws.onmessage = async (ev) => {
+    try {
+      const msg = JSON.parse(ev.data);
+      if (!authed) {
+        if (msg.type === 'peer_auth_ok') {
+          authed = true;
+          const pol = msg.access_policy && typeof msg.access_policy === 'object' ? msg.access_policy : null;
+          state.peerReadonly =
+            pol && typeof pol.readonly === 'boolean'
+              ? pol.readonly
+              : typeof msg.readonly === 'boolean'
+                ? msg.readonly
+                : true;
+          applyPeerAccessUi();
+          setBadge(state.peerReadonly ? 'View Only' : 'Phone Linked', true);
+        } else {
+          ws.close();
+        }
+        return;
+      }
+      if (msg.type === 'notify' && msg.method === 'peer.access_changed') {
+        const params = msg.params || {};
+        const pol = params.access_policy && typeof params.access_policy === 'object' ? params.access_policy : null;
+        state.peerReadonly =
+          pol && typeof pol.readonly === 'boolean'
+            ? pol.readonly
+            : typeof params.readonly === 'boolean'
+              ? params.readonly
+              : true;
+        applyPeerAccessUi();
+        setBadge(state.peerReadonly ? 'View Only' : 'Phone Linked', true);
+        toast(state.peerReadonly ? 'View-only mode turned on' : 'Full file access turned on');
+        renderEntries('mac');
+        return;
+      }
+      if (msg.type === 'notify' && msg.method === 'peer.unlinked') {
+        toast('Device unlinked');
+        state.token = null;
+        state.role = null;
+        localStorage.removeItem(storageKey('session'));
+        ws.close();
+        if (hooks.showPairModal) hooks.showPairModal(false);
+        return;
+      }
+      if (msg.type === 'req') {
+        try {
+          const res = await handleBrowserStorageRpc(msg.method, msg.params || {});
+          ws.send(JSON.stringify({ type: 'res', id: msg.id, result: res }));
+        } catch (err) {
+          ws.send(
+            JSON.stringify({
+              type: 'res',
+              id: msg.id,
+              error: { code: 'storage_error', status: err.status || 400, message: err.message || 'Error' },
+            })
+          );
+        }
+      } else if (msg.type === 'notify' && msg.method === 'clipboard.changed') {
+        const entry = msg.params && msg.params.entry;
+        if (entry && entry.text) toast('Clipboard from ' + (entry.source_name || 'Mac'));
+      }
+    } catch (_) {}
+  };
+
+  ws.onclose = () => {
+    setBadge('Reconnecting…', false);
+    state.peerWs = null;
+    setTimeout(() => {
+      if (state.token && state.role === 'peer') connectPhonePeerBridge();
+    }, 3000);
+  };
+}
+
+export function addPickedPhoneFiles(fileList) {
+  if (!fileList || !fileList.length) return;
+  let count = 0;
+  for (const f of fileList) {
+    const rel = normalizePath(f.webkitRelativePath || f.name);
+    if (!rel) continue;
+    const vp = `shared/${rel}`;
+    const mime = f.type || guessMimeByName(f.name);
+    state.sharedFiles.set(vp, {
+      file: f,
+      name: f.name,
+      path: vp,
+      size: f.size,
+      mtime: f.lastModified / 1000,
+      mime,
+    });
+    count++;
+  }
+  renderLocalShareLists();
+  toast(`Shared ${count} item(s) to ${hostLabel()} — refresh host Phone pane!`);
+  if (state.role === 'peer') connectPhonePeerBridge();
+}
+
+export function renderLocalShareLists() {
+  const sharedList = $('localSharedList');
+  const inboxList = $('localInboxList');
+  if (!sharedList || !inboxList) return;
+
+  const sharedItems = Array.from(state.sharedFiles.values());
+  const writableCount = state.writableDirHandles.size;
+  $('sharedCountLabel').textContent = String(sharedItems.length + writableCount);
+  sharedList.innerHTML = '';
+
+  for (const [rid, info] of state.writableDirHandles.entries()) {
+    const row = document.createElement('div');
+    row.className = 'share-item';
+    row.innerHTML = `<span class="share-item-name">📁 ${escapeHtml(info.name)} (Read/Write)</span><span class="muted small">${escapeHtml(rid)}</span>`;
+    sharedList.appendChild(row);
+  }
+  if (!sharedItems.length && !writableCount) {
+    sharedList.innerHTML = '<div class="muted small">Nothing shared yet</div>';
+  } else {
+    for (const item of sharedItems.slice(0, 60)) {
+      const row = document.createElement('div');
+      row.className = 'share-item';
+      row.innerHTML = `<span class="share-item-name">${escapeHtml(item.path.replace(/^shared\//, ''))}</span><span class="muted small">${escapeHtml(formatBytes(item.size))}</span>`;
+      sharedList.appendChild(row);
+    }
+  }
+
+  const inboxItems = Array.from(state.inboxFiles.values());
+  $('inboxCountLabel').textContent = String(inboxItems.length);
+  inboxList.innerHTML = '';
+  if (!inboxItems.length) {
+    inboxList.innerHTML = '<div class="muted small">No files received yet</div>';
+  } else {
+    for (const item of inboxItems) {
+      const row = document.createElement('div');
+      row.className = 'share-item';
+      row.innerHTML = `<span class="share-item-name">${escapeHtml(item.name)} (${escapeHtml(formatBytes(item.size))})</span>
+          <a class="icon-btn" href="${escapeHtml(item.url)}" download="${escapeHtml(item.name)}">Save</a>`;
+      inboxList.appendChild(row);
+    }
+  }
+}
+
+export function bindBrowserBridgeEvents() {
+  $('btnSharePhoneFolder').onclick = async () => {
+    if (window.showDirectoryPicker) {
+      try {
+        const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
+        const id = 'dir_' + (state.writableDirHandles.size + 1);
+        state.writableDirHandles.set(id, { name: handle.name, handle });
+        renderLocalShareLists();
+        toast(`Shared writable folder "${handle.name}" to Mac!`);
+        return;
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+      }
+    }
+    if (IS_ANDROID_UA) {
+      toast('Android Chrome limits folder picking — use Share Files / Photos or install NoBorders.apk for full folder access.');
+      return;
+    }
+    $('inputSharePhoneDir').click();
+  };
+
+  $('inputSharePhoneDir').onchange = (e) => {
+    addPickedPhoneFiles(e.target.files);
+    e.target.value = '';
+  };
+
+  $('inputSharePhoneFiles').onchange = (e) => {
+    addPickedPhoneFiles(e.target.files);
+    e.target.value = '';
+  };
+
+  $('btnClearShared').onclick = () => {
+    state.sharedFiles.clear();
+    state.sharedDirs.clear();
+    state.writableDirHandles.clear();
+    renderLocalShareLists();
+    toast('Cleared shared phone items');
+  };
+}

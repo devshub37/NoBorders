@@ -1,344 +1,9 @@
 import AppKit
 import Combine
 import CoreImage
-import CryptoKit
 import Darwin
 import Foundation
 @preconcurrency import UserNotifications
-
-struct SavedRoot: Codable, Identifiable, Equatable {
-    let id: String
-    let name: String
-    let path: String
-}
-
-struct AppSettings: Codable, Equatable {
-    var relayUrl: String = ""
-    var publicRelayUrl: String = ""
-    var deviceName: String = ""
-    var autoMountFinder: Bool = true
-    var customRoots: [SavedRoot] = []
-    var recentlyUsedOptions: [String] = []
-
-    enum CodingKeys: String, CodingKey {
-        case relayUrl = "relay_url"
-        case publicRelayUrl = "public_relay_url"
-        case deviceName = "device_name"
-        case autoMountFinder = "auto_mount_finder"
-        case customRoots = "custom_roots"
-        case recentlyUsedOptions = "recently_used_options"
-    }
-
-    init() {}
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        relayUrl = try c.decodeIfPresent(String.self, forKey: .relayUrl) ?? ""
-        publicRelayUrl = try c.decodeIfPresent(String.self, forKey: .publicRelayUrl) ?? ""
-        deviceName = try c.decodeIfPresent(String.self, forKey: .deviceName) ?? ""
-        autoMountFinder = try c.decodeIfPresent(Bool.self, forKey: .autoMountFinder) ?? true
-        customRoots = try c.decodeIfPresent([SavedRoot].self, forKey: .customRoots) ?? []
-        recentlyUsedOptions = try c.decodeIfPresent([String].self, forKey: .recentlyUsedOptions) ?? []
-    }
-}
-
-struct DeviceAccessPolicy: Equatable {
-    var readonly: Bool = true
-    var allowedRoots: [String]? = nil   // nil = all roots allowed
-    var allowedPaths: [String]? = nil   // nil = no whitelist restriction
-    var deniedPaths: [String] = []
-
-    var isUnrestricted: Bool {
-        allowedRoots == nil && allowedPaths == nil && deniedPaths.isEmpty
-    }
-
-    static func from(dict: [String: Any]?) -> DeviceAccessPolicy {
-        guard let d = dict else { return DeviceAccessPolicy() }
-        let ro = (d["readonly"] as? Bool) ?? true
-        let ar = d["allowed_roots"] as? [String]
-        let ap = d["allowed_paths"] as? [String]
-        let dp = (d["denied_paths"] as? [String]) ?? []
-        return DeviceAccessPolicy(readonly: ro, allowedRoots: ar, allowedPaths: ap, deniedPaths: dp)
-    }
-
-    func toPayload() -> [String: Any] {
-        [
-            "readonly": readonly,
-            "allowed_roots": allowedRoots.map { $0 as Any } ?? NSNull(),
-            "allowed_paths": allowedPaths.map { $0 as Any } ?? NSNull(),
-            "denied_paths": deniedPaths,
-        ]
-    }
-
-    func isPathDenied(_ vpath: String) -> Bool {
-        let norm = vpath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        if norm.isEmpty { return false }
-        return deniedPaths.contains { norm == $0 || norm.hasPrefix($0 + "/") }
-    }
-
-    func isPathAllowed(_ vpath: String) -> Bool {
-        let norm = vpath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        if norm.isEmpty { return true }
-        if isPathDenied(norm) { return false }
-        let rootId = norm.split(separator: "/", maxSplits: 1).first.map(String.init) ?? norm
-        if allowedRoots == nil && allowedPaths == nil {
-            return true
-        }
-        if let ar = allowedRoots, ar.contains(rootId) {
-            return true
-        }
-        if let ap = allowedPaths, ap.contains(where: { norm == $0 || norm.hasPrefix($0 + "/") }) {
-            return true
-        }
-        return false
-    }
-
-    func hasDeniedDescendant(under vpath: String) -> Bool {
-        let prefix = vpath.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/"
-        return deniedPaths.contains { $0.hasPrefix(prefix) }
-    }
-
-    func hasAllowedDescendant(under vpath: String) -> Bool {
-        let prefix = vpath.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/"
-        return (allowedPaths ?? []).contains { $0.hasPrefix(prefix) && !isPathDenied($0) }
-    }
-
-    func toggle(vpath: String, isRoot: Bool, allRootIds: [String], currentlyAllowed: Bool) -> DeviceAccessPolicy {
-        var next = self
-        let norm = vpath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard !norm.isEmpty else { return next }
-        let rootId = norm.split(separator: "/", maxSplits: 1).first.map(String.init) ?? norm
-
-        if currentlyAllowed {
-            // Block this folder or file
-            if isRoot {
-                var roots = next.allowedRoots ?? allRootIds
-                roots.removeAll { $0 == rootId }
-                next.allowedRoots = roots
-                next.allowedPaths = next.allowedPaths?.filter { $0 != rootId && !$0.hasPrefix(rootId + "/") }
-                next.deniedPaths.removeAll { $0 == rootId || $0.hasPrefix(rootId + "/") }
-            } else {
-                // Remove from allowedPaths if present, and add to deniedPaths if parent root/path is allowed
-                next.allowedPaths = next.allowedPaths?.filter { $0 != norm && !$0.hasPrefix(norm + "/") }
-                let parentAllowed = (next.allowedRoots == nil)
-                    || (next.allowedRoots?.contains(rootId) == true)
-                    || (next.allowedPaths?.contains(where: { norm.hasPrefix($0 + "/") }) == true)
-                if parentAllowed {
-                    if !next.deniedPaths.contains(norm) {
-                        next.deniedPaths.append(norm)
-                    }
-                    next.deniedPaths.removeAll { $0 != norm && $0.hasPrefix(norm + "/") }
-                }
-            }
-        } else {
-            // Allow this folder or file
-            if isRoot {
-                next.deniedPaths.removeAll { $0 == rootId || $0.hasPrefix(rootId + "/") }
-                if var roots = next.allowedRoots {
-                    if !roots.contains(rootId) { roots.append(rootId) }
-                    let allSet = Set(allRootIds)
-                    if allSet.isSubset(of: Set(roots)) && next.deniedPaths.isEmpty {
-                        next.allowedRoots = nil
-                        next.allowedPaths = nil
-                    } else {
-                        next.allowedRoots = roots
-                    }
-                }
-            } else {
-                next.deniedPaths.removeAll { $0 == norm || $0.hasPrefix(norm + "/") }
-                // Also remove any strict ancestor from deniedPaths so this child is reachable?
-                // Keep parent blocked if explicitly blocked — add to allowedPaths whitelist instead.
-                if let roots = next.allowedRoots, !roots.contains(rootId) {
-                    var wl = next.allowedPaths ?? []
-                    if !wl.contains(norm) { wl.append(norm) }
-                    next.allowedPaths = wl
-                } else if next.allowedRoots == nil && next.isPathDenied(norm) {
-                    // Already removed above
-                }
-            }
-        }
-
-        // Simplify back to unrestricted when all roots allowed and nothing denied
-        if let ar = next.allowedRoots, Set(allRootIds).isSubset(of: Set(ar)), next.deniedPaths.isEmpty {
-            next.allowedRoots = nil
-            next.allowedPaths = nil
-        }
-        return next
-    }
-
-    func summaryText(totalRoots: Int, readonly: Bool = true) -> String {
-        var parts: [String] = []
-        if readonly { parts.append("View Only") }
-        if isUnrestricted {
-            if parts.isEmpty { return "All folders" }
-        } else if let ar = allowedRoots {
-            if ar.isEmpty && (allowedPaths?.isEmpty ?? true) {
-                parts.append("No access")
-            } else {
-                parts.append("\(ar.count)/\(max(totalRoots, ar.count)) folders")
-            }
-        }
-        if !deniedPaths.isEmpty {
-            parts.append("\(deniedPaths.count) blocked")
-        }
-        return parts.isEmpty ? "All folders" : parts.joined(separator: " · ")
-    }
-}
-
-struct FolderPermissionItem: Identifiable, Equatable {
-    let id: String
-    let name: String
-    let path: String
-    var status: String // "granted" | "denied" | "missing" | "unknown"
-}
-
-struct BundledHubConfig: Codable {
-    var repoDir: String
-    var pythonPath: String
-    var apkPath: String?
-    var isStandalone: Bool = false
-
-    enum CodingKeys: String, CodingKey {
-        case repoDir = "repo_dir"
-        case pythonPath = "python_path"
-        case apkPath = "apk_path"
-    }
-}
-
-private struct ReleaseCandidate {
-    let version: String
-    let releaseNotesUrl: String?
-    let macAssetUrl: String?
-    let macAssetSha256: String?
-}
-
-private final class UpdateDownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
-    private let destURL: URL
-    private let maxBytes: Int64
-    private let progressHandler: @Sendable (Double) -> Void
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<URL, Error>?
-    private var moveError: Error?
-
-    init(
-        destURL: URL,
-        maxBytes: Int64 = 512 * 1024 * 1024,
-        continuation: CheckedContinuation<URL, Error>,
-        progressHandler: @escaping @Sendable (Double) -> Void
-    ) {
-        self.destURL = destURL
-        self.maxBytes = maxBytes
-        self.continuation = continuation
-        self.progressHandler = progressHandler
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        downloadTask: URLSessionDownloadTask,
-        didWriteData bytesWritten: Int64,
-        totalBytesWritten: Int64,
-        totalBytesExpectedToWrite: Int64
-    ) {
-        if totalBytesWritten > maxBytes {
-            downloadTask.cancel()
-            return
-        }
-        if totalBytesExpectedToWrite > 0 {
-            let pct = min(1.0, max(0.0, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)))
-            progressHandler(pct)
-        }
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        downloadTask: URLSessionDownloadTask,
-        didFinishDownloadingTo location: URL
-    ) {
-        do {
-            let fm = FileManager.default
-            if fm.fileExists(atPath: destURL.path) {
-                try fm.removeItem(at: destURL)
-            }
-            try fm.moveItem(at: location, to: destURL)
-        } catch {
-            lock.lock()
-            moveError = error
-            lock.unlock()
-        }
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        didCompleteWithError error: Error?
-    ) {
-        lock.lock()
-        let cont = continuation
-        let mErr = moveError
-        continuation = nil
-        lock.unlock()
-
-        guard let cont else { return }
-        if let error {
-            cont.resume(throwing: error)
-        } else if let mErr {
-            cont.resume(throwing: mErr)
-        } else if let http = task.response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            cont.resume(throwing: NSError(
-                domain: "NoBordersUpdater",
-                code: http.statusCode,
-                userInfo: [NSLocalizedDescriptionKey: "Download failed (HTTP \(http.statusCode))"]
-            ))
-        } else {
-            cont.resume(returning: destURL)
-        }
-    }
-}
-
-struct NetInterfaceInfo: Identifiable, Equatable {
-    var id: String { "\(name)-\(ip)" }
-    let name: String
-    let ip: String
-    let kind: String
-}
-
-struct MacRootInfo: Identifiable, Equatable {
-    let id: String
-    let name: String
-    let realPath: String
-}
-
-struct PeerInfo: Identifiable, Equatable {
-    var id: String { peerId }
-    let peerId: String
-    let name: String
-    let platform: String
-    let connected: Bool
-    let transport: String
-    let finderMounted: Bool
-    let mountedPath: String?
-    let mountError: String?
-    let isBrowserBridge: Bool
-    let readonly: Bool
-    let deviceModel: String?
-    let clientType: String?
-    let hardwareId: String?
-    let lastIp: String?
-    let accessPolicy: DeviceAccessPolicy
-}
-
-struct PairingInfo: Equatable {
-    let macId: String
-    let macName: String
-    let pin: String
-    let pairToken: String
-    let lanUrls: [String]
-    let relayUrl: String?
-    let relayWebUrl: String?
-    let qrLanUrl: String?
-    let qrRelayUrl: String?
-    let qrUrl: String?
-}
 
 @MainActor
 final class NoBordersHubClient: ObservableObject {
@@ -383,11 +48,9 @@ final class NoBordersHubClient: ObservableObject {
     @Published var skippedUpdateVersion: String? = nil
 
     let hubPort: Int
-    private var adminToken: String? = nil
+    private let api: HubApiClient
     private var hubProcess: Process? = nil
     private var pollTimer: Timer? = nil
-    private var wsTask: URLSessionWebSocketTask? = nil
-    private var wsReconnectTask: Task<Void, Never>? = nil
     private var toastClearTask: Task<Void, Never>? = nil
     private var backgroundUpdateLoopTask: Task<Void, Never>? = nil
     private var didScheduleAutoUpdateCheck = false
@@ -430,16 +93,12 @@ final class NoBordersHubClient: ObservableObject {
     }
 
     var currentAppVersion: String {
-        let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.4.2"
-        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if cleaned.hasPrefix("v") || cleaned.hasPrefix("V") {
-            return String(cleaned.dropFirst())
-        }
-        return cleaned.isEmpty ? "0.4.2" : cleaned
+        HubApiClient.currentAppVersion
     }
 
     init(port: Int = 8765) {
         self.hubPort = port
+        self.api = HubApiClient(port: port)
         try? FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
         loadSettings()
         self.autoMountFinder = settings.autoMountFinder
@@ -505,7 +164,6 @@ final class NoBordersHubClient: ObservableObject {
         guard !requestingPermissions else { return }
         let alreadyPrompted = UserDefaults.standard.bool(forKey: initialFolderPermDefaultsKey)
         if !force && alreadyPrompted {
-            // Quietly refresh cached statuses without blocking launch
             let targets = defaultPermissionTargets()
             let checked = await Task.detached(priority: .utility) { () -> [FolderPermissionItem] in
                 targets.map { t in
@@ -535,7 +193,6 @@ final class NoBordersHubClient: ObservableObject {
         let targets = defaultPermissionTargets()
         folderPermissions = targets.map { FolderPermissionItem(id: $0.id, name: $0.name, path: $0.path, status: "unknown") }
 
-        // Sequentially touch each expected shareable folder so macOS TCC presents all dialogs upfront
         let results = await Task.detached(priority: .userInitiated) { () -> [FolderPermissionItem] in
             var out: [FolderPermissionItem] = []
             for t in targets {
@@ -665,29 +322,12 @@ final class NoBordersHubClient: ObservableObject {
         return nil
     }
 
-    private func fetchBootstrapToken() async -> String? {
-        guard let url = URL(string: "http://127.0.0.1:\(hubPort)/api/local/bootstrap") else { return nil }
-        var req = URLRequest(url: url)
-        req.timeoutInterval = 1.2
-        do {
-            let (data, resp) = try await URLSession.shared.data(for: req)
-            guard let http = resp as? HTTPURLResponse, http.statusCode == 200,
-                  let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let tok = obj["token"] as? String else {
-                return nil
-            }
-            return tok
-        } catch {
-            return nil
-        }
-    }
-
     func ensureHubRunning() async {
         hubStarting = true
         hubError = nil
 
-        if let existingToken = await fetchBootstrapToken() {
-            adminToken = existingToken
+        if let existingToken = await api.fetchBootstrapToken() {
+            api.adminToken = existingToken
             attachedExternalHub = (hubProcess == nil)
             hubOnline = true
             hubStarting = false
@@ -712,8 +352,8 @@ final class NoBordersHubClient: ObservableObject {
                 hubError = "Hub exited early (code \(proc.terminationStatus)). Check Log for details."
                 return
             }
-            if let tok = await fetchBootstrapToken() {
-                adminToken = tok
+            if let tok = await api.fetchBootstrapToken() {
+                api.adminToken = tok
                 attachedExternalHub = false
                 hubOnline = true
                 hubStarting = false
@@ -745,7 +385,7 @@ final class NoBordersHubClient: ObservableObject {
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: cfg.pythonPath)
-        var args: [String] = cfg.isStandalone ? [] : ["-m", "noborders.mac.cli"]
+        var args: [String] = cfg.isStandalone ? [] : ["-m", "noborders.hub.cli"]
         args += ["--port", "\(hubPort)", "--parent-pid", "\(ProcessInfo.processInfo.processIdentifier)"]
         if !settings.autoMountFinder {
             args.append("--no-auto-mount")
@@ -797,8 +437,7 @@ final class NoBordersHubClient: ObservableObject {
     }
 
     func restartHub() async {
-        wsTask?.cancel(with: .goingAway, reason: nil)
-        wsTask = nil
+        api.disconnectWebSocket()
         if attachedExternalHub && hubProcess == nil {
             showToast("Hub was started outside NoBorders.app — restart it in Terminal to apply new relay args.")
             return
@@ -811,9 +450,7 @@ final class NoBordersHubClient: ObservableObject {
     func stopManagedHubProcessSync() {
         isShuttingDown = true
         defer { isShuttingDown = false }
-        wsReconnectTask?.cancel()
-        wsTask?.cancel(with: .goingAway, reason: nil)
-        wsTask = nil
+        api.disconnectWebSocket()
 
         guard let proc = hubProcess else { return }
         if proc.isRunning {
@@ -835,8 +472,8 @@ final class NoBordersHubClient: ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 if !self.hubOnline && !self.hubStarting {
-                    if let tok = await self.fetchBootstrapToken() {
-                        self.adminToken = tok
+                    if let tok = await self.api.fetchBootstrapToken() {
+                        self.api.adminToken = tok
                         self.hubOnline = true
                         self.hubError = nil
                         self.connectClientWebSocket()
@@ -850,34 +487,14 @@ final class NoBordersHubClient: ObservableObject {
     }
 
     private func connectClientWebSocket() {
-        guard let token = adminToken else { return }
-        wsTask?.cancel(with: .goingAway, reason: nil)
-        wsReconnectTask?.cancel()
-
-        guard let encoded = token.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-              let url = URL(string: "ws://127.0.0.1:\(hubPort)/ws/client?token=\(encoded)") else { return }
-        let task = URLSession.shared.webSocketTask(with: url)
-        self.wsTask = task
-        task.resume()
-
-        wsReconnectTask = Task { [weak self] in
-            while let self, !Task.isCancelled {
-                do {
-                    let msg = try await task.receive()
-                    if case .string(let text) = msg,
-                       let data = text.data(using: .utf8),
-                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                        self.handleWsEvent(obj)
-                    }
-                } catch {
-                    try? await Task.sleep(nanoseconds: 2_000_000_000)
-                    if !Task.isCancelled && self.hubOnline {
-                        self.connectClientWebSocket()
-                    }
-                    break
-                }
+        api.connectClientWebSocket(
+            onEvent: { [weak self] obj in
+                self?.handleWsEvent(obj)
+            },
+            shouldReconnect: { [weak self] in
+                self?.hubOnline == true
             }
-        }
+        )
     }
 
     private func handleWsEvent(_ obj: [String: Any]) {
@@ -937,20 +554,6 @@ final class NoBordersHubClient: ObservableObject {
         }
     }
 
-    private func authorizedRequest(path: String, method: String = "GET", body: [String: Any]? = nil) -> URLRequest? {
-        guard let url = URL(string: "http://127.0.0.1:\(hubPort)\(path)"),
-              let token = adminToken else { return nil }
-        var req = URLRequest(url: url)
-        req.httpMethod = method
-        req.timeoutInterval = 8
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        if let body {
-            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            req.httpBody = try? JSONSerialization.data(withJSONObject: body)
-        }
-        return req
-    }
-
     func refreshAll() async {
         await refreshNetworkStatus()
         await refreshPeers()
@@ -958,16 +561,13 @@ final class NoBordersHubClient: ObservableObject {
     }
 
     func refreshNetworkStatus() async {
-        guard let req = authorizedRequest(path: "/api/network/status") else { return }
         do {
-            let (data, resp) = try await URLSession.shared.data(for: req)
-            guard let http = resp as? HTTPURLResponse else { return }
-            if http.statusCode == 401 {
-                adminToken = await fetchBootstrapToken()
+            let (statusCode, maybeJson) = try await api.fetchNetworkStatus()
+            if statusCode == 401 {
+                api.adminToken = await api.fetchBootstrapToken()
                 return
             }
-            guard http.statusCode == 200,
-                  let j = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+            guard statusCode == 200, let j = maybeJson else { return }
 
             hubOnline = true
             macName = (j["mac_name"] as? String) ?? macName
@@ -1021,14 +621,8 @@ final class NoBordersHubClient: ObservableObject {
     }
 
     func refreshPeers() async {
-        guard let req = authorizedRequest(path: "/api/peers") else { return }
-        do {
-            let (data, resp) = try await URLSession.shared.data(for: req)
-            guard let http = resp as? HTTPURLResponse, http.statusCode == 200,
-                  let j = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let arr = j["peers"] as? [[String: Any]] else { return }
-            parsePeers(arr)
-        } catch {}
+        guard let arr = await api.fetchPeers() else { return }
+        parsePeers(arr)
     }
 
     private func applyClipboardDict(_ item: [String: Any]) {
@@ -1045,19 +639,14 @@ final class NoBordersHubClient: ObservableObject {
     }
 
     func refreshClipboard() async {
-        guard let req = authorizedRequest(path: "/api/clipboard") else { return }
-        do {
-            let (data, resp) = try await URLSession.shared.data(for: req)
-            guard let http = resp as? HTTPURLResponse, http.statusCode == 200,
-                  let j = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let latest = j["latest"] as? [String: Any] else { return }
-            applyClipboardDict(latest)
-        } catch {}
+        guard let latest = await api.fetchLatestClipboard() else { return }
+        applyClipboardDict(latest)
     }
 
     private func parsePeers(_ arr: [[String: Any]]) {
         let mapped = arr.map { item -> PeerInfo in
             let info = item["device_info"] as? [String: Any] ?? [:]
+            let policy = DeviceAccessPolicy.from(dict: item)
             return PeerInfo(
                 peerId: (item["peer_id"] as? String) ?? "",
                 name: (item["name"] as? String) ?? "Phone",
@@ -1068,15 +657,14 @@ final class NoBordersHubClient: ObservableObject {
                 mountedPath: item["mounted_path"] as? String,
                 mountError: item["mount_error"] as? String,
                 isBrowserBridge: (info["browser_bridge"] as? Bool) ?? false,
-                readonly: (item["readonly"] as? Bool) ?? true,
+                readonly: policy.readonly,
                 deviceModel: item["device_model"] as? String,
                 clientType: item["client_type"] as? String,
                 hardwareId: item["hardware_id"] as? String,
                 lastIp: item["last_ip"] as? String,
-                accessPolicy: DeviceAccessPolicy.from(dict: item)
+                accessPolicy: policy
             )
         }
-        // Client-side dedup safeguard so identical devices never appear twice
         var seenIds = Set<String>()
         var seenHw = Set<String>()
         var unique: [PeerInfo] = []
@@ -1139,17 +727,14 @@ final class NoBordersHubClient: ObservableObject {
     }
 
     func refreshPairing() async {
-        guard let req = authorizedRequest(path: "/api/pair/create", method: "POST", body: [:]) else { return }
-        _ = try? await URLSession.shared.data(for: req)
+        await api.createPairing()
         await refreshNetworkStatus()
         showToast("Generated new QR & PIN")
     }
 
     func openPeerInFinder(peerId: String) async {
-        guard let req = authorizedRequest(path: "/api/finder/mount", method: "POST", body: ["device_id": peerId, "open": true]) else { return }
         do {
-            let (data, _) = try await URLSession.shared.data(for: req)
-            if let j = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+            if let j = try await api.mountPeerInFinder(peerId: peerId),
                let err = j["error"] as? String, !err.isEmpty {
                 showToast("Finder mount error: \(err)")
             }
@@ -1170,36 +755,27 @@ final class NoBordersHubClient: ObservableObject {
     }
 
     func unlinkPeer(peerId: String) async {
-        guard let req = authorizedRequest(path: "/api/peers/\(peerId)", method: "DELETE") else { return }
-        _ = try? await URLSession.shared.data(for: req)
+        await api.unlinkPeer(peerId: peerId)
         await refreshPeers()
         showToast("Device unlinked")
     }
 
     func setPeerAccess(peerId: String, readonly: Bool) async {
-        guard let req = authorizedRequest(path: "/api/peers/\(peerId)/access", method: "POST", body: ["readonly": readonly]) else { return }
-        _ = try? await URLSession.shared.data(for: req)
+        let basePolicy = peers.first(where: { $0.peerId == peerId })?.accessPolicy ?? DeviceAccessPolicy(readonly: readonly)
+        await api.postPeerAccessPolicy(peerId: peerId, policy: basePolicy, readonly: readonly)
         await refreshPeers()
         showToast(readonly ? "Set device to View Only" : "Enabled Full Access")
     }
 
     func updatePeerAccessPolicy(peerId: String, policy: DeviceAccessPolicy, readonly: Bool? = nil) async {
-        var payload = policy.toPayload()
-        if let readonly {
-            payload["readonly"] = readonly
-        }
-        guard let req = authorizedRequest(path: "/api/peers/\(peerId)/access", method: "POST", body: payload) else { return }
-        _ = try? await URLSession.shared.data(for: req)
+        await api.postPeerAccessPolicy(peerId: peerId, policy: policy, readonly: readonly)
         await refreshPeers()
         recordRecentOption("access_control")
     }
 
     func updateDefaultAccessPolicy(_ policy: DeviceAccessPolicy, applyToExisting: Bool = false) async {
         defaultAccessPolicy = policy
-        var payload = policy.toPayload()
-        payload["apply_to_existing"] = applyToExisting
-        guard let req = authorizedRequest(path: "/api/access/default", method: "POST", body: payload) else { return }
-        _ = try? await URLSession.shared.data(for: req)
+        await api.postDefaultAccessPolicy(policy, applyToExisting: applyToExisting)
         if applyToExisting {
             await refreshPeers()
         }
@@ -1208,16 +784,12 @@ final class NoBordersHubClient: ObservableObject {
     }
 
     func clearOfflinePeers() async {
-        guard let req = authorizedRequest(path: "/api/peers/offline", method: "DELETE") else { return }
-        if let (data, resp) = try? await URLSession.shared.data(for: req),
-           let http = resp as? HTTPURLResponse, http.statusCode == 200,
-           let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            if let list = j["peers"] as? [[String: Any]] {
-                parsePeers(list)
-            }
-            let removed = (j["removed"] as? Int) ?? 0
-            showToast(removed > 0 ? "Removed \(removed) offline device(s)" : "No offline devices to remove")
+        guard let j = await api.clearOfflinePeers() else { return }
+        if let list = j["peers"] as? [[String: Any]] {
+            parsePeers(list)
         }
+        let removed = (j["removed"] as? Int) ?? 0
+        showToast(removed > 0 ? "Removed \(removed) offline device(s)" : "No offline devices to remove")
     }
 
     func setAutoMountFinder(_ enabled: Bool) async {
@@ -1225,9 +797,7 @@ final class NoBordersHubClient: ObservableObject {
         settings.autoMountFinder = enabled
         saveSettings()
         recordRecentOption("auto_mount")
-        if let req = authorizedRequest(path: "/api/finder/settings", method: "POST", body: ["auto_mount_finder": enabled]) {
-            _ = try? await URLSession.shared.data(for: req)
-        }
+        await api.setAutoMountFinder(enabled)
         await refreshPeers()
     }
 
@@ -1251,15 +821,7 @@ final class NoBordersHubClient: ObservableObject {
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
         Task {
-            guard let req = authorizedRequest(
-                path: "/api/mac/roots",
-                method: "POST",
-                body: ["action": "add", "path": url.path, "name": url.lastPathComponent]
-            ) else { return }
-            if let (data, resp) = try? await URLSession.shared.data(for: req),
-               let http = resp as? HTTPURLResponse, http.statusCode == 200,
-               let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let rootArr = j["roots"] as? [[String: Any]] {
+            if let rootArr = await api.addSharedRoot(path: url.path, name: url.lastPathComponent) {
                 parseRoots(rootArr)
                 if !settings.customRoots.contains(where: { $0.path == url.path }) {
                     let safeId = "custom_" + url.lastPathComponent.lowercased().filter { $0.isLetter || $0.isNumber }
@@ -1273,15 +835,7 @@ final class NoBordersHubClient: ObservableObject {
 
     func removeCustomRoot(_ root: MacRootInfo) {
         Task {
-            guard let req = authorizedRequest(
-                path: "/api/mac/roots",
-                method: "POST",
-                body: ["action": "remove", "id": root.id]
-            ) else { return }
-            if let (data, resp) = try? await URLSession.shared.data(for: req),
-               let http = resp as? HTTPURLResponse, http.statusCode == 200,
-               let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let rootArr = j["roots"] as? [[String: Any]] {
+            if let rootArr = await api.removeSharedRoot(id: root.id) {
                 parseRoots(rootArr)
                 settings.customRoots.removeAll { $0.path == root.realPath || $0.id == root.id }
                 saveSettings()
@@ -1291,9 +845,8 @@ final class NoBordersHubClient: ObservableObject {
     }
 
     func sendClipboard(_ text: String) async {
-        guard !text.isEmpty,
-              let req = authorizedRequest(path: "/api/clipboard", method: "POST", body: ["text": text]) else { return }
-        _ = try? await URLSession.shared.data(for: req)
+        guard !text.isEmpty else { return }
+        await api.sendClipboard(text)
         await refreshClipboard()
         showToast("Clipboard synced to phone")
     }
@@ -1347,56 +900,15 @@ final class NoBordersHubClient: ObservableObject {
     }
 
     func listRemoteEntries(side: String, peerId: String?, path: String) async -> [[String: Any]] {
-        let basePath: String
-        if side == "peer", let peerId, !peerId.isEmpty {
-            basePath = "/api/peers/\(peerId)/fs/list"
-        } else {
-            basePath = "/api/mac/fs/list"
-        }
-        let encodedPath = path.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
-        guard let req = authorizedRequest(path: "\(basePath)?path=\(encodedPath)") else { return [] }
-        do {
-            let (data, resp) = try await URLSession.shared.data(for: req)
-            guard let http = resp as? HTTPURLResponse, http.statusCode == 200,
-                  let j = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let arr = j["entries"] as? [[String: Any]] else { return [] }
-            return arr
-        } catch {
-            return []
-        }
+        await api.listRemoteEntries(side: side, peerId: peerId, path: path)
     }
 
     func mediaStreamURL(side: String, peerId: String?, vpath: String) -> URL? {
-        guard let token = adminToken, !token.isEmpty else { return nil }
-        let route: String
-        if side == "peer", let peerId, !peerId.isEmpty {
-            route = "/api/peers/\(peerId)/fs/download"
-        } else {
-            route = "/api/mac/fs/download"
-        }
-        var comps = URLComponents(string: "http://127.0.0.1:\(hubPort)\(route)")
-        comps?.queryItems = [
-            URLQueryItem(name: "path", value: vpath),
-            URLQueryItem(name: "download", value: "0"),
-            URLQueryItem(name: "token", value: token),
-        ]
-        return comps?.url
+        api.mediaStreamURL(side: side, peerId: peerId, vpath: vpath)
     }
 
     func mediaHlsURL(side: String, peerId: String?, vpath: String) -> URL? {
-        guard let token = adminToken, !token.isEmpty else { return nil }
-        let route: String
-        if side == "peer", let peerId, !peerId.isEmpty {
-            route = "/api/peers/\(peerId)/fs/hls/playlist.m3u8"
-        } else {
-            route = "/api/mac/fs/hls/playlist.m3u8"
-        }
-        var comps = URLComponents(string: "http://127.0.0.1:\(hubPort)\(route)")
-        comps?.queryItems = [
-            URLQueryItem(name: "path", value: vpath),
-            URLQueryItem(name: "token", value: token),
-        ]
-        return comps?.url
+        api.mediaHlsURL(side: side, peerId: peerId, vpath: vpath)
     }
 
     func setLaunchAtLogin(_ enabled: Bool) {
@@ -1548,15 +1060,15 @@ final class NoBordersHubClient: ObservableObject {
         let apiURLString = envAPI.isEmpty ? defaultReleasesAPIURL : envAPI
 
         do {
-            let candidate = try await fetchLatestRelease(manifestURLString: manifestURLString, apiURLString: apiURLString)
-            let newer = Self.isNewerVersion(current: currentAppVersion, candidate: candidate.version)
+            let candidate = try await api.fetchLatestRelease(manifestURLString: manifestURLString, apiURLString: apiURLString)
+            let newer = HubApiClient.isNewerVersion(current: currentAppVersion, candidate: candidate.version)
             let cleanCandidate = candidate.version.trimmingCharacters(in: .whitespacesAndNewlines)
 
             latestVersion = cleanCandidate
             latestReleaseNotesUrl = candidate.releaseNotesUrl
 
             if newer {
-                if let rawUrl = candidate.macAssetUrl, let validated = try? Self.validateUpdateURL(rawUrl) {
+                if let rawUrl = candidate.macAssetUrl, let validated = try? HubApiClient.validateUpdateURL(rawUrl) {
                     latestMacAssetUrl = validated.absoluteString
                     latestMacAssetSha256 = candidate.macAssetSha256
                     updateAvailable = true
@@ -1619,41 +1131,6 @@ final class NoBordersHubClient: ObservableObject {
         }
     }
 
-    private func fetchLatestRelease(manifestURLString: String, apiURLString: String) async throws -> ReleaseCandidate {
-        if let manifestURL = try? Self.validateUpdateURL(manifestURLString) {
-            var req = URLRequest(url: manifestURL)
-            req.timeoutInterval = 12
-            req.cachePolicy = .reloadIgnoringLocalCacheData
-            req.setValue("NoBorders/\(currentAppVersion)", forHTTPHeaderField: "User-Agent")
-
-            if let (data, resp) = try? await URLSession.shared.data(for: req),
-               let http = resp as? HTTPURLResponse,
-               http.statusCode == 200,
-               let parsed = Self.parseReleaseManifest(data: data) {
-                return parsed
-            }
-        }
-
-        let apiURL = try Self.validateUpdateURL(apiURLString)
-        var req = URLRequest(url: apiURL)
-        req.timeoutInterval = 12
-        req.cachePolicy = .reloadIgnoringLocalCacheData
-        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        req.setValue("NoBorders/\(currentAppVersion)", forHTTPHeaderField: "User-Agent")
-
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        guard let http = resp as? HTTPURLResponse else {
-            throw Self.updaterError("Invalid response from GitHub")
-        }
-        guard http.statusCode == 200 else {
-            throw Self.updaterError("GitHub returned HTTP \(http.statusCode)")
-        }
-        guard let parsed = Self.parseGitHubRelease(data: data) else {
-            throw Self.updaterError("Invalid release metadata from GitHub")
-        }
-        return parsed
-    }
-
     private func refreshLaunchAgentIfNeeded(targetAppURL: URL) {
         let fm = FileManager.default
         guard fm.fileExists(atPath: launchAgentURL.path),
@@ -1704,20 +1181,24 @@ final class NoBordersHubClient: ObservableObject {
         let expectedSha = latestMacAssetSha256?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
         do {
-            let assetURL = try Self.validateUpdateURL(assetUrlStr)
+            let assetURL = try HubApiClient.validateUpdateURL(assetUrlStr)
             let fm = FileManager.default
             try fm.createDirectory(at: updatesDir, withIntermediateDirectories: true)
 
-            _ = try await downloadUpdateZip(from: assetURL, to: zipPartURL)
+            _ = try await api.downloadUpdateZip(from: assetURL, to: zipPartURL) { [weak self] pct in
+                Task { @MainActor in
+                    self?.updateProgress = pct
+                }
+            }
 
             if let expectedSha, !expectedSha.isEmpty {
                 updateStatusText = "Verifying SHA-256…"
                 let actualSha = try await Task.detached(priority: .userInitiated) {
-                    try Self.sha256Hex(of: zipPartURL)
+                    try HubApiClient.sha256Hex(of: zipPartURL)
                 }.value
                 guard actualSha == expectedSha else {
                     try? fm.removeItem(at: zipPartURL)
-                    throw Self.updaterError("SHA-256 mismatch (expected \(expectedSha.prefix(12))…, got \(actualSha.prefix(12))…)")
+                    throw HubApiClient.updaterError("SHA-256 mismatch (expected \(expectedSha.prefix(12))…, got \(actualSha.prefix(12))…)")
                 }
             }
 
@@ -1733,23 +1214,23 @@ final class NoBordersHubClient: ObservableObject {
                     try localFm.removeItem(at: stagedDir)
                 }
                 try localFm.createDirectory(at: stagedDir, withIntermediateDirectories: true)
-                try Self.runSyncProcess(executable: "/usr/bin/ditto", arguments: ["-xk", zipURL.path, stagedDir.path])
+                try HubApiClient.runSyncProcess(executable: "/usr/bin/ditto", arguments: ["-xk", zipURL.path, stagedDir.path])
 
-                guard let foundApp = Self.findExtractedApp(in: stagedDir) else {
-                    throw Self.updaterError("NoBorders.app not found inside update archive")
+                guard let foundApp = HubApiClient.findExtractedApp(in: stagedDir) else {
+                    throw HubApiClient.updaterError("NoBorders.app not found inside update archive")
                 }
                 guard let candidateBundle = Bundle(url: foundApp),
                       candidateBundle.bundleIdentifier == "com.noborders.app" else {
-                    throw Self.updaterError("Invalid bundle identifier in update")
+                    throw HubApiClient.updaterError("Invalid bundle identifier in update")
                 }
                 guard let execURL = candidateBundle.executableURL,
                       localFm.isExecutableFile(atPath: execURL.path) else {
-                    throw Self.updaterError("Missing executable in staged NoBorders.app")
+                    throw HubApiClient.updaterError("Missing executable in staged NoBorders.app")
                 }
                 return foundApp
             }.value
 
-            let targetAppURL = Self.resolveUpdateTargetURL(for: bundleURL)
+            let targetAppURL = HubApiClient.resolveUpdateTargetURL(for: bundleURL)
             if targetAppURL.standardizedFileURL.path != bundleURL.standardizedFileURL.path {
                 updateStatusText = "Installing to \(targetAppURL.deletingLastPathComponent().lastPathComponent) & restarting…"
             } else {
@@ -1757,7 +1238,7 @@ final class NoBordersHubClient: ObservableObject {
             }
             stopManagedHubProcessSync()
 
-            let scriptURL = try Self.writeUpdaterScript(
+            let scriptURL = try HubApiClient.writeUpdaterScript(
                 updatesDir: updatesDir,
                 stagedAppURL: stagedAppURL,
                 stagedDir: stagedDir,
@@ -1768,7 +1249,7 @@ final class NoBordersHubClient: ObservableObject {
             )
 
             refreshLaunchAgentIfNeeded(targetAppURL: targetAppURL)
-            try Self.launchDetachedShellScript(scriptURL)
+            try HubApiClient.launchDetachedShellScript(scriptURL)
             NSApp.terminate(nil)
         } catch {
             try? FileManager.default.removeItem(at: zipPartURL)
@@ -1782,238 +1263,8 @@ final class NoBordersHubClient: ObservableObject {
         }
     }
 
-    private func downloadUpdateZip(from url: URL, to destURL: URL) async throws -> URL {
-        let userAgent = "NoBorders/\(currentAppVersion)"
-        return try await withCheckedThrowingContinuation { continuation in
-            let delegate = UpdateDownloadDelegate(destURL: destURL, continuation: continuation) { [weak self] pct in
-                Task { @MainActor in
-                    self?.updateProgress = pct
-                }
-            }
-            let config = URLSessionConfiguration.ephemeral
-            config.timeoutIntervalForRequest = 30
-            config.timeoutIntervalForResource = 600
-            let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
-            var req = URLRequest(url: url)
-            req.cachePolicy = .reloadIgnoringLocalCacheData
-            req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-            let task = session.downloadTask(with: req)
-            task.resume()
-            session.finishTasksAndInvalidate()
-        }
-    }
-
-    // MARK: - Updater Helpers
-
-    private nonisolated static func updaterError(_ message: String) -> NSError {
-        NSError(domain: "NoBordersUpdater", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
-    }
-
-    private nonisolated static func validateUpdateURL(_ raw: String) throws -> URL {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: trimmed),
-              let scheme = url.scheme?.lowercased(),
-              let host = url.host?.lowercased(),
-              !host.isEmpty else {
-            throw updaterError("Invalid update URL")
-        }
-        if scheme == "https" {
-            return url
-        }
-        if scheme == "http" && (host == "127.0.0.1" || host == "localhost" || host == "::1") {
-            return url
-        }
-        throw updaterError("Insecure update URL rejected")
-    }
-
-    private nonisolated static func stripVersionPrefix(_ raw: String) -> String {
-        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if s.hasPrefix("v") || s.hasPrefix("V") {
-            s.removeFirst()
-        }
-        return s
-    }
-
-    private nonisolated static func parseVersionTuple(_ raw: String) -> ([Int], String) {
-        let cleaned = stripVersionPrefix(raw)
-        if cleaned.isEmpty {
-            return ([0, 0, 0], "")
-        }
-        let parts = cleaned.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
-        let core = String(parts[0])
-        let pre = parts.count > 1 ? String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased() : ""
-        var nums: [Int] = core.split(separator: ".").map { seg in
-            let digits = seg.trimmingCharacters(in: .whitespaces).prefix { $0.isNumber }
-            return Int(digits) ?? 0
-        }
-        while nums.count < 3 {
-            nums.append(0)
-        }
-        return (nums, pre)
-    }
-
-    private nonisolated static func isNewerVersion(current: String, candidate: String) -> Bool {
-        let (curNumsRaw, curPre) = parseVersionTuple(current)
-        let (candNumsRaw, candPre) = parseVersionTuple(candidate)
-        let count = max(curNumsRaw.count, candNumsRaw.count)
-        let curNums = curNumsRaw + Array(repeating: 0, count: max(0, count - curNumsRaw.count))
-        let candNums = candNumsRaw + Array(repeating: 0, count: max(0, count - candNumsRaw.count))
-
-        for i in 0..<count {
-            if candNums[i] != curNums[i] {
-                return candNums[i] > curNums[i]
-            }
-        }
-        if !curPre.isEmpty && candPre.isEmpty {
-            return true
-        }
-        if curPre.isEmpty && !candPre.isEmpty {
-            return false
-        }
-        return candPre > curPre
-    }
-
-    private nonisolated static func parseReleaseManifest(data: Data) -> ReleaseCandidate? {
-        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
-        let rawVer = (obj["version"] as? String) ?? (obj["tag"] as? String) ?? ""
-        let version = stripVersionPrefix(rawVer)
-        guard !version.isEmpty else { return nil }
-        let notes = obj["release_notes_url"] as? String
-        let assets = obj["assets"] as? [String: Any]
-        let mac = assets?["macos"] as? [String: Any]
-        let macUrl = mac?["url"] as? String
-        let macSha = (mac?["sha256"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return ReleaseCandidate(
-            version: version,
-            releaseNotesUrl: notes,
-            macAssetUrl: macUrl,
-            macAssetSha256: macSha
-        )
-    }
-
-    private nonisolated static func parseGitHubRelease(data: Data) -> ReleaseCandidate? {
-        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
-        let tag = (obj["tag_name"] as? String) ?? ""
-        let version = stripVersionPrefix(tag)
-        guard !version.isEmpty else { return nil }
-        let notes = obj["html_url"] as? String
-        let assets = obj["assets"] as? [[String: Any]] ?? []
-        let macAsset = assets.first { ($0["name"] as? String) == "NoBorders-macOS.zip" }
-        let macUrl = macAsset?["browser_download_url"] as? String
-        var macSha: String? = nil
-        if let digest = macAsset?["digest"] as? String {
-            let trimmed = digest.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.lowercased().hasPrefix("sha256:"), let idx = trimmed.firstIndex(of: ":") {
-                macSha = String(trimmed[trimmed.index(after: idx)...]).lowercased()
-            }
-        }
-        return ReleaseCandidate(
-            version: version,
-            releaseNotesUrl: notes,
-            macAssetUrl: macUrl,
-            macAssetSha256: macSha
-        )
-    }
-
-    private nonisolated static func sha256Hex(of fileURL: URL) throws -> String {
-        let handle = try FileHandle(forReadingFrom: fileURL)
-        defer { try? handle.close() }
-        var hasher = SHA256()
-        while true {
-            let chunk = try handle.read(upToCount: 262_144) ?? Data()
-            if chunk.isEmpty { break }
-            hasher.update(data: chunk)
-        }
-        let digest = hasher.finalize()
-        return digest.map { String(format: "%02x", $0) }.joined()
-    }
-
-    private nonisolated static func runSyncProcess(executable: String, arguments: [String]) throws {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: executable)
-        proc.arguments = arguments
-        let errPipe = Pipe()
-        proc.standardError = errPipe
-        try proc.run()
-        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-        proc.waitUntilExit()
-        if proc.terminationStatus != 0 {
-            let errMsg = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            throw updaterError(errMsg.isEmpty ? "Command \(executable) failed (\(proc.terminationStatus))" : errMsg)
-        }
-    }
-
-    private nonisolated static func findExtractedApp(in stagedDir: URL) -> URL? {
-        let direct = stagedDir.appendingPathComponent("NoBorders.app", isDirectory: true)
-        var isDir: ObjCBool = false
-        if FileManager.default.fileExists(atPath: direct.path, isDirectory: &isDir), isDir.boolValue {
-            return direct
-        }
-        if let enumerator = FileManager.default.enumerator(
-            at: stagedDir,
-            includingPropertiesForKeys: [.isDirectoryKey],
-            options: [.skipsHiddenFiles]
-        ) {
-            for case let item as URL in enumerator {
-                if item.lastPathComponent == "NoBorders.app" {
-                    var subDir: ObjCBool = false
-                    if FileManager.default.fileExists(atPath: item.path, isDirectory: &subDir), subDir.boolValue {
-                        return item
-                    }
-                }
-                if item.pathExtension == "app" {
-                    enumerator.skipDescendants()
-                }
-            }
-        }
-        return nil
-    }
-
-    private nonisolated static func shellQuote(_ value: String) -> String {
-        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
-    }
-
     nonisolated static func isTranslocatedPath(_ path: String) -> Bool {
-        path.contains("/AppTranslocation/")
-    }
-
-    private nonisolated static func isVolumeReadOnly(_ url: URL) -> Bool {
-        (try? url.resourceValues(forKeys: [.volumeIsReadOnlyKey]).volumeIsReadOnly) == true
-    }
-
-    private nonisolated static func resolveOriginalURLFromTranslocation(_ url: URL) -> (isTranslocated: Bool, originalURL: URL?) {
-        guard let handle = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY) else {
-            return (isTranslocatedPath(url.path), nil)
-        }
-        defer { dlclose(handle) }
-
-        typealias IsTranslocatedFn = @convention(c) (CFURL, UnsafeMutablePointer<ObjCBool>, UnsafeMutablePointer<Unmanaged<CFError>?>?) -> Bool
-        typealias CreateOriginalPathFn = @convention(c) (CFURL, UnsafeMutablePointer<Unmanaged<CFError>?>?) -> Unmanaged<CFURL>?
-
-        var flagged = false
-        if let isTransSym = dlsym(handle, "SecTranslocateIsTranslocatedURL") {
-            let isTransFn = unsafeBitCast(isTransSym, to: IsTranslocatedFn.self)
-            var isTrans: ObjCBool = false
-            if isTransFn(url as CFURL, &isTrans, nil) {
-                flagged = isTrans.boolValue
-            }
-        }
-        let isTranslocated = flagged || isTranslocatedPath(url.path)
-        guard isTranslocated else {
-            return (false, nil)
-        }
-        guard let origSym = dlsym(handle, "SecTranslocateCreateOriginalPathForURL") else {
-            return (true, nil)
-        }
-        let origFn = unsafeBitCast(origSym, to: CreateOriginalPathFn.self)
-        guard let origCF = origFn(url as CFURL, nil)?.takeRetainedValue() else {
-            return (true, nil)
-        }
-        let origURL = origCF as URL
-        if origURL.standardizedFileURL.path == url.standardizedFileURL.path || isTranslocatedPath(origURL.path) {
-            return (true, nil)
-        }
-        return (true, origURL)
+        HubApiClient.isTranslocatedPath(path)
     }
 
     nonisolated static func resolveUpdateTargetURL(
@@ -2024,224 +1275,13 @@ final class NoBordersHubClient: ObservableObject {
         fileExists: (String) -> Bool,
         fallbackAppURL: URL = URL(fileURLWithPath: "/Applications/NoBorders.app", isDirectory: true)
     ) -> URL {
-        let launched = launchedBundleURL.resolvingSymlinksInPath().standardizedFileURL
-        let fallback = fallbackAppURL.standardizedFileURL
-
-        if isTranslocated || isTranslocatedPath(launched.path) {
-            if let orig = originalURL?.resolvingSymlinksInPath().standardizedFileURL,
-               !isTranslocatedPath(orig.path),
-               orig.pathExtension == "app",
-               fileExists(orig.path),
-               !isReadOnly(orig) {
-                return orig
-            }
-            return fallback
-        }
-
-        let path = launched.path
-        let inTempDir = path.hasPrefix("/private/var/folders/")
-            || path.hasPrefix("/var/folders/")
-            || path.hasPrefix("/private/tmp/")
-            || path.hasPrefix("/tmp/")
-        if isReadOnly(launched) || inTempDir {
-            return fallback
-        }
-        return launched
-    }
-
-    private nonisolated static func resolveUpdateTargetURL(for launchedBundleURL: URL) -> URL {
-        let (isTranslocated, originalURL) = resolveOriginalURLFromTranslocation(launchedBundleURL)
-        return resolveUpdateTargetURL(
+        HubApiClient.resolveUpdateTargetURL(
             launchedBundleURL: launchedBundleURL,
             isTranslocated: isTranslocated,
             originalURL: originalURL,
-            isReadOnly: { isVolumeReadOnly($0) },
-            fileExists: { FileManager.default.fileExists(atPath: $0) }
+            isReadOnly: isReadOnly,
+            fileExists: fileExists,
+            fallbackAppURL: fallbackAppURL
         )
-    }
-
-    private nonisolated static func writeUpdaterScript(
-        updatesDir: URL,
-        stagedAppURL: URL,
-        stagedDir: URL,
-        zipURL: URL,
-        targetAppURL: URL,
-        launchedAppURL: URL,
-        parentPid: Int32
-    ) throws -> URL {
-        let fm = FileManager.default
-        let targetParent = targetAppURL.deletingLastPathComponent()
-        let parentWritable = fm.isWritableFile(atPath: targetParent.path)
-        let targetWritable = !fm.fileExists(atPath: targetAppURL.path) || fm.isWritableFile(atPath: targetAppURL.path)
-        let needsAdmin = !(parentWritable && targetWritable)
-        let targetUID = getuid()
-        let targetGID = getgid()
-
-        let scriptURL = updatesDir.appendingPathComponent("apply_update.sh")
-        let rootScriptURL = updatesDir.appendingPathComponent("apply_update_root.sh")
-        let logFileURL = updatesDir.appendingPathComponent("updater.log")
-        let lsregisterPath = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
-
-        let swapBlock: String
-        if needsAdmin {
-            let rootBody = """
-            #!/bin/sh
-            set -u
-            STAGED_APP=\(shellQuote(stagedAppURL.path))
-            TARGET_APP=\(shellQuote(targetAppURL.path))
-            BACKUP_APP="${TARGET_APP}.nb-backup.$$"
-            TARGET_UID=\(targetUID)
-            TARGET_GID=\(targetGID)
-
-            /usr/bin/xattr -dr com.apple.quarantine "$STAGED_APP" 2>/dev/null || true
-            /usr/bin/xattr -cr "$STAGED_APP" 2>/dev/null || true
-            rm -rf "$BACKUP_APP"
-            if [ -e "$TARGET_APP" ]; then
-              mv "$TARGET_APP" "$BACKUP_APP" || exit 1
-            fi
-            if /usr/bin/ditto "$STAGED_APP" "$TARGET_APP"; then
-              rm -rf "$BACKUP_APP"
-              /usr/bin/xattr -dr com.apple.quarantine "$TARGET_APP" 2>/dev/null || true
-              /usr/bin/xattr -cr "$TARGET_APP" 2>/dev/null || true
-              /usr/sbin/chown -R "$TARGET_UID:$TARGET_GID" "$TARGET_APP" 2>/dev/null || true
-              exit 0
-            else
-              rm -rf "$TARGET_APP"
-              if [ -e "$BACKUP_APP" ]; then
-                mv "$BACKUP_APP" "$TARGET_APP"
-              fi
-              exit 1
-            fi
-            """
-            try rootBody.write(to: rootScriptURL, atomically: true, encoding: .utf8)
-            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: rootScriptURL.path)
-
-            swapBlock = """
-            ROOT_SCRIPT=\(shellQuote(rootScriptURL.path))
-            if /usr/bin/osascript - "$ROOT_SCRIPT" <<'APPLESCRIPT'
-            on run argv
-              do shell script "/bin/sh " & quoted form of (item 1 of argv) with administrator privileges
-            end run
-            APPLESCRIPT
-            then
-              if [ -x "$LSREG" ]; then
-                if [ "$LAUNCHED_APP" != "$TARGET_APP" ]; then
-                  "$LSREG" -u "$LAUNCHED_APP" 2>/dev/null || true
-                fi
-                "$LSREG" -f "$TARGET_APP" 2>/dev/null || true
-              fi
-              rm -rf "$STAGED_DIR" "$ZIP_FILE" "$ROOT_SCRIPT" "$SELF_SCRIPT"
-              echo "Update complete; launching $TARGET_APP"
-              /usr/bin/open "$TARGET_APP"
-            else
-              echo "Administrator authorization failed or was cancelled"
-              rm -f "$ROOT_SCRIPT" "$SELF_SCRIPT"
-              if [ -e "$TARGET_APP" ]; then
-                /usr/bin/open "$TARGET_APP" 2>/dev/null || true
-              elif [ -e "$LAUNCHED_APP" ]; then
-                /usr/bin/open "$LAUNCHED_APP" 2>/dev/null || true
-              fi
-              exit 1
-            fi
-            """
-        } else {
-            swapBlock = """
-            BACKUP_APP="${TARGET_APP}.nb-backup.$$"
-            rm -rf "$BACKUP_APP"
-            if [ -e "$TARGET_APP" ]; then
-              if ! mv "$TARGET_APP" "$BACKUP_APP"; then
-                echo "Failed to move current bundle to backup"
-                if [ -e "$TARGET_APP" ]; then
-                  /usr/bin/open "$TARGET_APP" 2>/dev/null || true
-                elif [ -e "$LAUNCHED_APP" ]; then
-                  /usr/bin/open "$LAUNCHED_APP" 2>/dev/null || true
-                fi
-                exit 1
-              fi
-            fi
-            if /usr/bin/ditto "$STAGED_APP" "$TARGET_APP"; then
-              rm -rf "$BACKUP_APP"
-              /usr/bin/xattr -dr com.apple.quarantine "$TARGET_APP" 2>/dev/null || true
-              /usr/bin/xattr -cr "$TARGET_APP" 2>/dev/null || true
-              if [ -x "$LSREG" ]; then
-                if [ "$LAUNCHED_APP" != "$TARGET_APP" ]; then
-                  "$LSREG" -u "$LAUNCHED_APP" 2>/dev/null || true
-                fi
-                "$LSREG" -f "$TARGET_APP" 2>/dev/null || true
-              fi
-              rm -rf "$STAGED_DIR" "$ZIP_FILE" "$SELF_SCRIPT"
-              echo "Update complete; launching $TARGET_APP"
-              /usr/bin/open "$TARGET_APP"
-            else
-              echo "Failed to install staged bundle; restoring previous bundle"
-              rm -rf "$TARGET_APP"
-              if [ -e "$BACKUP_APP" ]; then
-                mv "$BACKUP_APP" "$TARGET_APP"
-              fi
-              if [ -e "$TARGET_APP" ]; then
-                /usr/bin/open "$TARGET_APP" 2>/dev/null || true
-              elif [ -e "$LAUNCHED_APP" ]; then
-                /usr/bin/open "$LAUNCHED_APP" 2>/dev/null || true
-              fi
-              exit 1
-            fi
-            """
-        }
-
-        let body = """
-        #!/bin/sh
-        set -u
-        PARENT_PID=\(parentPid)
-        STAGED_APP=\(shellQuote(stagedAppURL.path))
-        STAGED_DIR=\(shellQuote(stagedDir.path))
-        ZIP_FILE=\(shellQuote(zipURL.path))
-        TARGET_APP=\(shellQuote(targetAppURL.path))
-        LAUNCHED_APP=\(shellQuote(launchedAppURL.standardizedFileURL.path))
-        LSREG=\(shellQuote(lsregisterPath))
-        LOG_FILE=\(shellQuote(logFileURL.path))
-        SELF_SCRIPT=\(shellQuote(scriptURL.path))
-
-        exec >> "$LOG_FILE" 2>&1
-        echo "--- NoBorders updater started at $(date) ---"
-        echo "Target: $TARGET_APP (launched from: $LAUNCHED_APP)"
-
-        i=0
-        while [ "$i" -lt 120 ]; do
-          if ! kill -0 "$PARENT_PID" 2>/dev/null; then
-            break
-          fi
-          sleep 0.25
-          i=$((i + 1))
-        done
-        sleep 0.3
-
-        /usr/bin/xattr -dr com.apple.quarantine "$STAGED_APP" 2>/dev/null || true
-        /usr/bin/xattr -cr "$STAGED_APP" 2>/dev/null || true
-
-        \(swapBlock)
-        """
-
-        try body.write(to: scriptURL, atomically: true, encoding: .utf8)
-        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
-        return scriptURL
-    }
-
-    private nonisolated static func launchDetachedShellScript(_ scriptURL: URL) throws {
-        let launcher = Process()
-        launcher.executableURL = URL(fileURLWithPath: "/bin/sh")
-        launcher.arguments = [
-            "-c",
-            "nohup /bin/sh \"$1\" >/dev/null 2>&1 </dev/null &",
-            "_",
-            scriptURL.path,
-        ]
-        launcher.standardInput = FileHandle.nullDevice
-        launcher.standardOutput = FileHandle.nullDevice
-        launcher.standardError = FileHandle.nullDevice
-        try launcher.run()
-        launcher.waitUntilExit()
-        if launcher.terminationStatus != 0 {
-            throw updaterError("Failed to start detached updater script")
-        }
     }
 }
