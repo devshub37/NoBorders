@@ -10,6 +10,7 @@ struct SettingsTab: View {
     let onOpenSideStoreOrAltStore: () -> Void
 
     @State private var deviceNameDraft = ""
+    @State private var showingGuideSheet = false
 
     private var displayedUpdateNotice: String? {
         if let fallback = altStoreFallbackNotice, !fallback.isEmpty {
@@ -217,6 +218,20 @@ struct SettingsTab: View {
             }
             .background(Color.nbIvory)
             .navigationTitle("Settings")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showingGuideSheet = true
+                    } label: {
+                        Image(systemName: "questionmark.circle")
+                            .foregroundStyle(Color.nbBrown)
+                    }
+                    .accessibilityLabel("Quick Guide")
+                }
+            }
+            .sheet(isPresented: $showingGuideSheet) {
+                GuideSheet()
+            }
             .onAppear { manager.refreshPermissionStatuses() }
         }
     }

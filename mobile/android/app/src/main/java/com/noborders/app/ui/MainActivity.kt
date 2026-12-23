@@ -91,6 +91,7 @@ import com.noborders.app.R
 import com.noborders.app.network.HybridConnectionManager
 import com.noborders.app.service.NoBordersForegroundService
 import com.noborders.app.ui.components.AccessPolicyDialog
+import com.noborders.app.ui.components.GuideDialog
 import com.noborders.app.ui.components.NbBorder
 import com.noborders.app.ui.components.NbBrown
 import com.noborders.app.ui.components.NbBrownLight
@@ -329,6 +330,7 @@ fun NoBordersApp(
     var tabSwitchCount by remember { mutableIntStateOf(0) }
     var shareBusy by remember { mutableStateOf(false) }
     var showInitialPermDialog by remember { mutableStateOf(false) }
+    var showGuideDialog by remember { mutableStateOf(false) }
     var accessDialogTarget by remember { mutableStateOf<Pair<String?, String>?>(null) }
     var recentTick by remember { mutableIntStateOf(0) }
 
@@ -555,6 +557,10 @@ fun NoBordersApp(
         )
     }
 
+    if (showGuideDialog) {
+        GuideDialog(onDismiss = { showGuideDialog = false })
+    }
+
     if (showInitialPermDialog) {
         AlertDialog(
             onDismissRequest = { showInitialPermDialog = false },
@@ -743,7 +749,7 @@ fun NoBordersApp(
                             onClick = { manager.openUpdatePrompt() },
                             shape = RoundedCornerShape(8.dp),
                             color = NbBrown,
-                            modifier = Modifier.padding(end = 8.dp)
+                            modifier = Modifier.padding(end = 6.dp)
                         ) {
                             Text(
                                 "Update v${updateState.latestVersion}",
@@ -753,6 +759,21 @@ fun NoBordersApp(
                                 modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
                             )
                         }
+                    }
+                    Surface(
+                        onClick = { showGuideDialog = true },
+                        shape = RoundedCornerShape(8.dp),
+                        color = NbCharcoal,
+                        border = BorderStroke(1.dp, Color(0xFF473A2E)),
+                        modifier = Modifier.padding(end = 10.dp)
+                    ) {
+                        Text(
+                            "?",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = NbBrownLight,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                        )
                     }
                 }
             )

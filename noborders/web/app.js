@@ -78,6 +78,8 @@ function bindShellEvents() {
         closeModal('accessModal');
       } else if (!$('settingsModal').classList.contains('hidden')) {
         closeModal('settingsModal');
+      } else if ($('guideModal') && !$('guideModal').classList.contains('hidden')) {
+        closeModal('guideModal');
       } else if (!$('previewModal').classList.contains('hidden')) {
         closePreviewModal();
       } else if (!$('editorModal').classList.contains('hidden')) {

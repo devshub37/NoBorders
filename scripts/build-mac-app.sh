@@ -55,6 +55,7 @@ SWIFT_FILES=(
   "$ROOT_DIR/noborders/mac/app/Views/PeerRowView.swift"
   "$ROOT_DIR/noborders/mac/app/Views/AccessPopover.swift"
   "$ROOT_DIR/noborders/mac/app/Views/SettingsView.swift"
+  "$ROOT_DIR/noborders/mac/app/Views/GuideView.swift"
   "$ROOT_DIR/noborders/mac/app/Views/MediaPlayerModels.swift"
   "$ROOT_DIR/noborders/mac/app/Views/MediaPlayerControls.swift"
   "$ROOT_DIR/noborders/mac/app/NoBordersMediaPlayer.swift"

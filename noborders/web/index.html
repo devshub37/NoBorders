@@ -45,6 +45,10 @@
           <span>Clipboard</span>
           <span class="badge hidden" id="clipBadge">New</span>
         </button>
+        <button class="btn btn-dark" id="btnOpenGuide" type="button" title="Quick Guide" aria-label="Quick Guide">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+          <span class="desktop-only">Guide</span>
+        </button>
         <button class="btn btn-dark" id="btnOpenSettings" type="button">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
           <span>Settings</span>
@@ -344,6 +348,51 @@
                 </div>
               </details>
             </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Quick Guide Modal -->
+  <div class="modal-backdrop hidden" id="guideModal">
+    <div class="modal modal-md">
+      <div class="modal-header">
+        <div>
+          <h3>Quick Guide</h3>
+          <div class="muted small">How to connect &amp; what NoBorders can do</div>
+        </div>
+        <button class="btn btn-sm btn-ghost" id="btnCloseGuide" type="button">✕</button>
+      </div>
+      <div class="modal-body settings-body">
+        <div class="settings-card">
+          <h4>How to Connect</h4>
+          <ol class="guide-list">
+            <li>Open NoBorders on your host computer (Mac or Windows).</li>
+            <li>Scan the QR code from your phone, or enter the 6-digit PIN.</li>
+            <li>Allow folder prompts once — the device appears in <strong>Linked Devices</strong>.</li>
+          </ol>
+        </div>
+
+        <div class="settings-card">
+          <h4>Ways to Connect</h4>
+          <div class="guide-items">
+            <div class="guide-item"><strong>Same Wi-Fi / Hotspot</strong><span>Fastest direct local link, no internet needed.</span></div>
+            <div class="guide-item"><strong>Private Relay</strong><span>Encrypted tunnel across different networks.</span></div>
+            <div class="guide-item"><strong>Web Browser / Safari</strong><span>Open the host link — no app install needed.</span></div>
+            <div class="guide-item"><strong>Termux CLI</strong><span>Headless Android agent from Connect / QR.</span></div>
+          </div>
+        </div>
+
+        <div class="settings-card">
+          <h4>Features</h4>
+          <div class="guide-items">
+            <div class="guide-item"><strong>Files &amp; Streaming</strong><span>Browse, upload, download, ZIP &amp; edit text.</span></div>
+            <div class="guide-item"><strong>View Only Default</strong><span>New devices are read-only; adjust per folder/file in <strong>Access ▾</strong>.</span></div>
+            <div class="guide-item"><strong>Native Mount</strong><span>Opens in Finder, File Explorer, or Files app.</span></div>
+            <div class="guide-item"><strong>Clipboard Sync</strong><span>Share text and images between linked devices.</span></div>
+            <div class="guide-item"><strong>Media Player</strong><span>Built-in video &amp; audio streaming player.</span></div>
+            <div class="guide-item"><strong>Devices &amp; Updates</strong><span>One remembered entry per device &amp; optional update checks.</span></div>
           </div>
         </div>
       </div>

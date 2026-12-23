@@ -208,4 +208,6 @@ export function openSettingsModal(triggerEl) {
 export function bindSettingsEvents() {
   if ($('btnOpenSettings')) $('btnOpenSettings').onclick = () => openSettingsModal($('btnOpenSettings'));
   if ($('btnCloseSettings')) $('btnCloseSettings').onclick = () => closeModal('settingsModal');
+  if ($('btnOpenGuide')) $('btnOpenGuide').onclick = () => openModalFrom('guideModal', $('btnOpenGuide'), 'modal_guide');
+  if ($('btnCloseGuide')) $('btnCloseGuide').onclick = () => closeModal('guideModal');
 }

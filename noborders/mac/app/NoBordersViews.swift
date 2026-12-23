@@ -9,6 +9,7 @@ final class NoBordersUIState: ObservableObject {
     @Published var showingRelaySheet: Bool = false
     @Published var showingFoldersSheet: Bool = false
     @Published var showingSettingsSheet: Bool = false
+    @Published var showingGuideSheet: Bool = false
     @Published var openAccessPopoverPeerId: String? = nil
     @Published var showingDefaultAccessPopover: Bool = false
     @Published var relayDraft: String = ""
@@ -66,7 +67,7 @@ struct NoBordersMainView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(NBTheme.ivory)
         }
-        .nbStageFocus(ui.showingRelaySheet || ui.showingFoldersSheet || ui.showingSettingsSheet)
+        .nbStageFocus(ui.showingRelaySheet || ui.showingFoldersSheet || ui.showingSettingsSheet || ui.showingGuideSheet)
         .overlay(alignment: .bottom) {
             if let toast = client.toastMessage {
                 Text(toast)
@@ -98,6 +99,9 @@ struct NoBordersMainView: View {
         }
         .sheet(isPresented: $ui.showingSettingsSheet) {
             SettingsSheetView(client: client, ui: ui)
+        }
+        .sheet(isPresented: $ui.showingGuideSheet) {
+            GuideSheetView(ui: ui)
         }
         .alert("Update Available · v\(client.latestVersion ?? "")", isPresented: $client.updatePromptPending) {
             Button("Update Now") {
@@ -191,6 +195,13 @@ struct NoBordersMainView: View {
                 } label: {
                     Label("Drives in Finder", systemImage: "folder.fill")
                 }
+
+                CompactActionButton(variant: .subtleDark, compact: true) {
+                    ui.showingGuideSheet = true
+                } label: {
+                    Image(systemName: "questionmark.circle")
+                }
+                .help("Quick Guide")
 
                 CompactActionButton(variant: .subtleDark, compact: true) {
                     ui.showingSettingsSheet = true

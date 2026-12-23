@@ -26,7 +26,7 @@ from ..core.updater import (
 )
 from ..hub.server import WEB_STATIC_DIR
 from .controller import CustomRootEntry, DesktopSettings, HubController
-from .dialogs import open_folders_dialog, open_settings_dialog, open_update_dialog
+from .dialogs import open_folders_dialog, open_guide_dialog, open_settings_dialog, open_update_dialog
 from .theme import (
     THEME,
     build_app_icon_image,
@@ -456,6 +456,21 @@ def launch_gui() -> None:
         hover_bg=THEME["charcoal_hover"],
         font_size=9,
         padx=10,
+        pady=5,
+        scale=scale,
+    ).pack(side="left", padx=(s(6), 0))
+    def _open_guide() -> None:
+        open_guide_dialog(root=root, scale=scale, bump_ui_freq=bump_ui_freq)
+
+    styled_button(
+        actions_frame,
+        text="? Guide",
+        command=_open_guide,
+        bg=THEME["charcoal"],
+        fg=THEME["white"],
+        hover_bg=THEME["charcoal_hover"],
+        font_size=9,
+        padx=9,
         pady=5,
         scale=scale,
     ).pack(side="left", padx=(s(6), 0))

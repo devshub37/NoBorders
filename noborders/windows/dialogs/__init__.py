@@ -61,6 +61,7 @@ from .access import (  # noqa: E402
     open_folders_dialog,
     open_peer_access_popover,
 )
+from .guide import open_guide_dialog  # noqa: E402
 from .pairing import open_link_pc_dialog  # noqa: E402
 from .settings import open_settings_dialog, open_update_dialog  # noqa: E402
 
@@ -69,6 +70,7 @@ __all__ = [
     "open_access_popover",
     "open_default_access_popover",
     "open_folders_dialog",
+    "open_guide_dialog",
     "open_link_pc_dialog",
     "open_peer_access_popover",
     "open_settings_dialog",
