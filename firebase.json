@@ -12,6 +12,36 @@
     ],
     "redirects": [
       {
+        "source": "/downloads/NoBorders.apk",
+        "destination": "https://github.com/devshub37/NoBorders/releases/latest/download/NoBorders.apk",
+        "type": 302
+      },
+      {
+        "source": "/downloads/NoBorders-arm64-v8a.apk",
+        "destination": "https://github.com/devshub37/NoBorders/releases/latest/download/NoBorders-arm64-v8a.apk",
+        "type": 302
+      },
+      {
+        "source": "/downloads/NoBorders-armeabi-v7a.apk",
+        "destination": "https://github.com/devshub37/NoBorders/releases/latest/download/NoBorders-armeabi-v7a.apk",
+        "type": 302
+      },
+      {
+        "source": "/downloads/NoBorders-macOS.zip",
+        "destination": "https://github.com/devshub37/NoBorders/releases/latest/download/NoBorders-macOS.zip",
+        "type": 302
+      },
+      {
+        "source": "/downloads/NoBorders-Windows.zip",
+        "destination": "https://github.com/devshub37/NoBorders/releases/latest/download/NoBorders-Windows.zip",
+        "type": 302
+      },
+      {
+        "source": "/downloads/NoBorders-iOS-Unsigned.ipa",
+        "destination": "https://github.com/devshub37/NoBorders/releases/latest/download/NoBorders-iOS-Unsigned.ipa",
+        "type": 302
+      },
+      {
         "source": "/downloads/:file",
         "destination": "https://noborders-beta.vercel.app/downloads/:file",
         "type": 302

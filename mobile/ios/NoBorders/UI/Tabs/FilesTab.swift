@@ -315,7 +315,15 @@ struct FilesTab: View {
                 QuickLookPreview(url: item.url)
             }
             .fullScreenCover(item: $videoItem) { item in
-                NoBordersMediaPlayerView(playlist: item.playlist, startIndex: item.startIndex)
+                NoBordersMediaPlayerView(playlist: item.playlist, startIndex: item.startIndex) { entry in
+                    if let vpath = entry.vpath, !vpath.isEmpty {
+                        if let minted = try? await manager.resolveMediaStreamURL(vpath: vpath) {
+                            return minted
+                        }
+                        return try await manager.downloadMacFileToTemp(vpath: vpath, fileName: entry.title)
+                    }
+                    return entry.url
+                }
             }
             .sheet(item: $shareItem) { item in
                 ShareSheet(items: [item.url])
@@ -440,7 +448,8 @@ struct FilesTab: View {
                         title: eName,
                         fileExtension: eExt,
                         isAudio: NBiOSMediaCore.isAudioFile(eName, mime: eMime),
-                        tlsCertSha256: sha
+                        tlsCertSha256: sha,
+                        vpath: ePath
                     ))
                 }
                 if playlist.isEmpty {
@@ -449,7 +458,8 @@ struct FilesTab: View {
                         title: name,
                         fileExtension: ext,
                         isAudio: NBiOSMediaCore.isAudioFile(name, mime: mime),
-                        tlsCertSha256: sha
+                        tlsCertSha256: sha,
+                        vpath: path
                     )]
                     startIdx = 0
                 }

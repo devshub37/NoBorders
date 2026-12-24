@@ -51,6 +51,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 internal class WsTransport(
@@ -70,7 +71,15 @@ internal class WsTransport(
     var streamPushHandler: ((JSONObject) -> JSONObject)? = null
     var onCacheReset: () -> Unit = {}
 
+    private class SessionCryptoState(
+        val key: ByteArray,
+        val version: Int,
+        val sendSeq: AtomicLong = AtomicLong(0L),
+        var recvSeq: Long = 0L
+    )
+
     private val pendingRpc = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
+    private val socketCrypto = ConcurrentHashMap<WebSocket, SessionCryptoState>()
     private val wsSendMutex = Mutex()
     private val chunkRpcSemaphore = Semaphore(CHUNK_RPC_CONCURRENCY)
     private val clipImageCache = LruCache<String, Bitmap>(24)
@@ -107,6 +116,7 @@ internal class WsTransport(
             connectionGen.incrementAndGet()
             oldWs = ws
             ws = null
+            oldWs?.let { socketCrypto.remove(it) }
             sharedKey = null
             activeLanHttpBase = null
         }
@@ -146,6 +156,7 @@ internal class WsTransport(
                 connectionGen.incrementAndGet()
                 oldWs = ws
                 ws = null
+                oldWs?.let { socketCrypto.remove(it) }
                 sharedKey = null
                 activeLanHttpBase = null
             } else {
@@ -200,6 +211,7 @@ internal class WsTransport(
                 connectionGen.incrementAndGet()
                 oldWs = ws
                 ws = null
+                oldWs?.let { socketCrypto.remove(it) }
                 sharedKey = null
                 activeLanHttpBase = null
             } else {
@@ -237,7 +249,7 @@ internal class WsTransport(
         val targetId: String
         val wasActive: Boolean
         val oldWs: WebSocket?
-        val oldKey: ByteArray?
+        val oldCrypto: SessionCryptoState?
         val hasRemaining: Boolean
 
         synchronized(pairingClient.hostLock) {
@@ -255,13 +267,13 @@ internal class WsTransport(
             if (wasActive || !hasRemaining) {
                 connectionGen.incrementAndGet()
                 oldWs = ws
-                oldKey = sharedKey
+                oldCrypto = oldWs?.let { socketCrypto.remove(it) }
                 ws = null
                 sharedKey = null
                 activeLanHttpBase = null
             } else {
                 oldWs = null
-                oldKey = null
+                oldCrypto = null
             }
         }
 
@@ -299,7 +311,16 @@ internal class WsTransport(
                         .put("type", "notify")
                         .put("method", "peer.unlinked")
                         .put("params", JSONObject().put("reason", "Unlinked by phone"))
-                    val wire = oldKey?.let { CryptoManager.encryptEnvelope(it, notify) } ?: notify
+                    val wire = if (oldCrypto != null) {
+                        if (oldCrypto.version == 2) {
+                            val seq = oldCrypto.sendSeq.incrementAndGet()
+                            CryptoManager.encryptEnvelopeV2(oldCrypto.key, notify, "p2h", seq)
+                        } else {
+                            CryptoManager.encryptEnvelope(oldCrypto.key, notify)
+                        }
+                    } else {
+                        notify
+                    }
                     oldWs.send(wire.toString())
                 } catch (_: Exception) {}
                 try {
@@ -338,8 +359,10 @@ internal class WsTransport(
         activeConnectDone?.complete(Unit)
         loopJob?.cancel()
         loopJob = null
-        ws?.close(1000, "Stopped")
+        val oldWs = ws
         ws = null
+        oldWs?.let { socketCrypto.remove(it) }
+        oldWs?.close(1000, "Stopped")
     }
 
     private fun registerNetworkObserver() {
@@ -442,7 +465,9 @@ internal class WsTransport(
         val done = CompletableDeferred<Unit>()
         val authDone = CompletableDeferred<Unit>()
         activeConnectDone = done
-        var authenticated = false
+        val authenticated = AtomicBoolean(false)
+        val ephKeyPair = if (sharedKey != null) CryptoManager.generateEphemeralKeyPair() else null
+        val localStaticKey = sharedKey
 
         val listener = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -467,8 +492,11 @@ internal class WsTransport(
                 val auth = JSONObject()
                     .put("type", "peer_auth")
                     .put("token", host.authToken)
-                    .put("e2ee", sharedKey != null)
+                    .put("e2ee", localStaticKey != null)
                     .put("device_info", devInfo)
+                if (ephKeyPair != null) {
+                    auth.put("ephemeral_pub_b64", CryptoManager.spkiBase64(ephKeyPair))
+                }
                 if (!webSocket.send(auth.toString())) {
                     if (ws === webSocket) ws = null
                     authDone.complete(Unit)
@@ -477,13 +505,62 @@ internal class WsTransport(
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                scope.launch {
-                    if (connectionGen.get() != gen) return@launch
-                    val raw = runCatching { JSONObject(text) }.getOrNull() ?: return@launch
-                    if (!authenticated) {
-                        if (raw.optString("type") == "peer_auth_ok") {
-                            authenticated = true
+                if (connectionGen.get() != gen) return
+                val raw = runCatching { JSONObject(text) }.getOrNull() ?: return
+
+                if (!authenticated.get()) {
+                    val msgType = raw.optString("type")
+                    if (msgType == "peer_auth_ok") {
+                        if (localStaticKey != null) {
+                            if (raw.has("e2ee") && !raw.optBoolean("e2ee", true)) {
+                                authDone.complete(Unit)
+                                webSocket.close(4003, "E2EE required")
+                                done.complete(Unit)
+                                return
+                            }
+                            val respV = raw.optInt("e2ee_v", 1)
+                            val peerEphPub = raw.optCleanString("ephemeral_pub_b64", "")
+                            val peerId = raw.optCleanString("peer_id", "")
+                                .ifBlank { pairingClient.getOrCreateDeviceId() }
+                            val cs = when {
+                                respV == 2 && peerEphPub.isNotBlank() && ephKeyPair != null -> {
+                                    val sessionKey = runCatching {
+                                        CryptoManager.deriveSessionKey(
+                                            staticSharedKey = localStaticKey,
+                                            ephPrivateKey = ephKeyPair.private,
+                                            peerEphPublicB64 = peerEphPub,
+                                            macId = host.macId,
+                                            peerId = peerId
+                                        )
+                                    }.getOrNull()
+                                    if (sessionKey == null) {
+                                        authDone.complete(Unit)
+                                        webSocket.close(4003, "Invalid ephemeral key")
+                                        done.complete(Unit)
+                                        return
+                                    }
+                                    SessionCryptoState(key = sessionKey, version = 2)
+                                }
+                                respV == 2 -> {
+                                    authDone.complete(Unit)
+                                    webSocket.close(4003, "Missing server ephemeral key")
+                                    done.complete(Unit)
+                                    return
+                                }
+                                else -> SessionCryptoState(key = localStaticKey, version = 1)
+                            }
+                            socketCrypto[webSocket] = cs
+                        } else if (mode == "relay" || raw.optBoolean("e2ee", false)) {
                             authDone.complete(Unit)
+                            webSocket.close(4003, "Missing E2EE key")
+                            done.complete(Unit)
+                            return
+                        }
+
+                        authenticated.set(true)
+                        authDone.complete(Unit)
+                        scope.launch {
+                            if (connectionGen.get() != gen) return@launch
                             activeLanHttpBase = if (mode == "lan") lanMatch?.first else null
                             val resolvedName = raw.optCleanString("mac_name", host.macName.ifBlank { "Device" })
                             val resolvedReadonly = AccessPolicyCodec.parseReadonly(raw, defaultValue = host.readonly)
@@ -516,22 +593,64 @@ internal class WsTransport(
                                     statusText = if (mode == "lan") "Connected via LAN / Hotspot (Direct)" else "Connected via Encrypted Relay"
                                 )
                             }
-                        } else if (raw.optString("type") == "peer_auth_error" && raw.optString("error") == "unauthorized") {
-                            authDone.complete(Unit)
+                        }
+                    } else if (msgType == "peer_auth_error" && raw.optString("error") == "unauthorized") {
+                        authDone.complete(Unit)
+                        scope.launch {
                             handleRemoteUnlink(host.macId, "Disconnected — unlinked from device")
                             done.complete(Unit)
-                        } else {
-                            authDone.complete(Unit)
-                            webSocket.close(4003, "Auth rejected")
                         }
-                        return@launch
-                    }
-
-                    val msg = if (raw.optInt("e2ee", 0) == 1 && sharedKey != null) {
-                        CryptoManager.decryptEnvelope(sharedKey!!, raw)
                     } else {
-                        raw
+                        authDone.complete(Unit)
+                        webSocket.close(4003, "Auth rejected")
+                        done.complete(Unit)
                     }
+                    return
+                }
+
+                val cs = socketCrypto[webSocket]
+                val msg = if (cs != null) {
+                    val decoded = runCatching {
+                        if (!raw.has("e2ee") || raw.isNull("e2ee")) {
+                            throw SecurityException("Plaintext frame rejected while E2EE is active")
+                        }
+                        val envVerRaw = raw.opt("e2ee")
+                        if (envVerRaw !is Int && envVerRaw !is Long) {
+                            throw SecurityException("Invalid E2EE version")
+                        }
+                        val envVer = (envVerRaw as Number).toInt()
+                        if (envVer != cs.version) {
+                            throw SecurityException("Mismatched E2EE version: $envVer != ${cs.version}")
+                        }
+                        if (cs.version == 2) {
+                            val seqRaw = raw.opt("seq")
+                            if (seqRaw !is Int && seqRaw !is Long) {
+                                throw SecurityException("Missing or non-integer E2EE v2 seq")
+                            }
+                            val seq = (seqRaw as Number).toLong()
+                            if (seq <= cs.recvSeq) {
+                                throw SecurityException("Replayed or out-of-order seq: $seq <= ${cs.recvSeq}")
+                            }
+                            val plain = CryptoManager.decryptEnvelopeV2(cs.key, raw, "h2p", seq)
+                            cs.recvSeq = seq
+                            plain
+                        } else {
+                            CryptoManager.decryptEnvelope(cs.key, raw)
+                        }
+                    }.getOrNull()
+                    if (decoded == null) {
+                        socketCrypto.remove(webSocket)
+                        webSocket.close(4003, "E2EE verification failed")
+                        done.complete(Unit)
+                        return
+                    }
+                    decoded
+                } else {
+                    raw
+                }
+
+                scope.launch {
+                    if (connectionGen.get() != gen) return@launch
 
                     when (msg.optString("type")) {
                         "res" -> {
@@ -611,6 +730,7 @@ internal class WsTransport(
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                 authDone.complete(Unit)
+                socketCrypto.remove(webSocket)
                 if (connectionGen.get() != gen) {
                     done.complete(Unit)
                     return
@@ -628,6 +748,7 @@ internal class WsTransport(
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 authDone.complete(Unit)
+                socketCrypto.remove(webSocket)
                 if (connectionGen.get() != gen) {
                     done.complete(Unit)
                     return
@@ -645,6 +766,7 @@ internal class WsTransport(
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 authDone.complete(Unit)
+                socketCrypto.remove(webSocket)
                 if (connectionGen.get() != gen) {
                     done.complete(Unit)
                     return
@@ -677,6 +799,7 @@ internal class WsTransport(
             done.await()
         } finally {
             authTimeoutJob.cancel()
+            socketCrypto.remove(socketRef)
             if (activeConnectDone === done) {
                 activeConnectDone = null
             }
@@ -684,9 +807,8 @@ internal class WsTransport(
     }
 
     private suspend fun sendRpcFrame(socket: WebSocket, payload: JSONObject) {
-        val wire = sharedKey?.let { CryptoManager.encryptEnvelope(it, payload) } ?: payload
-        val serialized = wire.toString()
-        if (serialized.length > 65_536) {
+        val approxLen = payload.toString().length
+        if (approxLen > 48_000) {
             val deadline = System.currentTimeMillis() + WS_BACKPRESSURE_TIMEOUT_MS
             while (socket.queueSize() > WS_MAX_BUFFERED_BYTES) {
                 currentCoroutineContext().ensureActive()
@@ -703,7 +825,17 @@ internal class WsTransport(
             if (ws !== socket) {
                 throw IOException("WebSocket closed")
             }
-            if (!socket.send(serialized)) {
+            val cs = socketCrypto[socket]
+            val wire = when {
+                cs != null && cs.version == 2 -> {
+                    val seq = cs.sendSeq.incrementAndGet()
+                    CryptoManager.encryptEnvelopeV2(cs.key, payload, "p2h", seq)
+                }
+                cs != null -> CryptoManager.encryptEnvelope(cs.key, payload)
+                sharedKey != null -> throw IOException("E2EE session not initialized")
+                else -> payload
+            }
+            if (!socket.send(wire.toString())) {
                 throw IOException("WebSocket send rejected")
             }
         }

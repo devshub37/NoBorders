@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import platform
 import subprocess
 import sys
 import threading
@@ -12,10 +13,12 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Coroutine, Optional
+from urllib.parse import urlsplit
 
 from .. import __version__
 from ..core.config import MacConfig, PhoneAgentConfig, RootSpec, default_host_roots, default_state_dir
 from ..core.discovery import get_local_ipv4_interfaces
+from ..core.logging_setup import read_log_tail
 from ..core.rpc import write_remote_file_bytes
 from ..core.updater import (
     check_for_updates,
@@ -40,6 +43,7 @@ class DesktopSettings:
     public_relay_url: str = ""
     device_name: str = ""
     auto_mount_finder: bool = True
+    allow_permanent_delete: bool = False
     minimize_to_tray: bool = True
     run_at_startup: bool = False
     last_notified_update_version: str = ""
@@ -83,6 +87,7 @@ class DesktopSettings:
                 public_relay_url=str(raw.get("public_relay_url", "") or ""),
                 device_name=str(raw.get("device_name", "") or ""),
                 auto_mount_finder=bool(raw.get("auto_mount_finder", True)),
+                allow_permanent_delete=bool(raw.get("allow_permanent_delete", False)),
                 minimize_to_tray=bool(raw.get("minimize_to_tray", True)),
                 run_at_startup=bool(raw.get("run_at_startup", False)),
                 last_notified_update_version=str(raw.get("last_notified_update_version", "") or ""),
@@ -326,6 +331,7 @@ class HubController:
             webdav_port=self.webdav_port,
             enable_webdav=self.webdav_port >= 0,
             auto_mount_finder=(sys.platform in {"darwin", "win32"} and self.settings.auto_mount_finder),
+            allow_permanent_delete=bool(self.settings.allow_permanent_delete),
             relay_url=self.settings.relay_url.strip() or None,
             public_relay_url=(self.settings.public_relay_url or self.settings.relay_url).strip() or None,
             state_dir=self.state_dir,
@@ -460,6 +466,99 @@ class HubController:
                     asyncio.create_task(h._auto_mount_peer_task(pid))
 
         self.submit(_apply)
+
+    def set_allow_permanent_delete(self, enabled: bool) -> None:
+        val = bool(enabled)
+        self.settings.allow_permanent_delete = val
+        self.settings.save(self.state_dir)
+
+        loop = self._loop
+        with self._lock:
+            hub = self._hub
+        if not loop or not loop.is_running() or hub is None:
+            return
+
+        async def _apply(h: MacHubServer) -> None:
+            h.config.allow_permanent_delete = val
+            h._save_hub_settings()
+            await h._broadcast_browser_event(
+                "settings.changed",
+                {
+                    "auto_mount_finder": h.config.auto_mount_finder,
+                    "allow_permanent_delete": bool(h.config.allow_permanent_delete),
+                },
+            )
+
+        self.submit(_apply)
+
+    def build_diagnostics_bundle(self) -> str:
+        """Build a redacted diagnostic JSON bundle (safe offline/unpaired, no tokens/PINs/keys)."""
+        snap = self.snapshot()
+        raw_relay = str(snap.get("relay_url") or self.settings.relay_url or "").strip()
+        relay_host: Optional[str] = None
+        if raw_relay:
+            try:
+                relay_host = urlsplit(raw_relay).hostname
+            except Exception:
+                relay_host = None
+
+        redacted_peers = [
+            {
+                "peer_id": p.get("peer_id"),
+                "name": p.get("name"),
+                "platform": p.get("platform"),
+                "connected": bool(p.get("connected")),
+                "transport": p.get("transport"),
+                "readonly": bool(p.get("readonly", True)),
+                "finder_mounted": bool(p.get("finder_mounted")),
+            }
+            for p in (snap.get("peers") or [])
+        ]
+        redacted_roots = [
+            {
+                "root_id": r.get("root_id"),
+                "name": r.get("name"),
+                "readonly": bool(r.get("readonly", False)),
+            }
+            for r in (snap.get("roots") or [])
+        ]
+        redacted_perms = [
+            {
+                "id": item.get("id"),
+                "name": item.get("name"),
+                "status": item.get("status"),
+            }
+            for item in (snap.get("folder_permissions") or self.folder_permissions or [])
+        ]
+        log_tail = read_log_tail(name="hub", state_dir=self.state_dir, max_lines=100)
+
+        bundle: dict[str, Any] = {
+            "app": f"NoBorders-{sys.platform}",
+            "version": __version__,
+            "os": platform.platform(),
+            "python": sys.version.split()[0],
+            "online": bool(snap.get("online")),
+            "error": snap.get("error"),
+            "mac_id": snap.get("mac_id"),
+            "mac_name": snap.get("mac_name"),
+            "platform": snap.get("platform") or sys.platform,
+            "port": snap.get("port"),
+            "webdav_port": snap.get("webdav_port"),
+            "lan_url_count": len(snap.get("lan_urls") or []),
+            "relay_configured": bool(raw_relay),
+            "relay_host": relay_host,
+            "relay_connected": bool(snap.get("relay_connected")),
+            "auto_mount_finder": bool(snap.get("auto_mount_finder", self.settings.auto_mount_finder)),
+            "allow_permanent_delete": bool(
+                snap.get("allow_permanent_delete", self.settings.allow_permanent_delete)
+            ),
+            "webclient_status": check_webclient_status(),
+            "roots": redacted_roots,
+            "peers": redacted_peers,
+            "folder_permissions": redacted_perms,
+            "log_tail": log_tail,
+        }
+        return json.dumps(bundle, indent=2, sort_keys=True)
 
     def regenerate_pin(self) -> None:
         async def _regen(h: MacHubServer) -> None:
@@ -900,6 +999,7 @@ class HubController:
                 "relay_url": self.settings.relay_url.strip() or None,
                 "relay_connected": False,
                 "auto_mount_finder": self.settings.auto_mount_finder,
+                "allow_permanent_delete": self.settings.allow_permanent_delete,
                 "linked_remote": None,
                 "default_access_policy": canonical_access_policy(readonly=True),
                 "folder_permissions": list(self.folder_permissions),
@@ -938,6 +1038,7 @@ class HubController:
                 "relay_url": h._effective_relay_url(),
                 "relay_connected": bool(h.relay_client and h.relay_client.connected),
                 "auto_mount_finder": h.config.auto_mount_finder,
+                "allow_permanent_delete": bool(h.config.allow_permanent_delete),
                 "linked_remote": linked_remote,
                 "default_access_policy": canonical_access_policy(h.pair_store.default_access_policy),
             }
@@ -967,6 +1068,7 @@ class HubController:
                 "relay_url": self.settings.relay_url.strip() or None,
                 "relay_connected": False,
                 "auto_mount_finder": self.settings.auto_mount_finder,
+                "allow_permanent_delete": self.settings.allow_permanent_delete,
                 "linked_remote": None,
                 "default_access_policy": canonical_access_policy(readonly=True),
                 "folder_permissions": list(self.folder_permissions),

@@ -59,6 +59,8 @@ def register_pair_routes(app: web.Application, hub: "MacHubServer") -> None:
 
         if requested_base and requested_base in allowed_bases:
             qr_data = f"{requested_base}/?pair_token={payload['pair_token']}"
+            if requested_base.startswith("https://") and payload.get("tls_cert_sha256"):
+                qr_data += f"&tls_cert_sha256={payload['tls_cert_sha256']}"
         elif mode == "relay" and payload.get("qr_relay_url"):
             qr_data = payload["qr_relay_url"]
         elif payload.get("qr_lan_url"):
@@ -80,6 +82,13 @@ def register_pair_routes(app: web.Application, hub: "MacHubServer") -> None:
         return web.Response(body=buf.getvalue(), content_type="image/svg+xml")
 
     async def handle_pair_complete(request: web.Request) -> web.Response:
+        allowed, retry_after = hub.pair_rate_limiter.allow(hub._client_ip(request))
+        if not allowed:
+            return web.json_response(
+                {"error": "rate_limited", "message": "Too many pairing attempts; try again later"},
+                status=429,
+                headers={"Retry-After": str(retry_after)},
+            )
         body = await request.json()
         try:
             peer, auth_token = hub.pair_store.complete_pairing(
@@ -94,6 +103,8 @@ def register_pair_routes(app: web.Application, hub: "MacHubServer") -> None:
                 client_type=body.get("client_type"),
                 device_fingerprint=body.get("device_fingerprint"),
                 remote_ip=request.remote,
+                pop_sig_b64=body.get("pop_sig_b64"),
+                pop_ts=body.get("pop_ts"),
             )
         except ValueError as exc:
             return web.json_response({"error": "invalid_pairing", "message": str(exc)}, status=403)
@@ -144,6 +155,7 @@ def register_pair_routes(app: web.Application, hub: "MacHubServer") -> None:
                 "relay_url": hub._effective_relay_url(),
                 "relay_connected": bool(hub.relay_client and hub.relay_client.connected),
                 "auto_mount_finder": hub.config.auto_mount_finder,
+                "allow_permanent_delete": bool(hub.config.allow_permanent_delete),
                 "finder_drives_dir": str(hub.config.finder_drives_dir),
                 "roots": hub._storage_for_request(request).list_roots_entries(),
                 "default_access_policy": dict(hub.pair_store.default_access_policy),

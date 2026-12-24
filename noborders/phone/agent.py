@@ -12,11 +12,13 @@ import argparse
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import platform
 import shutil
 import signal
 import subprocess
+import time
 import urllib.parse
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -24,11 +26,19 @@ from typing import Any, Callable, Optional
 import aiohttp
 
 from ..core.config import PhoneAgentConfig, RootSpec, default_state_dir
-from ..core.crypto import b64e, derive_shared_key
+from ..core.crypto import (
+    b64e,
+    derive_session_key,
+    derive_shared_key,
+    generate_ecdh_keypair,
+    sign_p256,
+)
 from ..core.discovery import discover_lan_macs
 from ..core.identity import DeviceIdentity
 from ..core.rpc import RpcPeer, register_storage_handlers
 from ..core.storage import LocalStorageProvider
+
+logger = logging.getLogger(__name__)
 
 
 def default_phone_roots() -> list[RootSpec]:
@@ -129,8 +139,17 @@ class PhonePeerAgent:
         mac_url: Optional[str] = None,
         relay_url: Optional[str] = None,
         mac_id: Optional[str] = None,
+        tls_cert_sha256: Optional[str] = None,
     ) -> dict[str, Any]:
         """Pair this phone with the Mac Hub (either directly on LAN/Hotspot or via Relay)."""
+        pin_or_pair_token = (pair_token or "").strip() or (pin or "").strip()
+        pop_ts = int(time.time())
+        pop_msg = (
+            f"noborders-pair-pop-v1:{pin_or_pair_token}:"
+            f"{self.identity.ecdh_public_b64}:{pop_ts}"
+        ).encode("utf-8")
+        pop_sig_b64 = sign_p256(self.identity.private_key(), pop_msg)
+
         payload = {
             "pin": pin,
             "pair_token": pair_token,
@@ -141,11 +160,21 @@ class PhonePeerAgent:
             "hardware_id": self.identity.hardware_id,
             "device_model": platform.node() or platform.machine(),
             "client_type": "agent",
+            "pop_ts": pop_ts,
+            "pop_sig_b64": pop_sig_b64,
         }
+        clean_fp = (tls_cert_sha256 or "").strip().lower()
+        pair_ssl: Any = False
+        if mac_url and mac_url.startswith("https://"):
+            if len(clean_fp) == 64:
+                try:
+                    pair_ssl = aiohttp.Fingerprint(bytes.fromhex(clean_fp))
+                except ValueError:
+                    pair_ssl = False
         async with aiohttp.ClientSession() as session:
             if mac_url:
                 url = mac_url.rstrip("/") + "/api/pair/complete"
-                async with session.post(url, json=payload, ssl=False, timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                async with session.post(url, json=payload, ssl=pair_ssl, timeout=aiohttp.ClientTimeout(total=10)) as resp:
                     data = await resp.json()
                     if resp.status != 200:
                         raise RuntimeError(data.get("message") or data.get("error") or "Pairing failed")
@@ -154,7 +183,7 @@ class PhonePeerAgent:
                 async with session.post(
                     url,
                     json=dict(payload, mac_id=mac_id),
-                    ssl=False,
+                    ssl=True if url.startswith("https://") else False,
                     timeout=aiohttp.ClientTimeout(total=15),
                 ) as resp:
                     data = await resp.json()
@@ -177,15 +206,17 @@ class PhonePeerAgent:
                 lan_candidates.append(u)
 
         ro = self._extract_readonly(data, True)
+        peer_obj = data.get("peer") if isinstance(data.get("peer"), dict) else {}
         saved = {
             "mac_id": data["mac_id"],
             "mac_name": data["mac_name"],
+            "peer_id": peer_obj.get("peer_id") or self.identity.device_id,
             "auth_token": data["auth_token"],
             "readonly": ro,
             "mac_pub_b64": data.get("mac_pub_b64"),
             "shared_key_b64": shared_b64,
             "lan_urls": lan_candidates,
-            "tls_cert_sha256": data.get("tls_cert_sha256"),
+            "tls_cert_sha256": data.get("tls_cert_sha256") or (clean_fp if len(clean_fp) == 64 else None),
             "relay_url": data.get("relay_url") or relay_url,
         }
         self.readonly = ro
@@ -332,23 +363,26 @@ class PhonePeerAgent:
                     ) as ws:
                         self._ws = ws
                         key = self.shared_key()
-                        await ws.send_str(
-                            json.dumps(
-                                {
-                                    "type": "peer_auth",
-                                    "token": self.pairing["auth_token"],
-                                    "e2ee": key is not None,
-                                    "device_info": {
-                                        "platform": self.identity.platform,
-                                        "device_name": self.identity.device_name,
-                                        "hardware_id": self.identity.hardware_id,
-                                        "device_model": platform.node() or platform.machine(),
-                                        "client_type": "agent",
-                                        "roots": self.storage.list_roots_entries(),
-                                    },
-                                }
-                            )
-                        )
+                        eph_priv = None
+                        eph_pub_b64 = None
+                        auth_payload: dict[str, Any] = {
+                            "type": "peer_auth",
+                            "token": self.pairing["auth_token"],
+                            "e2ee": key is not None,
+                            "device_info": {
+                                "platform": self.identity.platform,
+                                "device_name": self.identity.device_name,
+                                "hardware_id": self.identity.hardware_id,
+                                "device_model": platform.node() or platform.machine(),
+                                "client_type": "agent",
+                                "roots": self.storage.list_roots_entries(),
+                            },
+                        }
+                        if key is not None:
+                            eph_priv, eph_pub_b64 = generate_ecdh_keypair()
+                            auth_payload["ephemeral_pub_b64"] = eph_pub_b64
+
+                        await ws.send_str(json.dumps(auth_payload))
                         first = await asyncio.wait_for(ws.receive(), timeout=15.0)
                         if first.type != aiohttp.WSMsgType.TEXT:
                             raise ConnectionError("Unexpected auth response")
@@ -362,8 +396,40 @@ class PhonePeerAgent:
                             self.pairing["tls_cert_sha256"] = ack["tls_cert_sha256"]
                             self._save_pairing(self.pairing)
 
-                        rpc_key = key if ack.get("e2ee") else None
-                        rpc = RpcPeer(ws.send_str, e2ee_key=rpc_key, peer_id=self.identity.device_id)
+                        if key is not None:
+                            if not ack.get("e2ee"):
+                                raise PermissionError("Hub refused E2EE")
+                            if ack.get("e2ee_v") == 2 and ack.get("ephemeral_pub_b64") and eph_priv is not None:
+                                peer_id = str(
+                                    ack.get("peer_id")
+                                    or self.pairing.get("peer_id")
+                                    or self.identity.device_id
+                                )
+                                mac_id = str(ack.get("mac_id") or self.pairing.get("mac_id") or "")
+                                session_key = derive_session_key(
+                                    key,
+                                    eph_priv,
+                                    str(ack["ephemeral_pub_b64"]),
+                                    mac_id,
+                                    peer_id,
+                                )
+                                rpc = RpcPeer(
+                                    ws.send_str,
+                                    e2ee_key=session_key,
+                                    peer_id=peer_id,
+                                    e2ee_version=2,
+                                    send_dir="p2h",
+                                    recv_dir="h2p",
+                                )
+                            else:
+                                rpc = RpcPeer(
+                                    ws.send_str,
+                                    e2ee_key=key,
+                                    peer_id=self.identity.device_id,
+                                    e2ee_version=1,
+                                )
+                        else:
+                            rpc = RpcPeer(ws.send_str, e2ee_key=None, peer_id=self.identity.device_id)
                         self._register_phone_handlers(rpc)
                         self.rpc = rpc
                         self.active_transport = mode
@@ -377,8 +443,8 @@ class PhonePeerAgent:
                                 break
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Phone agent connection loop error: %s", exc)
             finally:
                 self.connected_event.clear()
                 self.active_transport = None
@@ -538,15 +604,18 @@ async def _run(args: argparse.Namespace) -> None:
         parsed = urllib.parse.urlparse(args.qr_url)
         qs = urllib.parse.parse_qs(parsed.query)
         pt = (qs.get("pair_token") or [None])[0]
+        qr_fp = (qs.get("tls_cert_sha256") or qs.get("fp") or [None])[0]
+        if qr_fp:
+            qr_fp = qr_fp.strip().lower()
         base = f"{parsed.scheme}://{parsed.netloc}"
         if "/r/" in parsed.path:
             parts = parsed.path.strip("/").split("/")
             if len(parts) >= 2 and parts[0] == "r":
-                saved = await agent.pair(pair_token=pt, relay_url=base, mac_id=parts[1])
+                saved = await agent.pair(pair_token=pt, relay_url=base, mac_id=parts[1], tls_cert_sha256=qr_fp)
             else:
-                saved = await agent.pair(pair_token=pt, mac_url=base)
+                saved = await agent.pair(pair_token=pt, mac_url=base, tls_cert_sha256=qr_fp)
         else:
-            saved = await agent.pair(pair_token=pt, mac_url=base)
+            saved = await agent.pair(pair_token=pt, mac_url=base, tls_cert_sha256=qr_fp)
         print(f"Paired via QR cleanly with Mac '{saved['mac_name']}' ({saved['mac_id']})")
     elif args.pin:
         mac_url = args.mac_url

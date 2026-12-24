@@ -435,7 +435,7 @@ final class HybridConnectionManager: ObservableObject {
         }
 
         let isRemovingActive = (targetId == activeMacId)
-        let oldWs = isRemovingActive ? wsTransport.clearSocketForUnlink() : nil
+        let oldWsCtx = isRemovingActive ? wsTransport.clearSocketForUnlinkContext() : nil
         let oldKey = isRemovingActive ? sharedKey : nil
 
         savedHosts.removeAll { $0.macId == targetId }
@@ -446,8 +446,13 @@ final class HybridConnectionManager: ObservableObject {
             applyActiveHost(nil)
         }
 
-        if let sock = oldWs {
-            WsTransport.sendUnlinkNotifyAndClose(sock: sock, sharedKey: oldKey)
+        if let ctx = oldWsCtx {
+            WsTransport.sendUnlinkNotifyAndClose(
+                sock: ctx.sock,
+                sharedKey: ctx.key ?? oldKey,
+                e2eeVersion: ctx.e2eeVersion,
+                nextSeq: ctx.nextSeq
+            )
         }
     }
 
@@ -639,9 +644,33 @@ final class HybridConnectionManager: ObservableObject {
     func lanFileDownloadURL(vpath: String, download: Bool = false) -> URL? {
         StreamTransfer.lanFileDownloadURL(
             lanHttpBase: activeLanHttpBase,
-            authToken: currentAuthToken,
             vpath: vpath,
             download: download
+        )
+    }
+
+    func mintMediaToken(vpath: String, ttlSeconds: Int = 300) async throws -> String {
+        try await StreamTransfer.mintMediaToken(
+            lanHttpBase: activeLanHttpBase,
+            authToken: currentAuthToken,
+            vpath: vpath,
+            side: "mac",
+            peerId: nil,
+            ttlSeconds: ttlSeconds,
+            sessionForUrl: { lanSession(for: $0) }
+        )
+    }
+
+    func resolveMediaStreamURL(vpath: String) async throws -> URL? {
+        guard activeLanHttpBase != nil, !currentAuthToken.isEmpty else {
+            return nil
+        }
+        let mediaToken = try await mintMediaToken(vpath: vpath)
+        return StreamTransfer.lanMediaStreamURL(
+            lanHttpBase: activeLanHttpBase,
+            vpath: vpath,
+            mediaToken: mediaToken,
+            download: false
         )
     }
 
@@ -971,5 +1000,76 @@ final class HybridConnectionManager: ObservableObject {
                 }
             }
         }
+    }
+
+    // MARK: - Diagnostics
+
+    func buildDebugInfoBundle() async -> String {
+        let buildNumber = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? ""
+        let lanOrigin: String = {
+            guard let base = activeLanHttpBase, let comps = URLComponents(string: base),
+                  let scheme = comps.scheme, let host = comps.host else {
+                return "none"
+            }
+            let portStr = comps.port.map { ":\($0)" } ?? ""
+            return "\(scheme)://\(host)\(portStr)"
+        }()
+
+        let redactedHosts: [[String: Any]] = savedHosts.map { host in
+            [
+                "mac_id": host.macId,
+                "mac_name": host.macName,
+                "readonly": host.readonly,
+                "has_shared_key": host.sharedKeyData != nil && !(host.sharedKeyData?.isEmpty ?? true),
+                "has_tls_pin": !PinnedTLSDelegate.normalizeSha256(host.tlsCertSha256).isEmpty,
+                "lan_url_count": host.lanUrls.count,
+                "has_relay_url": !host.relayUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ]
+        }
+
+        var bundle: [String: Any] = [
+            "generated_at": ISO8601DateFormatter().string(from: Date()),
+            "app_version": currentAppVersion,
+            "build_version": buildNumber,
+            "platform": "ios",
+            "os_version": "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)",
+            "device_model": PairingClient.deviceModelString(),
+            "device_name": effectiveDeviceName,
+            "connection": [
+                "is_paired": isPaired,
+                "is_connected": isConnected,
+                "status_text": statusText,
+                "transport_mode": transportMode,
+                "active_lan_origin": lanOrigin,
+                "active_mac_id": activeMacId,
+                "readonly": isReadOnly
+            ],
+            "permissions": permissionStatuses,
+            "saved_hosts": redactedHosts
+        ]
+
+        if isConnected, let base = activeLanHttpBase, !currentAuthToken.isEmpty,
+           let diagUrl = URL(string: base + "/api/diagnostics") {
+            var req = URLRequest(url: diagUrl)
+            req.timeoutInterval = 4
+            req.setValue("Bearer \(currentAuthToken)", forHTTPHeaderField: "Authorization")
+            do {
+                let (data, resp) = try await lanSession(for: diagUrl).data(for: req)
+                if let http = resp as? HTTPURLResponse, http.statusCode == 200,
+                   let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    bundle["hub_diagnostics"] = json
+                } else if let http = resp as? HTTPURLResponse {
+                    bundle["hub_diagnostics_status"] = http.statusCode
+                }
+            } catch {
+                bundle["hub_diagnostics_error"] = error.localizedDescription
+            }
+        }
+
+        if let data = try? JSONSerialization.data(withJSONObject: bundle, options: [.prettyPrinted, .sortedKeys]),
+           let text = String(data: data, encoding: .utf8) {
+            return text
+        }
+        return "NoBorders iOS v\(currentAppVersion) | \(statusText) | transport=\(transportMode)"
     }
 }

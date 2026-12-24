@@ -33,15 +33,69 @@ class RpcPeer:
         *,
         e2ee_key: Optional[bytes] = None,
         peer_id: str = "",
+        e2ee_version: int = 1,
+        direction: str = "h2p",
+        send_dir: Optional[str] = None,
+        recv_dir: Optional[str] = None,
     ) -> None:
+        if e2ee_version not in (1, 2):
+            raise ValueError(f"Unsupported E2EE version: {e2ee_version}")
+        if direction not in ("h2p", "p2h"):
+            raise ValueError(f"Invalid RPC direction: {direction!r}")
+        resolved_send_dir = send_dir if send_dir is not None else direction
+        resolved_recv_dir = (
+            recv_dir if recv_dir is not None else ("p2h" if resolved_send_dir == "h2p" else "h2p")
+        )
+        if resolved_send_dir not in ("h2p", "p2h") or resolved_recv_dir not in ("h2p", "p2h"):
+            raise ValueError("Invalid RPC send_dir/recv_dir")
         self._send_raw = send_raw
         self.e2ee_key = e2ee_key
         self.peer_id = peer_id
+        self.e2ee_version = e2ee_version
+        self.direction = resolved_send_dir
+        self.send_dir = resolved_send_dir
+        self.recv_dir = resolved_recv_dir
+        self._send_seq = 0
+        self._recv_seq = 0
         self._pending: dict[str, asyncio.Future[Any]] = {}
         self._request_handlers: dict[str, RequestHandler] = {}
         self._notify_handlers: dict[str, list[NotifyHandler]] = {}
         self._send_lock = asyncio.Lock()
         self._closed = False
+
+    def set_e2ee_key(
+        self,
+        e2ee_key: Optional[bytes],
+        *,
+        e2ee_version: int = 1,
+        direction: Optional[str] = None,
+        send_dir: Optional[str] = None,
+        recv_dir: Optional[str] = None,
+    ) -> None:
+        if e2ee_version not in (1, 2):
+            raise ValueError(f"Unsupported E2EE version: {e2ee_version}")
+        self.e2ee_key = e2ee_key
+        self.e2ee_version = e2ee_version
+        if direction is not None:
+            if direction not in ("h2p", "p2h"):
+                raise ValueError(f"Invalid RPC direction: {direction!r}")
+            self.direction = direction
+            self.send_dir = send_dir if send_dir is not None else direction
+            self.recv_dir = (
+                recv_dir if recv_dir is not None else ("p2h" if self.send_dir == "h2p" else "h2p")
+            )
+        else:
+            if send_dir is not None:
+                if send_dir not in ("h2p", "p2h"):
+                    raise ValueError(f"Invalid send_dir: {send_dir!r}")
+                self.send_dir = send_dir
+                self.direction = send_dir
+            if recv_dir is not None:
+                if recv_dir not in ("h2p", "p2h"):
+                    raise ValueError(f"Invalid recv_dir: {recv_dir!r}")
+                self.recv_dir = recv_dir
+        self._send_seq = 0
+        self._recv_seq = 0
 
     def on_request(self, method: str, handler: RequestHandler) -> None:
         self._request_handlers[method] = handler
@@ -52,24 +106,47 @@ class RpcPeer:
     async def _send_msg(self, payload: dict[str, Any]) -> None:
         if self._closed:
             raise ConnectionError("RPC channel is closed")
-        if self.e2ee_key is not None:
-            wire = encrypt_envelope(self.e2ee_key, payload)
-        else:
-            wire = payload
-        serialized = json.dumps(wire, separators=(",", ":"), ensure_ascii=False)
         async with self._send_lock:
             if self._closed:
                 raise ConnectionError("RPC channel is closed")
+            if self.e2ee_key is not None:
+                if self.e2ee_version == 2:
+                    self._send_seq += 1
+                    seq = self._send_seq
+                    aad = f"noborders-rpc-v2:{self.send_dir}:{seq}".encode("utf-8")
+                    wire = encrypt_envelope(self.e2ee_key, payload, aad=aad, version=2, seq=seq)
+                else:
+                    wire = encrypt_envelope(self.e2ee_key, payload)
+            else:
+                wire = payload
+            serialized = json.dumps(wire, separators=(",", ":"), ensure_ascii=False)
             await self._send_raw(serialized)
 
     def _decode_msg(self, raw_text: str) -> dict[str, Any]:
         msg = json.loads(raw_text)
-        if isinstance(msg, dict) and msg.get("e2ee") == 1:
-            if self.e2ee_key is None:
-                raise ValueError("Received E2EE message without session key")
-            return decrypt_envelope(self.e2ee_key, msg)
         if not isinstance(msg, dict):
             raise ValueError("Invalid RPC message")
+        if self.e2ee_key is not None:
+            ver = msg.get("e2ee")
+            if type(ver) is not int or ver != self.e2ee_version:
+                raise ValueError(
+                    f"Expected E2EE v{self.e2ee_version} envelope, got e2ee={ver!r}"
+                )
+            if self.e2ee_version == 2:
+                seq = msg.get("seq")
+                if type(seq) is not int:
+                    raise ValueError("E2EE v2 envelope missing integer seq")
+                if seq <= self._recv_seq:
+                    raise ValueError(
+                        f"E2EE v2 replay/out-of-order seq={seq} (last={self._recv_seq})"
+                    )
+                aad = f"noborders-rpc-v2:{self.recv_dir}:{seq}".encode("utf-8")
+                plain = decrypt_envelope(self.e2ee_key, msg, aad=aad, expected_version=2)
+                self._recv_seq = seq
+                return plain
+            return decrypt_envelope(self.e2ee_key, msg, expected_version=1)
+        if msg.get("e2ee") in (1, 2):
+            raise ValueError("Received E2EE message without session key")
         return msg
 
     async def call(
@@ -227,6 +304,7 @@ def register_storage_handlers(
     storage: LocalStorageProvider,
     *,
     is_readonly: Optional[Callable[[], bool]] = None,
+    allow_permanent_delete: Optional[Callable[[], bool]] = None,
 ) -> None:
     """Bind standard NoBorders `fs.*` RPC handlers onto an RpcPeer."""
 
@@ -317,10 +395,13 @@ def register_storage_handlers(
 
     async def fs_delete(params: dict[str, Any]) -> Any:
         _require_writable()
+        to_trash = bool(params.get("to_trash", True))
+        if allow_permanent_delete is not None and not allow_permanent_delete():
+            to_trash = True
         return await asyncio.to_thread(
             storage.delete,
             params["path"],
-            bool(params.get("to_trash", True)),
+            to_trash,
         )
 
     async def fs_search(params: dict[str, Any]) -> Any:

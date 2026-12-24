@@ -165,6 +165,7 @@ struct NoBordersMediaPlayerView: View {
             handleDrop(providers)
         }
         .onAppear {
+            vm.hubClient = client
             installEventMonitors()
         }
         .onDisappear {
@@ -279,24 +280,27 @@ struct NoBordersMediaPlayerView: View {
         var items: [NBMediaItem] = []
         var targetIdx = 0
         for p in playable {
-            if let directUrl = client.mediaStreamURL(side: p.side, peerId: p.peerId, vpath: p.path) {
-                let isMkv = NBMediaPlayerCore.fileExtension(of: p.name) == "mkv"
-                let hlsUrl = isMkv ? client.mediaHlsURL(side: p.side, peerId: p.peerId, vpath: p.path) : nil
-                let primaryUrl = hlsUrl ?? directUrl
-                if p.id == entry.id { targetIdx = items.count }
-                items.append(NBMediaItem(
-                    id: p.id,
-                    title: p.name,
-                    url: primaryUrl,
-                    directURL: directUrl,
-                    fallbackURL: nil,
-                    isAudio: NBMediaPlayerCore.isAudioFile(p.name, mime: p.mime),
-                    sourceLabel: label,
-                    fileSizeBytes: p.size > 0 ? p.size : nil
-                ))
-            }
+            let isMkv = NBMediaPlayerCore.fileExtension(of: p.name) == "mkv"
+            let encoded = p.path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? p.path
+            let placeholderURL = URL(string: "noborders://remote/\(p.side)/\(encoded)") ?? URL(fileURLWithPath: "/")
+            if p.id == entry.id { targetIdx = items.count }
+            items.append(NBMediaItem(
+                id: p.id,
+                title: p.name,
+                url: placeholderURL,
+                directURL: nil,
+                fallbackURL: nil,
+                isAudio: NBMediaPlayerCore.isAudioFile(p.name, mime: p.mime),
+                sourceLabel: label,
+                fileSizeBytes: p.size > 0 ? p.size : nil,
+                remoteSide: p.side,
+                remotePeerId: p.peerId,
+                remotePath: p.path,
+                isMkv: isMkv
+            ))
         }
         if !items.isEmpty {
+            vm.hubClient = client
             vm.loadQueue(items, startIndex: targetIdx)
         }
     }
@@ -396,6 +400,7 @@ final class NoBordersMediaPlayerWindowController: NSObject, NSWindowDelegate {
     init(client: NoBordersHubClient) {
         self.client = client
         super.init()
+        self.vm.hubClient = client
     }
 
     func show() {

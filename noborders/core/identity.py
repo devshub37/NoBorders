@@ -23,6 +23,7 @@ from .crypto import (
     generate_token,
     load_private_key_pem,
     serialize_private_key_pem,
+    verify_p256,
 )
 
 _UNSET: Any = object()
@@ -416,6 +417,11 @@ class PairStore:
         by_alias: dict[str, PairedPeer] = {}
         kept: dict[str, PairedPeer] = {}
 
+        def _has_mismatched_ecdh(a: PairedPeer, b: PairedPeer) -> bool:
+            pub_a = (a.ecdh_public_b64 or "").strip()
+            pub_b = (b.ecdh_public_b64 or "").strip()
+            return bool(pub_a and pub_b and pub_a != pub_b)
+
         def _distinct_agents(a: PairedPeer, b_id: Optional[str], b_name: str, b_pub: Optional[str], b_ct: Optional[str]) -> bool:
             if (a.client_type or "").lower() != "agent" or (b_ct or "").lower() != "agent":
                 return False
@@ -430,10 +436,14 @@ class PairStore:
         for peer in ordered:
             canon: Optional[PairedPeer] = None
             if peer.peer_id in by_alias:
-                canon = by_alias[peer.peer_id]
+                cand = by_alias[peer.peer_id]
+                if not _has_mismatched_ecdh(cand, peer):
+                    canon = cand
             elif peer.hardware_id and peer.hardware_id in by_hw:
                 cand = by_hw[peer.hardware_id]
-                if not _distinct_agents(cand, peer.peer_id, peer.name, peer.ecdh_public_b64, peer.client_type):
+                if not _has_mismatched_ecdh(cand, peer) and not _distinct_agents(
+                    cand, peer.peer_id, peer.name, peer.ecdh_public_b64, peer.client_type
+                ):
                     canon = cand
             elif peer.ecdh_public_b64 and peer.ecdh_public_b64 in by_pub:
                 canon = by_pub[peer.ecdh_public_b64]
@@ -530,9 +540,11 @@ class PairStore:
         return None
 
     def create_pairing_challenge(self, ttl_seconds: int = 300) -> PairingChallenge:
-        """Create a fresh 6-digit PIN and single-use QR pair token."""
+        """Create a fresh 6-digit PIN and single-use QR pair token, invalidating prior ones."""
         now = time.time()
-        self._prune_challenges(now)
+        for prior in self.challenges.values():
+            prior.consumed = True
+        self.challenges.clear()
         pin = f"{secrets.randbelow(1_000_000):06d}"
         pair_token = generate_token(24)
         ch = PairingChallenge(
@@ -563,6 +575,8 @@ class PairStore:
         client_type: Optional[str] = None,
         device_fingerprint: Optional[str] = None,
         remote_ip: Optional[str] = None,
+        pop_sig_b64: Optional[str] = None,
+        pop_ts: Optional[int] = None,
     ) -> tuple[PairedPeer, str]:
         """Validate a PIN or pair_token and register or update the canonical paired peer."""
         now = time.time()
@@ -597,6 +611,7 @@ class PairStore:
         clean_ct = (client_type or "").strip() or None
         clean_fp = (device_fingerprint or "").strip() or None
         clean_ip = (remote_ip or "").strip() or None
+        pin_or_pair_token = (pair_token or "").strip() or (pin or "").strip()
 
         raw_auth_token = generate_token(32)
         shared_key_b64: Optional[str] = None
@@ -613,6 +628,31 @@ class PairStore:
             platform=clean_plat,
             client_type=clean_ct,
         )
+
+        def _verify_pop(existing_pub_b64: str) -> bool:
+            if not pop_sig_b64 or pop_ts is None or isinstance(pop_ts, bool):
+                return False
+            try:
+                ts_val = int(pop_ts)
+            except (TypeError, ValueError):
+                return False
+            if abs(now - ts_val) > 300:
+                return False
+            pop_msg = (
+                f"noborders-pair-pop-v1:{pin_or_pair_token}:"
+                f"{peer_ecdh_public_b64 or ''}:{ts_val}"
+            ).encode("utf-8")
+            return verify_p256(existing_pub_b64, pop_msg, pop_sig_b64.strip())
+
+        pop_rejected = False
+        if existing is not None and existing.ecdh_public_b64:
+            if not _verify_pop(existing.ecdh_public_b64):
+                pop_rejected = True
+                if clean_hw and existing.hardware_id and hmac.compare_digest(clean_hw, existing.hardware_id):
+                    clean_hw = None
+                if clean_fp and existing.device_fingerprint and clean_fp == existing.device_fingerprint:
+                    clean_fp = None
+                existing = None
 
         if existing is not None:
             # Update canonical entry in place — never create a duplicate copy
@@ -642,8 +682,20 @@ class PairStore:
             existing.revoked = False
             peer = existing
         else:
-            assigned_id = clean_id or uuid.uuid4().hex[:16]
-            def_ro = bool(self.default_access_policy.get("readonly", True))
+            if (
+                pop_rejected
+                or not clean_id
+                or clean_id in self.peers
+                or any(clean_id in p.aliases for p in self.peers.values())
+            ):
+                assigned_id = uuid.uuid4().hex[:16]
+                while assigned_id in self.peers or any(
+                    assigned_id in p.aliases for p in self.peers.values()
+                ):
+                    assigned_id = uuid.uuid4().hex[:16]
+            else:
+                assigned_id = clean_id
+            def_ro = True if pop_rejected else bool(self.default_access_policy.get("readonly", True))
             def_ar = self.default_access_policy.get("allowed_roots")
             def_ap = self.default_access_policy.get("allowed_paths")
             def_dp = self.default_access_policy.get("denied_paths") or []

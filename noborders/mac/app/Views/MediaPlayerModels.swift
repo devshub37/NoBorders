@@ -313,6 +313,14 @@ struct NBMediaItem: Identifiable, Equatable {
     let isAudio: Bool
     let sourceLabel: String
     let fileSizeBytes: Int64?
+    let remoteSide: String?
+    let remotePeerId: String?
+    let remotePath: String?
+    let isMkv: Bool
+
+    var isRemote: Bool {
+        remoteSide != nil && remotePath != nil
+    }
 
     init(
         id: String? = nil,
@@ -322,7 +330,11 @@ struct NBMediaItem: Identifiable, Equatable {
         fallbackURL: URL? = nil,
         isAudio: Bool? = nil,
         sourceLabel: String = "Local",
-        fileSizeBytes: Int64? = nil
+        fileSizeBytes: Int64? = nil,
+        remoteSide: String? = nil,
+        remotePeerId: String? = nil,
+        remotePath: String? = nil,
+        isMkv: Bool = false
     ) {
         self.id = id ?? url.absoluteString
         self.title = title
@@ -332,6 +344,10 @@ struct NBMediaItem: Identifiable, Equatable {
         self.isAudio = isAudio ?? NBMediaPlayerCore.isAudioFile(title)
         self.sourceLabel = sourceLabel
         self.fileSizeBytes = fileSizeBytes
+        self.remoteSide = remoteSide
+        self.remotePeerId = remotePeerId
+        self.remotePath = remotePath
+        self.isMkv = isMkv
     }
 }
 
@@ -428,6 +444,7 @@ final class NBMediaPlayerViewModel: ObservableObject {
 
     let player = AVPlayer()
     weak var window: NSWindow?
+    weak var hubClient: NoBordersHubClient?
     var keyMonitor: Any?
     var mouseMonitor: Any?
     private var audibleGroup: AVMediaSelectionGroup?
@@ -438,9 +455,11 @@ final class NBMediaPlayerViewModel: ObservableObject {
     private var hudHideTask: Task<Void, Never>?
     private var bannerHideTask: Task<Void, Never>?
     private var sleepTimerTask: Task<Void, Never>?
+    private var playbackPrepTask: Task<Void, Never>?
     private var lastSavedPosSec: Int64 = -1
     private var isScrubbing: Bool = false
     private var usedFallbackURL: Bool = false
+    private var didRefreshTokenForCurrentItem: Bool = false
 
     static func installedExternalPlayer() -> (name: String, appURL: URL)? {
         let candidates: [(String, String)] = [
@@ -458,7 +477,23 @@ final class NBMediaPlayerViewModel: ObservableObject {
 
     func openCurrentInExternalPlayer() {
         guard let item = currentItem else { return }
-        let targetURL = item.directURL ?? item.url
+        if item.isRemote {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let resolved = await self.resolveRemoteItemURLs(for: item) {
+                    self.launchExternalPlayer(with: resolved.directURL ?? resolved.url)
+                } else if item.url.scheme == "http" || item.url.scheme == "https" {
+                    self.launchExternalPlayer(with: item.directURL ?? item.url)
+                } else {
+                    self.showBanner("Could not authorize remote stream")
+                }
+            }
+            return
+        }
+        launchExternalPlayer(with: item.directURL ?? item.url)
+    }
+
+    private func launchExternalPlayer(with targetURL: URL) {
         if let ext = Self.installedExternalPlayer() {
             let cfg = NSWorkspace.OpenConfiguration()
             cfg.activates = true
@@ -502,6 +537,7 @@ final class NBMediaPlayerViewModel: ObservableObject {
         saveResumePosition(force: true)
         player.pause()
         isPlaying = false
+        playbackPrepTask?.cancel()
         hudHideTask?.cancel()
         bannerHideTask?.cancel()
         sleepTimerTask?.cancel()
@@ -567,13 +603,61 @@ final class NBMediaPlayerViewModel: ObservableObject {
         )
         lastSavedPosSec = -1
         usedFallbackURL = false
+        didRefreshTokenForCurrentItem = false
+        playbackPrepTask?.cancel()
 
         if let endObserver {
             NotificationCenter.default.removeObserver(endObserver)
             self.endObserver = nil
         }
 
+        if item.isRemote {
+            playbackPrepTask = Task { @MainActor [weak self] in
+                guard let self, !Task.isCancelled else { return }
+                guard let resolved = await self.resolveRemoteItemURLs(for: item) else {
+                    if !Task.isCancelled && self.currentIndex == idx {
+                        self.isBuffering = false
+                        self.isPlaying = false
+                        self.errorMessage = "Could not authorize media stream. Make sure the Hub is online."
+                        self.hudVisible = true
+                    }
+                    return
+                }
+                guard !Task.isCancelled, self.currentIndex == idx else { return }
+                self.queue[idx] = resolved
+                self.startAVPlayback(url: resolved.url, item: resolved)
+            }
+            return
+        }
+
         startAVPlayback(url: item.url, item: item)
+    }
+
+    private func resolveRemoteItemURLs(for item: NBMediaItem) async -> NBMediaItem? {
+        guard let client = hubClient,
+              let side = item.remoteSide,
+              let path = item.remotePath,
+              let mediaToken = await client.mintMediaToken(side: side, peerId: item.remotePeerId, path: path),
+              let directUrl = client.mediaStreamURL(side: side, peerId: item.remotePeerId, vpath: path, mediaToken: mediaToken) else {
+            return nil
+        }
+        let hlsUrl = item.isMkv ? client.mediaHlsURL(side: side, peerId: item.remotePeerId, vpath: path, mediaToken: mediaToken) : nil
+        let primaryUrl = hlsUrl ?? directUrl
+        let fallbackUrl = hlsUrl != nil ? directUrl : nil
+        return NBMediaItem(
+            id: item.id,
+            title: item.title,
+            url: primaryUrl,
+            directURL: directUrl,
+            fallbackURL: fallbackUrl,
+            isAudio: item.isAudio,
+            sourceLabel: item.sourceLabel,
+            fileSizeBytes: item.fileSizeBytes,
+            remoteSide: side,
+            remotePeerId: item.remotePeerId,
+            remotePath: path,
+            isMkv: item.isMkv
+        )
     }
 
     private func startAVPlayback(url: URL, item: NBMediaItem) {
@@ -601,6 +685,26 @@ final class NBMediaPlayerViewModel: ObservableObject {
                     self.scheduleHudAutoHide()
                     Task { await self.loadAssetMetadata(asset: asset, item: item) }
                 case .failed:
+                    if item.isRemote && !self.didRefreshTokenForCurrentItem {
+                        self.didRefreshTokenForCurrentItem = true
+                        let targetIdx = self.currentIndex
+                        let useFallback = self.usedFallbackURL
+                        let origErrorDesc = avItem.error?.localizedDescription
+                        Task { @MainActor [weak self] in
+                            guard let self, self.currentIndex == targetIdx else { return }
+                            guard let refreshed = await self.resolveRemoteItemURLs(for: item) else {
+                                self.isBuffering = false
+                                self.isPlaying = false
+                                self.errorMessage = origErrorDesc ?? "Could not refresh media authorization."
+                                self.hudVisible = true
+                                return
+                            }
+                            self.queue[targetIdx] = refreshed
+                            let retryUrl = (useFallback ? refreshed.fallbackURL : nil) ?? refreshed.url
+                            self.startAVPlayback(url: retryUrl, item: refreshed)
+                        }
+                        return
+                    }
                     if !self.usedFallbackURL, let fb = item.fallbackURL, fb != url {
                         self.usedFallbackURL = true
                         self.showBanner("Switching to compatibility stream…")
@@ -999,7 +1103,8 @@ final class NBMediaPlayerViewModel: ObservableObject {
     }
 
     private func resumeKey(for item: NBMediaItem) -> String {
-        resumeDefaultsPrefix + String(item.url.absoluteString.hashValue)
+        let keySource = item.url.isFileURL ? item.url.absoluteString : item.id
+        return resumeDefaultsPrefix + String(keySource.hashValue)
     }
 
     private func applyResumeIfAvailable(for item: NBMediaItem) {

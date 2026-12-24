@@ -9,6 +9,7 @@ import mimetypes
 import os
 import re
 import secrets
+import shlex
 import sys
 import tarfile
 import urllib.parse
@@ -25,6 +26,17 @@ from ...core.storage import normalize_vpath, parse_http_byte_range
 
 if TYPE_CHECKING:
     from ..server import MacHubServer
+
+_ACTIVE_MIME_TYPES = {
+    "text/html",
+    "image/svg+xml",
+    "application/xhtml+xml",
+    "application/javascript",
+    "text/javascript",
+    "application/xml",
+    "text/xml",
+}
+_HOST_HEADER_RE = re.compile(r"^(?:\[[0-9a-fA-F:]+\]|[A-Za-z0-9.-]+)(?::\d{1,5})?$")
 
 
 def register_fs_routes(app: web.Application, hub: "MacHubServer") -> None:
@@ -69,17 +81,74 @@ def register_fs_routes(app: web.Application, hub: "MacHubServer") -> None:
     async def handle_finder_settings(request: web.Request) -> web.Response:
         if not hub._is_direct_loopback(request):
             return web.json_response({"error": "forbidden"}, status=403)
+        principal = request.get(PRINCIPAL_KEY) or {}
+        if principal.get("role") != "mac_admin":
+            return web.json_response({"error": "forbidden"}, status=403)
         body = await request.json() if request.can_read_body else {}
+        if not isinstance(body, dict):
+            body = {}
         if "auto_mount_finder" in body:
             hub.config.auto_mount_finder = bool(body["auto_mount_finder"])
             if hub.config.auto_mount_finder and hub.bound_webdav_port and sys.platform in {"darwin", "win32"}:
                 for pid in list(hub.connected_peers.keys()):
                     asyncio.create_task(hub._auto_mount_peer_task(pid))
-        await hub._broadcast_browser_event(
-            "settings.changed",
-            {"auto_mount_finder": hub.config.auto_mount_finder},
+        if "allow_permanent_delete" in body:
+            hub.config.allow_permanent_delete = bool(body["allow_permanent_delete"])
+            hub._save_hub_settings()
+        settings_payload = {
+            "auto_mount_finder": hub.config.auto_mount_finder,
+            "allow_permanent_delete": bool(hub.config.allow_permanent_delete),
+        }
+        await hub._broadcast_browser_event("settings.changed", settings_payload)
+        return web.json_response(settings_payload)
+
+    async def handle_media_token_mint(request: web.Request) -> web.Response:
+        principal = request.get(PRINCIPAL_KEY) or {}
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"error": "invalid_json", "message": "Invalid JSON body"}, status=400)
+        if not isinstance(body, dict):
+            return web.json_response({"error": "bad_request", "message": "JSON object required"}, status=400)
+
+        side = str(body.get("side") or "").strip().lower()
+        peer_id = str(body.get("peer_id") or "").strip()
+        raw_path = str(body.get("path") or "").strip()
+        if side not in {"mac", "peer"}:
+            return web.json_response({"error": "bad_request", "message": "Invalid side"}, status=400)
+        norm_path = normalize_vpath(raw_path)
+        if not norm_path:
+            return web.json_response({"error": "bad_request", "message": "Missing path"}, status=400)
+        if side == "peer" and not peer_id:
+            return web.json_response({"error": "bad_request", "message": "Missing peer_id"}, status=400)
+
+        role = str(principal.get("role") or "")
+        pid = str(principal.get("id") or "")
+        if role == "peer":
+            if side == "peer" and peer_id != pid:
+                return web.json_response(
+                    {"error": "forbidden", "message": "Access restricted to your paired device"},
+                    status=403,
+                )
+            if side == "mac":
+                store = hub._storage_for_request(request)
+                await asyncio.to_thread(store.resolve, norm_path)
+
+        try:
+            ttl_raw = int(body.get("ttl_seconds", 300))
+        except (TypeError, ValueError):
+            ttl_raw = 300
+
+        token, expires_at = hub.mint_media_token(
+            role=role,
+            principal_id=pid,
+            principal_name=str(principal.get("name") or ""),
+            side=side,
+            peer_id=peer_id if side == "peer" else "",
+            path=norm_path,
+            ttl_seconds=ttl_raw,
         )
-        return web.json_response({"auto_mount_finder": hub.config.auto_mount_finder})
+        return web.json_response({"media_token": token, "expires_at": expires_at})
 
     async def handle_mac_roots(request: web.Request) -> web.Response:
         store = hub._storage_for_request(request)
@@ -155,14 +224,18 @@ def register_fs_routes(app: web.Application, hub: "MacHubServer") -> None:
         total = res.real_path.stat().st_size
         mime, _ = mimetypes.guess_type(res.real_path.name)
         mime = mime or "application/octet-stream"
+        base_mime = mime.split(";", 1)[0].strip().lower()
+        is_active_mime = base_mime in _ACTIVE_MIME_TYPES
         as_download = request.query.get("download", "0") in {"1", "true"}
-        disp = "attachment" if as_download else "inline"
+        disp = "attachment" if (as_download or is_active_mime) else "inline"
         filename_q = urllib.parse.quote(res.real_path.name)
 
         headers = {
             "Accept-Ranges": "bytes",
             "Content-Disposition": f"{disp}; filename*=UTF-8''{filename_q}",
         }
+        if is_active_mime:
+            headers["Content-Security-Policy"] = "sandbox"
 
         range_hdr = request.headers.get("Range")
         try:
@@ -212,9 +285,13 @@ def register_fs_routes(app: web.Application, hub: "MacHubServer") -> None:
             return web.json_response({"error": "upstream_unavailable", "message": str(exc)}, status=502)
 
         q_params: dict[str, str] = {"path": vpath}
-        tok = request.query.get("token")
-        if tok:
-            q_params["token"] = tok
+        mtok = request.query.get("media_token")
+        if mtok:
+            q_params["media_token"] = mtok
+        else:
+            tok = request.query.get("token")
+            if tok:
+                q_params["token"] = tok
         query_suffix = "?" + urllib.parse.urlencode(q_params)
 
         if asset == "playlist.m3u8":
@@ -558,13 +635,31 @@ def register_fs_routes(app: web.Application, hub: "MacHubServer") -> None:
                     return web.Response(status=499)
                 if not chunk:
                     continue
+                stream.received_bytes += len(chunk)
+                if stream.expected_bytes >= 0 and stream.received_bytes > stream.expected_bytes:
+                    stream.aborted = True
+                    err = ConnectionError(
+                        f"Binary stream exceeded expected size ({stream.received_bytes}/{stream.expected_bytes})"
+                    )
+                    if stream.queue.full():
+                        try:
+                            stream.queue.get_nowait()
+                        except asyncio.QueueEmpty:
+                            pass
+                    try:
+                        stream.queue.put_nowait(err)
+                    except asyncio.QueueFull:
+                        pass
+                    return web.json_response(
+                        {"error": "size_mismatch", "message": "Stream exceeded expected_bytes"},
+                        status=400,
+                    )
                 while not stream.aborted:
                     try:
                         await asyncio.wait_for(stream.queue.put(chunk), timeout=2.0)
                         break
                     except asyncio.TimeoutError:
                         continue
-                stream.received_bytes += len(chunk)
             if stream.expected_bytes >= 0 and stream.received_bytes < stream.expected_bytes:
                 raise ConnectionError(
                     f"Short binary stream ({stream.received_bytes}/{stream.expected_bytes})"
@@ -626,14 +721,18 @@ def register_fs_routes(app: web.Application, hub: "MacHubServer") -> None:
             return web.json_response({"error": "bad_request", "message": "Cannot download a directory directly"}, status=400)
         total = int(meta.get("size") or 0)
         mime = meta.get("mime") or "application/octet-stream"
+        base_mime = mime.split(";", 1)[0].strip().lower()
+        is_active_mime = base_mime in _ACTIVE_MIME_TYPES
         as_download = request.query.get("download", "0") in {"1", "true"}
-        disp = "attachment" if as_download else "inline"
+        disp = "attachment" if (as_download or is_active_mime) else "inline"
         filename_q = urllib.parse.quote(meta.get("name", "file"))
 
         headers = {
             "Accept-Ranges": "bytes",
             "Content-Disposition": f"{disp}; filename*=UTF-8''{filename_q}",
         }
+        if is_active_mime:
+            headers["Content-Security-Policy"] = "sandbox"
         range_hdr = request.headers.get("Range")
         try:
             status, start, end, content_range = parse_http_byte_range(range_hdr, total)
@@ -726,7 +825,10 @@ def register_fs_routes(app: web.Application, hub: "MacHubServer") -> None:
     async def handle_peer_fs_delete(request: web.Request) -> web.Response:
         peer = hub._require_connected_peer(request.match_info["peer_id"])
         body = await request.json()
-        data = await peer.rpc.call("fs.delete", body)
+        to_trash = bool(body.get("to_trash", True))
+        if not to_trash and not hub.config.allow_permanent_delete:
+            to_trash = True
+        data = await peer.rpc.call("fs.delete", {**body, "to_trash": to_trash})
         return web.json_response(data)
 
     async def handle_transfer(request: web.Request) -> web.Response:
@@ -813,11 +915,22 @@ def register_fs_routes(app: web.Application, hub: "MacHubServer") -> None:
 
     async def handle_setup_termux_sh(request: web.Request) -> web.Response:
         scheme = "https" if request.secure else "http"
-        host = request.host or f"127.0.0.1:{hub.bound_port}"
-        base_url = f"{scheme}://{host}"
+        raw_host = (request.host or f"127.0.0.1:{hub.bound_port}").strip()
+        if not _HOST_HEADER_RE.fullmatch(raw_host):
+            return web.json_response({"error": "bad_request", "message": "Invalid host header"}, status=400)
+        base_url = f"{scheme}://{raw_host}"
         pin = request.query.get("pin", "").strip()
-        relay_flag = f'--relay "{hub._effective_relay_url()}" --mac-id "{hub.identity.device_id}" ' if hub._effective_relay_url() else ""
-        pin_line = f'PIN="{pin}"' if pin else 'read -rp "Enter 6-digit PIN shown on your Mac: " PIN'
+        if pin and not re.fullmatch(r"\d{6}", pin):
+            return web.json_response({"error": "bad_request", "message": "PIN must be exactly 6 digits"}, status=400)
+        relay_url = hub._effective_relay_url()
+        relay_flag = (
+            f"--relay {shlex.quote(relay_url)} --mac-id {shlex.quote(hub.identity.device_id)} "
+            if relay_url
+            else ""
+        )
+        pin_line = f'PIN="{shlex.quote(pin)}"' if pin else 'read -rp "Enter 6-digit PIN shown on your Mac: " PIN'
+        tar_url_q = shlex.quote(f"{base_url}/setup/noborders.tar.gz")
+        base_url_q = shlex.quote(base_url)
         script = f"""#!/data/data/com.termux/files/usr/bin/bash
 set -euo pipefail
 echo "=== NoBorders Android Storage Agent Setup ==="
@@ -826,12 +939,12 @@ pkg install -y python libjpeg-turbo zlib openssl termux-api curl tar
 termux-setup-storage || true
 mkdir -p "$HOME/noborders-agent"
 cd "$HOME/noborders-agent"
-curl -fsSL "{base_url}/setup/noborders.tar.gz" -o noborders.tar.gz
+curl -fsSL {tar_url_q} -o noborders.tar.gz
 tar -xzf noborders.tar.gz
 python3 -m pip install --upgrade pip
 python3 -m pip install aiohttp cryptography pillow qrcode
 {pin_line}
-exec python3 -m noborders.phone.agent --name "$(getprop ro.product.model || echo Android)" --mac-url "{base_url}" {relay_flag}--pin "$PIN"
+exec python3 -m noborders.phone.agent --name "$(getprop ro.product.model || echo Android)" --mac-url {base_url_q} {relay_flag}--pin "$PIN"
 """
         return web.Response(text=script, content_type="text/plain")
 
@@ -859,6 +972,8 @@ exec python3 -m noborders.phone.agent --name "$(getprop ro.product.model || echo
     app.router.add_post("/api/finder/mount", handle_finder_mount)
     app.router.add_post("/api/finder/unmount", handle_finder_unmount)
     app.router.add_post("/api/finder/settings", handle_finder_settings)
+    app.router.add_post("/api/host/settings", handle_finder_settings)
+    app.router.add_post("/api/media/token", handle_media_token_mint)
 
     app.router.add_get("/api/mac/fs/roots", handle_mac_roots)
     app.router.add_post("/api/mac/roots", handle_mac_roots_update)

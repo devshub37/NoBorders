@@ -3,10 +3,22 @@ import Foundation
 
 @MainActor
 final class WsTransport {
+    struct UnlinkSocketContext {
+        let sock: URLSessionWebSocketTask
+        let key: SymmetricKey?
+        let e2eeVersion: Int
+        let nextSeq: Int
+    }
+
     private(set) var wsTask: URLSessionWebSocketTask?
     private var pingTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
     private var pendingRpc: [String: CheckedContinuation<[String: Any], Error>] = [:]
+    private var activeSessionKey: SymmetricKey? = nil
+    private var activeE2eeVersion: Int = 0
+    private var outboundSeq: Int = 0
+    private var inboundSeq: Int = 0
+    private var sendChainTask: Task<Void, Error>? = nil
 
     func cancelLoopAndSocket(status: String) {
         reconnectTask?.cancel()
@@ -15,7 +27,16 @@ final class WsTransport {
         pingTask = nil
         wsTask?.cancel(with: .goingAway, reason: nil)
         wsTask = nil
+        resetSessionCrypto()
         failAllPendingRpc(reason: status)
+    }
+
+    private func resetSessionCrypto() {
+        activeSessionKey = nil
+        activeE2eeVersion = 0
+        outboundSeq = 0
+        inboundSeq = 0
+        sendChainTask = nil
     }
 
     func reconnectNow() {
@@ -25,17 +46,45 @@ final class WsTransport {
     func clearSocketForUnlink() -> URLSessionWebSocketTask? {
         let old = wsTask
         wsTask = nil
+        resetSessionCrypto()
         return old
     }
 
-    static func sendUnlinkNotifyAndClose(sock: URLSessionWebSocketTask, sharedKey: SymmetricKey?) {
+    func clearSocketForUnlinkContext() -> UnlinkSocketContext? {
+        guard let old = wsTask else { return nil }
+        let ctx = UnlinkSocketContext(
+            sock: old,
+            key: activeSessionKey,
+            e2eeVersion: activeE2eeVersion,
+            nextSeq: outboundSeq + 1
+        )
+        wsTask = nil
+        resetSessionCrypto()
+        return ctx
+    }
+
+    static func sendUnlinkNotifyAndClose(
+        sock: URLSessionWebSocketTask,
+        sharedKey: SymmetricKey?,
+        e2eeVersion: Int = 1,
+        nextSeq: Int = 1
+    ) {
         Task {
             let notify: [String: Any] = [
                 "type": "notify",
                 "method": "peer.unlinked",
                 "params": ["reason": "Unlinked by phone"]
             ]
-            let wire: [String: Any] = (sharedKey != nil ? (try? CryptoManager.encryptEnvelope(key: sharedKey!, payload: notify)) : nil) ?? notify
+            let wire: [String: Any]
+            if let sk = sharedKey {
+                if e2eeVersion == 2 {
+                    wire = (try? CryptoManager.encryptEnvelopeV2(key: sk, payload: notify, direction: "p2h", seq: max(1, nextSeq))) ?? notify
+                } else {
+                    wire = (try? CryptoManager.encryptEnvelope(key: sk, payload: notify)) ?? notify
+                }
+            } else {
+                wire = notify
+            }
             if let data = try? JSONSerialization.data(withJSONObject: wire),
                let s = String(data: data, encoding: .utf8) {
                 try? await sock.send(.string(s))
@@ -72,14 +121,27 @@ final class WsTransport {
             throw NSError(domain: "NoBorders", code: 503, userInfo: [NSLocalizedDescriptionKey: "Not connected"])
         }
         let wire: [String: Any]
-        if let sk = sharedKey {
+        if let sk = activeSessionKey {
+            if activeE2eeVersion == 2 {
+                outboundSeq += 1
+                wire = try CryptoManager.encryptEnvelopeV2(key: sk, payload: obj, direction: "p2h", seq: outboundSeq)
+            } else {
+                wire = try CryptoManager.encryptEnvelope(key: sk, payload: obj)
+            }
+        } else if let sk = sharedKey {
             wire = try CryptoManager.encryptEnvelope(key: sk, payload: obj)
         } else {
             wire = obj
         }
         let data = try JSONSerialization.data(withJSONObject: wire)
         guard let s = String(data: data, encoding: .utf8) else { return }
-        try await ws.send(.string(s))
+        let prev = sendChainTask
+        let sendTask = Task { @MainActor in
+            _ = try? await prev?.value
+            try await ws.send(.string(s))
+        }
+        sendChainTask = sendTask
+        try await sendTask.value
     }
 
     func callMac(method: String, params: [String: Any], sharedKey: SymmetricKey?) async throws -> [String: Any] {
@@ -289,15 +351,18 @@ final class WsTransport {
         }
 
         guard let url = URL(string: wsUrlStr) else { return }
+        resetSessionCrypto()
         let task = wsSession.webSocketTask(with: url)
         task.maximumMessageSize = 16 * 1024 * 1024
         wsTask = task
         task.resume()
 
+        let (ephPriv, ephPubB64) = CryptoManager.generateEphemeralKeyPair()
         let authPayload: [String: Any] = [
             "type": "peer_auth",
             "token": token,
-            "e2ee": sharedKey != nil,
+            "e2ee": true,
+            "ephemeral_pub_b64": ephPubB64,
             "device_info": deviceInfo
         ]
         guard let authData = try? JSONSerialization.data(withJSONObject: authPayload),
@@ -318,6 +383,30 @@ final class WsTransport {
                             task.cancel(with: .goingAway, reason: nil)
                             return
                         }
+                        if let staticKey = sharedKey {
+                            let e2eeV = (!(rawObj["e2ee_v"] is Bool) ? (rawObj["e2ee_v"] as? Int) : nil) ?? 1
+                            let peerEphPub = (rawObj["ephemeral_pub_b64"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                            if e2eeV == 2 && !peerEphPub.isEmpty {
+                                let respMacId = (rawObj["mac_id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? targetMacId
+                                let respPeerId = (rawObj["peer_id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? PairingClient.ensureDeviceId()
+                                activeSessionKey = try CryptoManager.deriveSessionKey(
+                                    staticSharedKey: staticKey,
+                                    ephemeralPrivateKey: ephPriv,
+                                    peerEphemeralPublicB64: peerEphPub,
+                                    macId: respMacId,
+                                    peerId: respPeerId
+                                )
+                                activeE2eeVersion = 2
+                            } else {
+                                activeSessionKey = staticKey
+                                activeE2eeVersion = 1
+                            }
+                            outboundSeq = 0
+                            inboundSeq = 0
+                        } else {
+                            activeSessionKey = nil
+                            activeE2eeVersion = 0
+                        }
                         authenticated = true
                         callbacks.onAuthOk(mode, lanHttp, rawObj)
 
@@ -333,11 +422,16 @@ final class WsTransport {
                                 }
                             }
                         }
-                    } else if (rawObj["type"] as? String) == "peer_auth_error",
-                              (rawObj["error"] as? String) == "unauthorized" {
+                    } else if (rawObj["type"] as? String) == "peer_auth_error" {
+                        let errCode = (rawObj["error"] as? String) ?? ""
+                        if errCode == "unauthorized" {
+                            task.cancel(with: .normalClosure, reason: nil)
+                            callbacks.onUnauthorized("Disconnected — unlinked from device")
+                            return
+                        }
                         task.cancel(with: .normalClosure, reason: nil)
-                        callbacks.onUnauthorized("Disconnected — unlinked from device")
-                        return
+                        callbacks.onStatusChanged("Disconnected — \(errCode.isEmpty ? "auth error" : errCode)")
+                        break
                     } else {
                         break
                     }
@@ -345,8 +439,19 @@ final class WsTransport {
                 }
 
                 let msg: [String: Any]
-                if (rawObj["e2ee"] as? Int) == 1, let sk = sharedKey {
-                    msg = try CryptoManager.decryptEnvelope(key: sk, envelope: rawObj)
+                if let sk = activeSessionKey {
+                    if activeE2eeVersion == 2 {
+                        let decoded = try CryptoManager.decryptEnvelopeV2(
+                            key: sk,
+                            envelope: rawObj,
+                            direction: "h2p",
+                            expectedMinSeq: inboundSeq + 1
+                        )
+                        inboundSeq = decoded.seq
+                        msg = decoded.payload
+                    } else {
+                        msg = try CryptoManager.decryptEnvelope(key: sk, envelope: rawObj)
+                    }
                 } else {
                     msg = rawObj
                 }
@@ -395,6 +500,7 @@ final class WsTransport {
             pingTask = nil
             if wsTask === task {
                 wsTask = nil
+                resetSessionCrypto()
             }
             failAllPendingRpc(reason: "Connection lost")
             callbacks.onDisconnected()

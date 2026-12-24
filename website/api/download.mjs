@@ -118,6 +118,17 @@ async function handleDownload(request, method) {
   }
 
   const upstreamUrl = `${GITHUB_RELEASE_BASE}/${encodeURIComponent(filename)}`;
+  if (meta.attachment) {
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location: upstreamUrl,
+        'Cache-Control': meta.cacheControl,
+        'X-Content-Type-Options': 'nosniff',
+      },
+    });
+  }
+
   const upstreamHeaders = buildUpstreamHeaders(request);
 
   let upstream;

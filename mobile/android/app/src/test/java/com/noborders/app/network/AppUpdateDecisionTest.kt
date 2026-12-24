@@ -104,7 +104,22 @@ class AppUpdateDecisionTest {
 
         assertTrue(HybridConnectionManager.isSigningDigestCompatible(setOf(persistent), setOf(persistentLower)))
         assertFalse(HybridConnectionManager.isSigningDigestCompatible(setOf(randomOld), setOf(persistentLower)))
-        assertTrue(HybridConnectionManager.isSigningDigestCompatible(emptySet(), setOf(persistentLower)))
-        assertTrue(HybridConnectionManager.isSigningDigestCompatible(setOf(persistentLower), emptySet()))
+        assertFalse(HybridConnectionManager.isSigningDigestCompatible(emptySet(), setOf(persistentLower)))
+        assertFalse(HybridConnectionManager.isSigningDigestCompatible(setOf(persistentLower), emptySet()))
+        assertFalse(HybridConnectionManager.isSigningDigestCompatible(emptySet(), emptySet()))
+        assertFalse(HybridConnectionManager.isSigningDigestCompatible(setOf("  ", ":::"), setOf(persistentLower)))
+        assertFalse(HybridConnectionManager.isSigningDigestCompatible(setOf(persistentLower), setOf("")))
+    }
+
+    @Test
+    fun sha256VerificationRequiresValid64HexDigest() {
+        val valid = "FCBE42B0CE6A9F619AF44E957084ECB7E1DDF5FE5B70CA002EF61759817ED4C6"
+        assertTrue(AppUpdater.isValidSha256Hex(valid))
+        assertTrue(AppUpdater.isValidSha256Hex(" $valid ".lowercase()))
+        assertFalse(AppUpdater.isValidSha256Hex(null))
+        assertFalse(AppUpdater.isValidSha256Hex(""))
+        assertFalse(AppUpdater.isValidSha256Hex("   "))
+        assertFalse(AppUpdater.isValidSha256Hex("deadbeef"))
+        assertFalse(AppUpdater.isValidSha256Hex("g".repeat(64)))
     }
 }

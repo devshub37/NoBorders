@@ -12,6 +12,7 @@ struct AppSettings: Codable, Equatable {
     var publicRelayUrl: String = ""
     var deviceName: String = ""
     var autoMountFinder: Bool = true
+    var allowPermanentDelete: Bool = false
     var customRoots: [SavedRoot] = []
     var recentlyUsedOptions: [String] = []
 
@@ -20,6 +21,7 @@ struct AppSettings: Codable, Equatable {
         case publicRelayUrl = "public_relay_url"
         case deviceName = "device_name"
         case autoMountFinder = "auto_mount_finder"
+        case allowPermanentDelete = "allow_permanent_delete"
         case customRoots = "custom_roots"
         case recentlyUsedOptions = "recently_used_options"
     }
@@ -32,6 +34,7 @@ struct AppSettings: Codable, Equatable {
         publicRelayUrl = try c.decodeIfPresent(String.self, forKey: .publicRelayUrl) ?? ""
         deviceName = try c.decodeIfPresent(String.self, forKey: .deviceName) ?? ""
         autoMountFinder = try c.decodeIfPresent(Bool.self, forKey: .autoMountFinder) ?? true
+        allowPermanentDelete = try c.decodeIfPresent(Bool.self, forKey: .allowPermanentDelete) ?? false
         customRoots = try c.decodeIfPresent([SavedRoot].self, forKey: .customRoots) ?? []
         recentlyUsedOptions = try c.decodeIfPresent([String].self, forKey: .recentlyUsedOptions) ?? []
     }

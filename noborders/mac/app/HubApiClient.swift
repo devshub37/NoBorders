@@ -94,12 +94,12 @@ final class HubApiClient {
     private var wsReconnectTask: Task<Void, Never>? = nil
 
     static var currentAppVersion: String {
-        let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.5.2"
+        let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.6.0"
         let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleaned.hasPrefix("v") || cleaned.hasPrefix("V") {
             return String(cleaned.dropFirst())
         }
-        return cleaned.isEmpty ? "0.5.2" : cleaned
+        return cleaned.isEmpty ? "0.6.0" : cleaned
     }
 
     init(port: Int) {
@@ -261,8 +261,35 @@ final class HubApiClient {
     }
 
     func setAutoMountFinder(_ enabled: Bool) async {
-        guard let req = authorizedRequest(path: "/api/finder/settings", method: "POST", body: ["auto_mount_finder": enabled]) else { return }
-        _ = try? await URLSession.shared.data(for: req)
+        _ = await setFinderSettings(autoMountFinder: enabled)
+    }
+
+    func setAllowPermanentDelete(_ enabled: Bool) async -> [String: Any]? {
+        await setFinderSettings(allowPermanentDelete: enabled)
+    }
+
+    func setFinderSettings(autoMountFinder: Bool? = nil, allowPermanentDelete: Bool? = nil) async -> [String: Any]? {
+        var body: [String: Any] = [:]
+        if let autoMountFinder { body["auto_mount_finder"] = autoMountFinder }
+        if let allowPermanentDelete { body["allow_permanent_delete"] = allowPermanentDelete }
+        guard !body.isEmpty,
+              let req = authorizedRequest(path: "/api/finder/settings", method: "POST", body: body) else { return nil }
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
+            return nil
+        }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
+    func fetchDiagnostics() async -> [String: Any]? {
+        guard let req = authorizedRequest(path: "/api/diagnostics") else { return nil }
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else { return nil }
+            return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        } catch {
+            return nil
+        }
     }
 
     func addSharedRoot(path: String, name: String) async -> [[String: Any]]? {
@@ -320,7 +347,50 @@ final class HubApiClient {
         }
     }
 
-    func mediaStreamURL(side: String, peerId: String?, vpath: String) -> URL? {
+    func mintMediaToken(
+        side: String,
+        peerId: String?,
+        path: String,
+        ttlSeconds: Int = 300
+    ) async -> (token: String, expiresAt: TimeInterval)? {
+        var payload: [String: Any] = [
+            "side": side,
+            "path": path,
+            "ttl_seconds": ttlSeconds,
+        ]
+        if side == "peer", let peerId, !peerId.isEmpty {
+            payload["peer_id"] = peerId
+        }
+        for attempt in 0..<2 {
+            if adminToken == nil || attempt > 0 {
+                if let tok = await fetchBootstrapToken() {
+                    adminToken = tok
+                }
+            }
+            guard let req = authorizedRequest(path: "/api/media/token", method: "POST", body: payload) else {
+                continue
+            }
+            do {
+                let (data, resp) = try await URLSession.shared.data(for: req)
+                guard let http = resp as? HTTPURLResponse else { continue }
+                if http.statusCode == 401 && attempt == 0 {
+                    continue
+                }
+                guard http.statusCode == 200,
+                      let j = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let tok = j["media_token"] as? String, !tok.isEmpty else {
+                    return nil
+                }
+                let exp = (j["expires_at"] as? NSNumber)?.doubleValue ?? (Date().timeIntervalSince1970 + Double(ttlSeconds))
+                return (tok, exp)
+            } catch {
+                return nil
+            }
+        }
+        return nil
+    }
+
+    func mediaDownloadRequest(side: String, peerId: String?, vpath: String, download: Bool = true) -> URLRequest? {
         guard let token = adminToken, !token.isEmpty else { return nil }
         let route: String
         if side == "peer", let peerId, !peerId.isEmpty {
@@ -331,14 +401,33 @@ final class HubApiClient {
         var comps = URLComponents(string: "http://127.0.0.1:\(hubPort)\(route)")
         comps?.queryItems = [
             URLQueryItem(name: "path", value: vpath),
+            URLQueryItem(name: "download", value: download ? "1" : "0"),
+        ]
+        guard let url = comps?.url else { return nil }
+        var req = URLRequest(url: url)
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        return req
+    }
+
+    func mediaStreamURL(side: String, peerId: String?, vpath: String, mediaToken: String) -> URL? {
+        guard !mediaToken.isEmpty else { return nil }
+        let route: String
+        if side == "peer", let peerId, !peerId.isEmpty {
+            route = "/api/peers/\(peerId)/fs/download"
+        } else {
+            route = "/api/mac/fs/download"
+        }
+        var comps = URLComponents(string: "http://127.0.0.1:\(hubPort)\(route)")
+        comps?.queryItems = [
+            URLQueryItem(name: "path", value: vpath),
             URLQueryItem(name: "download", value: "0"),
-            URLQueryItem(name: "token", value: token),
+            URLQueryItem(name: "media_token", value: mediaToken),
         ]
         return comps?.url
     }
 
-    func mediaHlsURL(side: String, peerId: String?, vpath: String) -> URL? {
-        guard let token = adminToken, !token.isEmpty else { return nil }
+    func mediaHlsURL(side: String, peerId: String?, vpath: String, mediaToken: String) -> URL? {
+        guard !mediaToken.isEmpty else { return nil }
         let route: String
         if side == "peer", let peerId, !peerId.isEmpty {
             route = "/api/peers/\(peerId)/fs/hls/playlist.m3u8"
@@ -348,7 +437,7 @@ final class HubApiClient {
         var comps = URLComponents(string: "http://127.0.0.1:\(hubPort)\(route)")
         comps?.queryItems = [
             URLQueryItem(name: "path", value: vpath),
-            URLQueryItem(name: "token", value: token),
+            URLQueryItem(name: "media_token", value: mediaToken),
         ]
         return comps?.url
     }

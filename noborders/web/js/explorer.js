@@ -3,9 +3,12 @@
 import {
   $,
   API_BASE,
+  api,
   apiFetch,
   closeModal,
+  downloadFileWithAuth,
   escapeHtml,
+  fetchAuthBlobUrl,
   fileHlsUrl,
   fileUrl,
   formatBytes,
@@ -21,6 +24,7 @@ import {
   toast,
   triggerBrowserDownload,
 } from './api.js';
+import NoBordersPlayer from '../player.js';
 
 export function fileManagerName() {
   const plat = state.networkInfo?.platform || '';
@@ -193,9 +197,64 @@ export function updateSelectionBadge(side) {
   if (bar) bar.classList.toggle('hidden', count === 0);
 }
 
+const previewBlobUrls = [];
+
+function revokePreviewBlobUrls() {
+  while (previewBlobUrls.length) {
+    const u = previewBlobUrls.pop();
+    try {
+      URL.revokeObjectURL(u);
+    } catch (_) {}
+  }
+}
+
+function enqueueThumbLoad(thumb, img, apiPath, pState, fallbackHtml) {
+  if (!pState._thumbQueue) pState._thumbQueue = [];
+  if (!pState._thumbActive) pState._thumbActive = 0;
+  const runNext = () => {
+    while (pState._thumbActive < 6 && pState._thumbQueue.length) {
+      const task = pState._thumbQueue.shift();
+      task();
+    }
+  };
+  pState._thumbQueue.push(() => {
+    if (!img.isConnected) {
+      runNext();
+      return;
+    }
+    pState._thumbActive++;
+    fetchAuthBlobUrl(apiPath)
+      .then((blobUrl) => {
+        if (!img.isConnected) {
+          URL.revokeObjectURL(blobUrl);
+          return;
+        }
+        pState.thumbBlobUrls.push(blobUrl);
+        img.src = blobUrl;
+      })
+      .catch(() => {
+        if (thumb.isConnected) thumb.innerHTML = fallbackHtml;
+      })
+      .finally(() => {
+        pState._thumbActive = Math.max(0, (pState._thumbActive || 1) - 1);
+        runNext();
+      });
+  });
+  runNext();
+}
+
 export function renderEntries(side) {
   const listEl = $(side === 'mac' ? 'listMac' : 'listPhone');
   const pState = state.panes[side];
+  if (Array.isArray(pState.thumbBlobUrls)) {
+    for (const u of pState.thumbBlobUrls) {
+      try {
+        URL.revokeObjectURL(u);
+      } catch (_) {}
+    }
+  }
+  pState.thumbBlobUrls = [];
+  pState._thumbQueue = [];
   listEl.innerHTML = '';
 
   if (side === 'phone' && state.selectedPeerId) {
@@ -241,14 +300,15 @@ export function renderEntries(side) {
     const thumb = document.createElement('div');
     thumb.className = 'file-thumb' + (entry.is_dir ? ' is-dir' : '');
     if (entry.has_thumb) {
+      const fallbackSvg = fileSvgIcon(entry);
       const img = document.createElement('img');
       img.loading = 'lazy';
       img.alt = entry.name;
-      img.src = thumbUrl(side, entry.path);
       img.onerror = () => {
-        thumb.innerHTML = fileSvgIcon(entry);
+        thumb.innerHTML = fallbackSvg;
       };
       thumb.appendChild(img);
+      enqueueThumbLoad(thumb, img, thumbUrl(side, entry.path), pState, fallbackSvg);
     } else {
       thumb.innerHTML = fileSvgIcon(entry);
     }
@@ -286,12 +346,17 @@ export function renderEntries(side) {
         };
         actions.appendChild(bEdit);
       }
-      const bDl = document.createElement('a');
+      const bDl = document.createElement('button');
+      bDl.type = 'button';
       bDl.className = 'icon-btn';
       bDl.textContent = 'Save';
-      bDl.href = fileUrl(side, entry.path, true);
-      bDl.setAttribute('download', entry.name);
-      bDl.onclick = (e) => e.stopPropagation();
+      bDl.onclick = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        downloadFileWithAuth(side, entry.path, entry.name).catch((err) =>
+          toast('Download failed: ' + err.message)
+        );
+      };
       actions.appendChild(bDl);
     }
     if (!entry.is_root && canMutateSide) {
@@ -471,58 +536,98 @@ export async function saveEditor() {
 }
 
 export function openPreview(side, entry, triggerEl = null) {
-  const url = fileUrl(side, entry.path, false);
-  const dlUrl = fileUrl(side, entry.path, true);
+  revokePreviewBlobUrls();
   $('previewTitle').textContent = entry.name;
-  $('previewDownloadLink').href = dlUrl;
-  $('previewDownloadLink').setAttribute('download', entry.name);
+  const dlLink = $('previewDownloadLink');
+  dlLink.href = '#';
+  dlLink.setAttribute('download', entry.name);
+  dlLink.onclick = (e) => {
+    e.preventDefault();
+    downloadFileWithAuth(side, entry.path, entry.name).catch((err) =>
+      toast('Download failed: ' + err.message)
+    );
+  };
 
   const stage = $('previewStage');
   const modalEl = $('previewModal').querySelector('.modal');
-  if (window.NoBordersPlayer) window.NoBordersPlayer.destroy();
+  NoBordersPlayer.destroy();
   stage.innerHTML = '';
   stage.classList.remove('nbp-stage-active');
   if (modalEl) modalEl.classList.remove('nbp-modal-wide');
 
   const m = entry.mime || '';
-  const isMedia = window.NoBordersPlayer && window.NoBordersPlayer.isMediaName(entry.name, m);
+  const isMedia = NoBordersPlayer.isMediaName(entry.name, m);
   if (isMedia) {
     stage.classList.add('nbp-stage-active');
     if (modalEl) modalEl.classList.add('nbp-modal-wide');
     const entries = (state.panes[side] && state.panes[side].entries) || [];
-    const playable = entries.filter((it) => !it.is_dir && window.NoBordersPlayer.isMediaName(it.name, it.mime || ''));
+    const playable = entries.filter((it) => !it.is_dir && NoBordersPlayer.isMediaName(it.name, it.mime || ''));
     const activePeer = state.peers.find((p) => p.peer_id === state.selectedPeerId);
     const sourceLabel = side === 'mac' ? hostLabel() : (activePeer && activePeer.name) || 'Phone';
     const isSafari = /^((?!chrome|android).)*safari/i.test(navigator.userAgent);
+    const mediaSide = side === 'mac' ? 'mac' : 'peer';
+    const peerId = mediaSide === 'peer' ? state.selectedPeerId : '';
     const items = (playable.length ? playable : [entry]).map((it) => {
       const isMkv = /\.mkv$/i.test(it.name || '');
-      const directUrl = fileUrl(side, it.path, false);
-      const hlsUrl = isMkv ? fileHlsUrl(side, it.path) : '';
       return {
         name: it.name,
         mime: it.mime || guessMimeByName(it.name),
         source: sourceLabel,
-        url: isMkv && isSafari ? hlsUrl : directUrl,
-        fallbackUrl: isMkv ? hlsUrl : '',
-        downloadUrl: fileUrl(side, it.path, true),
         resumeKey: `${side}:${it.path}`,
+        resolveUrls: async () => {
+          const mtok = await api.mintMediaToken(mediaSide, peerId, it.path);
+          const directUrl = fileUrl(side, it.path, false, mtok);
+          const hlsUrl = isMkv ? fileHlsUrl(side, it.path, mtok) : '';
+          return {
+            url: isMkv && isSafari ? hlsUrl : directUrl,
+            fallbackUrl: isMkv ? hlsUrl : '',
+            downloadUrl: fileUrl(side, it.path, true, mtok),
+          };
+        },
+        onDownload: () => downloadFileWithAuth(side, it.path, it.name),
       };
     });
     const startIndex = Math.max(0, items.findIndex((it) => it.resumeKey === `${side}:${entry.path}`));
-    window.NoBordersPlayer.mount(stage, { items, startIndex });
+    NoBordersPlayer.mount(stage, { items, startIndex });
     openModalFrom('previewModal', triggerEl, 'modal_preview');
     return;
   }
 
   if (m.startsWith('image/')) {
     const img = document.createElement('img');
-    img.src = url;
     img.alt = entry.name;
     stage.appendChild(img);
+    fetchAuthBlobUrl(fileUrl(side, entry.path, false))
+      .then((blobUrl) => {
+        if (!img.isConnected) {
+          URL.revokeObjectURL(blobUrl);
+          return;
+        }
+        previewBlobUrls.push(blobUrl);
+        img.src = blobUrl;
+      })
+      .catch((err) => {
+        if (stage.isConnected) {
+          stage.innerHTML = `<div class="empty-state">Preview failed: ${escapeHtml(err.message)}</div>`;
+        }
+      });
   } else if (m === 'application/pdf') {
     const frame = document.createElement('iframe');
-    frame.src = url;
     stage.appendChild(frame);
+    fetchAuthBlobUrl(fileUrl(side, entry.path, false))
+      .then((blobUrl) => {
+        if (!frame.isConnected) {
+          URL.revokeObjectURL(blobUrl);
+          return;
+        }
+        previewBlobUrls.push(blobUrl);
+        frame.src = blobUrl;
+      })
+      .catch((err) => {
+        if (stage.isConnected) {
+          stage.innerHTML = `<div class="empty-state">Preview failed: ${escapeHtml(err.message)}</div>`;
+        }
+      });
   } else {
     stage.innerHTML = `<div class="empty-state">Preview not available for <code>${escapeHtml(m)}</code>.<br/><br/>Use Download to save locally.</div>`;
   }
@@ -530,7 +635,8 @@ export function openPreview(side, entry, triggerEl = null) {
 }
 
 export function closePreviewModal() {
-  if (window.NoBordersPlayer) window.NoBordersPlayer.destroy();
+  NoBordersPlayer.destroy();
+  revokePreviewBlobUrls();
   const stage = $('previewStage');
   const modalEl = $('previewModal').querySelector('.modal');
   stage.innerHTML = '';

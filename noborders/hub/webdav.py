@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import email.utils
 import hashlib
+import hmac
 import os
 import posixpath
 import time
 import urllib.parse
 import uuid
 import xml.etree.ElementTree as ET
+from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
@@ -85,6 +87,11 @@ class _LockEntry:
 class WebDAVBridge:
     """Exposes connected phone peers (and optional Mac roots) as Class-2 WebDAV shares."""
 
+    _LOCK_TTL_SECONDS = 3600.0
+    _MAX_LOCKS = 1024
+    _MAX_META_FILES = 512
+    _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
     def __init__(
         self,
         *,
@@ -94,6 +101,7 @@ class WebDAVBridge:
         prefix: str = "/webdav",
         stream_peer_range: Optional[Callable[..., Any]] = None,
         wait_for_peer: Optional[Callable[[str, float], Any]] = None,
+        auth_token: Optional[str] = None,
     ) -> None:
         self.mac_storage = mac_storage
         self.get_peer = get_peer
@@ -101,11 +109,42 @@ class WebDAVBridge:
         self.prefix = prefix.rstrip("/")
         self.stream_peer_range = stream_peer_range
         self.wait_for_peer = wait_for_peer
-        self._locks: dict[str, _LockEntry] = {}
-        self._meta_files: dict[str, bytes] = {}
+        self.auth_token = (auth_token or "").strip() or None
+        self._locks: OrderedDict[str, _LockEntry] = OrderedDict()
+        self._meta_files: OrderedDict[str, bytes] = OrderedDict()
         self._meta_mtimes: dict[str, float] = {}
         self._stat_cache: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
         self._stat_cache_ttl = 2.0
+
+    def _evict_stale_locks(self, now: Optional[float] = None) -> None:
+        cur = time.time() if now is None else now
+        cutoff = cur - self._LOCK_TTL_SECONDS
+        stale = [tok for tok, entry in self._locks.items() if entry.created_at <= cutoff]
+        for tok in stale:
+            self._locks.pop(tok, None)
+        while len(self._locks) >= self._MAX_LOCKS:
+            self._locks.popitem(last=False)
+
+    def _store_meta_file(self, key: str, blob: bytes) -> None:
+        if key in self._meta_files:
+            self._meta_files.move_to_end(key)
+        else:
+            while len(self._meta_files) >= self._MAX_META_FILES:
+                evicted_key, _ = self._meta_files.popitem(last=False)
+                self._meta_mtimes.pop(evicted_key, None)
+        self._meta_files[key] = blob
+        self._meta_mtimes[key] = time.time()
+
+    @classmethod
+    def _is_loopback_host_header(cls, host_hdr: str) -> bool:
+        clean = (host_hdr or "").strip()
+        if not clean:
+            return False
+        try:
+            hostname = urllib.parse.urlsplit(f"//{clean}").hostname
+        except ValueError:
+            return False
+        return bool(hostname and hostname.lower() in cls._LOOPBACK_HOSTS)
 
     def _invalidate_cache(self, device_id: str) -> None:
         if not self._stat_cache:
@@ -156,20 +195,26 @@ class WebDAVBridge:
     async def _fs_call(self, device_id: str, method: str, params: dict[str, Any]) -> Any:
         if device_id == "mac":
             if method == "fs.list":
-                return self.mac_storage.list_dir(params.get("path", ""))
+                return await asyncio.to_thread(self.mac_storage.list_dir, params.get("path", ""))
             if method == "fs.stat":
-                return self.mac_storage.stat(params.get("path", ""))
+                return await asyncio.to_thread(self.mac_storage.stat, params.get("path", ""))
             if method == "fs.mkdir":
-                return self.mac_storage.mkdir(params["path"], exist_ok=True)
+                return await asyncio.to_thread(self.mac_storage.mkdir, params["path"], True)
             if method == "fs.delete":
-                return self.mac_storage.delete(params["path"], to_trash=True)
+                return await asyncio.to_thread(self.mac_storage.delete, params["path"], True)
             if method == "fs.move":
-                return self.mac_storage.move(
-                    params["src"], params["dst"], overwrite=bool(params.get("overwrite", False))
+                return await asyncio.to_thread(
+                    self.mac_storage.move,
+                    params["src"],
+                    params["dst"],
+                    bool(params.get("overwrite", False)),
                 )
             if method == "fs.copy":
-                return self.mac_storage.copy(
-                    params["src"], params["dst"], overwrite=bool(params.get("overwrite", False))
+                return await asyncio.to_thread(
+                    self.mac_storage.copy,
+                    params["src"],
+                    params["dst"],
+                    bool(params.get("overwrite", False)),
                 )
             raise web.HTTPMethodNotAllowed(method, ["GET", "PUT", "PROPFIND"])
 
@@ -212,10 +257,13 @@ class WebDAVBridge:
         if end < start:
             return b""
         if device_id == "mac":
-            buf = bytearray()
-            for chunk in self.mac_storage.iter_file_range(vpath, start, end):
-                buf.extend(chunk)
-            return bytes(buf)
+            def _read_local_range() -> bytes:
+                buf = bytearray()
+                for chunk in self.mac_storage.iter_file_range(vpath, start, end):
+                    buf.extend(chunk)
+                return bytes(buf)
+
+            return await asyncio.to_thread(_read_local_range)
         peer = self.get_peer(device_id)
         if peer is None:
             raise web.HTTPNotFound(text=f"Device '{device_id}' is not connected")
@@ -272,7 +320,9 @@ class WebDAVBridge:
 
     async def _read_file(self, device_id: str, vpath: str) -> bytes:
         if device_id == "mac":
-            return self.mac_storage.read_bytes(vpath, max_bytes=512 * 1024 * 1024)
+            return await asyncio.to_thread(
+                self.mac_storage.read_bytes, vpath, 512 * 1024 * 1024
+            )
         peer = self.get_peer(device_id)
         if peer is None:
             raise web.HTTPNotFound(text=f"Device '{device_id}' is not connected")
@@ -285,7 +335,7 @@ class WebDAVBridge:
 
     async def _write_file(self, device_id: str, vpath: str, data: bytes) -> None:
         if device_id == "mac":
-            self.mac_storage.write_bytes_atomic(vpath, data)
+            await asyncio.to_thread(self.mac_storage.write_bytes_atomic, vpath, data)
             return
         peer = self.get_peer(device_id)
         if peer is None:
@@ -350,6 +400,19 @@ class WebDAVBridge:
         )
 
     async def handle(self, request: web.Request) -> web.StreamResponse:
+        if request.headers.get("Origin"):
+            raise web.HTTPForbidden(text="Cross-origin WebDAV requests are forbidden")
+        if not self._is_loopback_host_header(request.headers.get("Host", "")):
+            raise web.HTTPForbidden(text="WebDAV requires a loopback Host header")
+        if self.auth_token is not None:
+            auth_hdr = request.headers.get("Authorization", "")
+            tok = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
+            if not tok or not hmac.compare_digest(tok, self.auth_token):
+                raise web.HTTPUnauthorized(
+                    text="WebDAV authentication required",
+                    headers={"WWW-Authenticate": 'Bearer realm="NoBordersWebDAV"'},
+                )
+
         method = request.method.upper()
         if method == "OPTIONS":
             return web.Response(
@@ -396,8 +459,7 @@ class WebDAVBridge:
             if method == "PUT":
                 blob = await request.read()
                 existed = key in self._meta_files
-                self._meta_files[key] = blob
-                self._meta_mtimes[key] = time.time()
+                self._store_meta_file(key, blob)
                 return web.Response(status=204 if existed else 201)
             if method == "DELETE":
                 self._meta_files.pop(key, None)
@@ -488,9 +550,13 @@ class WebDAVBridge:
             return web.Response(status=207, body=body, content_type="application/xml", charset="utf-8")
 
         if not vpath:
-            if device_id != "mac" and self.get_peer(device_id) is None:
-                raise web.HTTPNotFound(text=f"Device '{device_id}' is not connected")
-            dev_name = "Mac Storage" if device_id == "mac" else self.get_peer(device_id).name
+            if device_id == "mac":
+                dev_name = "Mac Storage"
+            else:
+                peer = self.get_peer(device_id)
+                if peer is None:
+                    raise web.HTTPNotFound(text=f"Device '{device_id}' is not connected")
+                dev_name = peer.name
             listing = await self._fs_call(device_id, "fs.list", {"path": ""})
             entries = listing.get("entries", [])
             free_sum = sum(
@@ -692,12 +758,14 @@ class WebDAVBridge:
         return web.Response(status=204 if existed else 201)
 
     def _handle_lock(self, request: web.Request) -> web.Response:
+        now = time.time()
+        self._evict_stale_locks(now)
         token = f"opaquelocktoken:{uuid.uuid4()}"
         self._locks[token] = _LockEntry(
             token=token,
             path=request.path,
             owner="Finder",
-            created_at=time.time(),
+            created_at=now,
         )
         ET.register_namespace("D", "DAV:")
         prop = ET.Element("{DAV:}prop")

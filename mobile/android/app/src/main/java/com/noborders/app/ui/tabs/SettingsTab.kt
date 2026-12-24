@@ -1,6 +1,15 @@
 package com.noborders.app.ui.tabs
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.widget.Toast
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -20,11 +29,14 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -33,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.noborders.app.network.AppUpdateState
 import com.noborders.app.network.HybridConnectionManager
+import com.noborders.app.ui.components.AnimatedCheckDraw
 import com.noborders.app.ui.components.NbBorder
 import com.noborders.app.ui.components.NbBrown
 import com.noborders.app.ui.components.NbBrownSoft
@@ -40,9 +53,11 @@ import com.noborders.app.ui.components.NbDanger
 import com.noborders.app.ui.components.NbInk
 import com.noborders.app.ui.components.NbMuted
 import com.noborders.app.ui.components.NbObsidian
+import com.noborders.app.ui.components.NbOk
 import com.noborders.app.ui.components.NbWhite
 import com.noborders.app.ui.components.SettingsCard
 import com.noborders.app.ui.components.openAppBatteryDetails
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -64,6 +79,17 @@ fun SettingsTab(
     val recentItems = remember(recentTick) { manager.getRecentOptions() }
     var nameDraft by remember { mutableStateOf(manager.getDeviceName()) }
     val defaultPol = remember(recentTick) { manager.getDefaultAccessPolicy() }
+    var copyingDebug by remember { mutableStateOf(false) }
+    var debugCopied by remember { mutableStateOf(false) }
+    var debugCopiedSeq by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(debugCopiedSeq) {
+        if (debugCopiedSeq > 0) {
+            debugCopied = true
+            delay(1600L)
+            debugCopied = false
+        }
+    }
 
     Column(
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -198,6 +224,65 @@ fun SettingsTab(
                 colors = ButtonDefaults.buttonColors(containerColor = NbObsidian, contentColor = NbWhite),
                 modifier = Modifier.fillMaxWidth()
             ) { Text(if (updateState.checking) "Checking…" else "Check for Updates") }
+        }
+
+        SettingsCard {
+            Text("Diagnostics & About", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = NbInk)
+            Text(
+                "NoBorders v${updateState.currentVersion} (${updateState.currentVersionCode}) · Copies redacted device, transport, and permission details without tokens or keys.",
+                fontSize = 12.sp,
+                color = NbMuted
+            )
+            val copyBg by animateColorAsState(
+                targetValue = if (debugCopied) NbOk else NbObsidian,
+                animationSpec = tween(180),
+                label = "debugCopyBg"
+            )
+            Button(
+                onClick = {
+                    if (copyingDebug) return@Button
+                    copyingDebug = true
+                    scope.launch {
+                        try {
+                            val bundle = manager.buildRedactedDebugInfo(
+                                hasAllFilesPerm = hasPerm,
+                                batteryOk = batteryOk,
+                                notifOk = notifOk,
+                                cameraOk = cameraOk
+                            )
+                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("NoBorders Debug Info", bundle))
+                            debugCopiedSeq++
+                        } catch (_: Exception) {
+                            Toast.makeText(ctx, "Could not copy debug info", Toast.LENGTH_SHORT).show()
+                        } finally {
+                            copyingDebug = false
+                        }
+                    }
+                },
+                enabled = !copyingDebug,
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = copyBg, contentColor = NbWhite),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                AnimatedContent(
+                    targetState = Triple(copyingDebug, debugCopied, Unit),
+                    transitionSpec = { fadeIn(tween(150)).togetherWith(fadeOut(tween(120))) },
+                    label = "debugCopyContent"
+                ) { (isCopying, isCopied, _) ->
+                    when {
+                        isCopying -> Text("Gathering Debug Info…")
+                        isCopied -> Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            AnimatedCheckDraw(color = NbWhite, progress = 1f)
+                            Text("Copied Debug Info")
+                        }
+                        else -> Text("Copy Debug Info")
+                    }
+                }
+            }
         }
         Spacer(Modifier.height(6.dp))
     }

@@ -128,6 +128,7 @@ class MacConfig:
     webdav_host: str = "127.0.0.1"
     relay_url: Optional[str] = None
     public_relay_url: Optional[str] = None
+    relay_auth_token: Optional[str] = None
     device_name: str = field(default_factory=lambda: socket.gethostname().removesuffix(".local"))
     state_dir: Path = field(default_factory=default_state_dir)
     roots: list[RootSpec] = field(default_factory=default_mac_roots)
@@ -137,7 +138,7 @@ class MacConfig:
     finder_drives_dir: Path = field(default_factory=lambda: Path.home() / "NoBorders Drives")
     enable_clipboard_sync: bool = True
     enable_bonjour: bool = True
-    allow_permanent_delete: bool = True
+    allow_permanent_delete: bool = False
 
 
 @dataclass
@@ -146,6 +147,7 @@ class RelayConfig:
     port: int = 8787
     state_dir: Path = field(default_factory=lambda: default_state_dir() / "relay")
     public_base_url: Optional[str] = None
+    auth_token: Optional[str] = None
 
 
 @dataclass

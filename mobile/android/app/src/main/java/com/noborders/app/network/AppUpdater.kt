@@ -143,10 +143,21 @@ internal class AppUpdater(
             installedDigests: Set<String>,
             candidateDigests: Set<String>
         ): Boolean {
-            if (installedDigests.isEmpty() || candidateDigests.isEmpty()) return true
-            val normInstalled = installedDigests.map { it.trim().replace(":", "").lowercase(Locale.ROOT) }.toSet()
-            val normCandidate = candidateDigests.map { it.trim().replace(":", "").lowercase(Locale.ROOT) }.toSet()
+            val normInstalled = installedDigests
+                .map { it.trim().replace(":", "").lowercase(Locale.ROOT) }
+                .filter { it.isNotEmpty() }
+                .toSet()
+            val normCandidate = candidateDigests
+                .map { it.trim().replace(":", "").lowercase(Locale.ROOT) }
+                .filter { it.isNotEmpty() }
+                .toSet()
+            if (normInstalled.isEmpty() || normCandidate.isEmpty()) return false
             return normInstalled.intersect(normCandidate).isNotEmpty()
+        }
+
+        internal fun isValidSha256Hex(sha256: String?): Boolean {
+            val clean = sha256?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            return clean.length == 64 && clean.all { it in '0'..'9' || it in 'a'..'f' }
         }
 
         internal fun shouldSurfaceUpdateDialog(
@@ -186,7 +197,7 @@ internal class AppUpdater(
                 ?.removePrefix("v")
                 ?.removePrefix("V")
                 ?.takeIf { it.isNotBlank() }
-                ?: "0.5.2"
+                ?: "0.6.0"
             val verCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 info.longVersionCode
             } else {
@@ -195,7 +206,7 @@ internal class AppUpdater(
             }
             verName to verCode
         } catch (_: Exception) {
-            "0.5.2" to 502L
+            "0.6.0" to 600L
         }
     }
 
@@ -587,7 +598,7 @@ internal class AppUpdater(
                     prev.latestVersion == parsed.latestVersion
                 if (sameTarget && cachedApk.isFile && cachedApk.length() > 0L) {
                     val expectedSha = parsed.sha256
-                    val shaMatches = expectedSha.isNullOrBlank() ||
+                    val shaMatches = isValidSha256Hex(expectedSha) &&
                         fileSha256Hex(cachedApk)?.equals(expectedSha, ignoreCase = true) == true
                     if (shaMatches) {
                         readyPath = cachedApk.absolutePath
@@ -652,10 +663,20 @@ internal class AppUpdater(
         if (current.downloading) return@withContext
 
         val existingReady = current.readyApkPath?.let(::File)?.takeIf { it.isFile && it.length() > 0L }
+        val expectedSha = current.sha256?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (!isValidSha256Hex(expectedSha)) {
+            existingReady?.delete()
+            _updateState.value = _updateState.value.copy(
+                downloading = false,
+                progress = 0f,
+                readyApkPath = null,
+                errorMessage = "Missing or invalid APK SHA-256 verification digest"
+            )
+            return@withContext
+        }
+
         if (existingReady != null) {
-            val expectedSha = current.sha256?.trim()?.lowercase(Locale.ROOT).orEmpty()
-            val shaValid = expectedSha.isEmpty() ||
-                fileSha256Hex(existingReady)?.equals(expectedSha, ignoreCase = true) == true
+            val shaValid = fileSha256Hex(existingReady)?.equals(expectedSha, ignoreCase = true) == true
             if (shaValid) {
                 val weakAct = WeakReference(activityContext)
                 withContext(Dispatchers.Main) {
@@ -745,13 +766,10 @@ internal class AppUpdater(
                 }
             }
 
-            val expectedSha = current.sha256?.trim()?.lowercase(Locale.ROOT).orEmpty()
-            if (expectedSha.isNotEmpty()) {
-                val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
-                if (!actualSha.equals(expectedSha, ignoreCase = true)) {
-                    partFile.delete()
-                    throw IllegalStateException("APK SHA-256 verification failed")
-                }
+            val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+            if (!actualSha.equals(expectedSha, ignoreCase = true)) {
+                partFile.delete()
+                throw IllegalStateException("APK SHA-256 verification failed")
             }
 
             if (finalFile.exists()) finalFile.delete()
@@ -831,7 +849,7 @@ internal class AppUpdater(
                 extractCertDigests(installedInfo),
                 extractCertDigests(archiveInfo)
             )
-        }.getOrDefault(true)
+        }.getOrDefault(false)
     }
 
     fun installDownloadedApk(context: Context) {

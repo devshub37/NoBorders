@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import ctypes
+import functools
 import io
 import mimetypes
 import os
@@ -200,6 +201,7 @@ class LocalStorageProvider:
         )
 
     @staticmethod
+    @functools.lru_cache(maxsize=1)
     def _has_video_thumbnailer() -> bool:
         return bool(
             shutil.which("ffmpeg")

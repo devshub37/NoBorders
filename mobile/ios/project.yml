@@ -18,3 +18,22 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         PRODUCT_BUNDLE_IDENTIFIER: com.noborders.ios
         SWIFT_VERSION: "5.9"
+      configs:
+        Debug:
+          ENABLE_TESTABILITY: YES
+    scheme:
+      testTargets:
+        - NoBordersTests
+  NoBordersTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: NoBordersTests
+    dependencies:
+      - target: NoBorders
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.noborders.ios.tests
+        SWIFT_VERSION: "5.9"
+        BUNDLE_LOADER: "$(TEST_HOST)"

@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
+import hmac
 import json
+import logging
 import os
 import re
 import secrets
@@ -18,6 +21,67 @@ from aiohttp import web
 
 from ..core.config import RelayConfig
 from ..core.crypto import verify_p256
+from ..core.ratelimit import SlidingWindowRateLimiter
+
+logger = logging.getLogger(__name__)
+
+FRAME_HTTP_REQ_CHUNK = 0x01
+FRAME_HTTP_RES_CHUNK = 0x02
+
+MAX_PENDING_HTTP_STREAM_QUEUE = 64
+MAX_PENDING_HTTP_STREAMS_PER_MAC = 128
+MAX_PENDING_HTTP_STREAMS_TOTAL = 512
+
+_ROOT_SCRIPT = """
+    document.getElementById('f').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const id = document.getElementById('macId').value.trim();
+      const err = document.getElementById('err');
+      err.textContent = '';
+      if (!id) return;
+      const r = await fetch('/api/relay/mac/' + encodeURIComponent(id) + '/online');
+      const d = await r.json();
+      if (!d.online) {
+        err.textContent = 'That device is not connected to this relay right now.';
+        return;
+      }
+      location.href = '/r/' + encodeURIComponent(id) + '/';
+    });
+  """
+_ROOT_SCRIPT_HASH = base64.b64encode(
+    hashlib.sha256(_ROOT_SCRIPT.encode("utf-8")).digest()
+).decode("ascii")
+_RELAY_CSP = (
+    "default-src 'self'; "
+    f"script-src 'self' 'sha256-{_ROOT_SCRIPT_HASH}'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; "
+    "connect-src 'self'; "
+    "frame-ancestors 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'"
+)
+
+
+def encode_http_chunk_frame(kind: int, req_id: str, payload: bytes) -> bytes:
+    """Encode a binary bulk HTTP chunk frame (`kind | req_id_len | req_id | payload`)."""
+    req_id_bytes = req_id.encode("utf-8")
+    if not (1 <= len(req_id_bytes) <= 64):
+        raise ValueError(f"Invalid req_id length: {len(req_id_bytes)}")
+    return bytes([kind, len(req_id_bytes)]) + req_id_bytes + payload
+
+
+def decode_http_chunk_frame(data: bytes) -> tuple[int, str, bytes]:
+    """Decode a binary bulk HTTP chunk frame into `(kind, req_id, payload)`."""
+    if len(data) < 3:
+        raise ValueError("Binary relay frame too short")
+    kind = data[0]
+    req_id_len = data[1]
+    if req_id_len < 1 or req_id_len > 64 or len(data) < 2 + req_id_len:
+        raise ValueError("Invalid binary relay frame header")
+    req_id = data[2 : 2 + req_id_len].decode("utf-8")
+    payload = data[2 + req_id_len :]
+    return kind, req_id, payload
 
 
 @dataclass
@@ -33,6 +97,10 @@ class RegisteredMac:
         async with self.send_lock:
             await self.ws.send_str(json.dumps(obj, separators=(",", ":"), ensure_ascii=False))
 
+    async def send_bytes(self, data: bytes) -> None:
+        async with self.send_lock:
+            await self.ws.send_bytes(data)
+
 
 class RelayServer:
     """Routes E2EE peer RPC streams and tunneled Web UI requests across different networks."""
@@ -42,10 +110,22 @@ class RelayServer:
         self.macs: dict[str, RegisteredMac] = {}
         self.peer_sockets: dict[str, tuple[str, web.WebSocketResponse]] = {}
         self.browser_sockets: dict[str, tuple[str, web.WebSocketResponse]] = {}
-        self.pending_http: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self.pending_http_streams: dict[str, asyncio.Queue[dict[str, Any]]] = {}
+        self._pending_stream_macs: dict[str, str] = {}
         self.pending_pair: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self.pinned_mac_keys: dict[str, str] = self._load_pinned_mac_keys()
+        self.pair_rate_limiter = SlidingWindowRateLimiter(
+            max_requests=20,
+            window_seconds=60.0,
+            max_keys=4096,
+            global_max_requests=100,
+        )
+        self.peer_ws_rate_limiter = SlidingWindowRateLimiter(
+            max_requests=30,
+            window_seconds=60.0,
+            max_keys=4096,
+            global_max_requests=200,
+        )
 
         self.app = self._build_app()
         self._runner: Optional[web.AppRunner] = None
@@ -54,6 +134,7 @@ class RelayServer:
 
     def _build_app(self) -> web.Application:
         app = web.Application(client_max_size=0)
+        app.on_response_prepare.append(self._on_response_prepare)
         app.router.add_get("/", self.handle_root)
         app.router.add_get("/api/relay/health", self.handle_health)
         app.router.add_get("/api/relay/mac/{mac_id}/online", self.handle_mac_online)
@@ -63,6 +144,21 @@ class RelayServer:
         app.router.add_route("*", "/r/{mac_id}", self.handle_redirect_slash)
         app.router.add_route("*", "/r/{mac_id}/{tail:.*}", self.handle_tunnel_route)
         return app
+
+    async def _on_response_prepare(
+        self,
+        request: web.Request,
+        response: web.StreamResponse,
+    ) -> None:
+        path = request.path
+        if path == "/" or path.startswith("/api/relay/"):
+            response.headers.setdefault("X-Content-Type-Options", "nosniff")
+            response.headers.setdefault("X-Frame-Options", "DENY")
+            response.headers.setdefault("Content-Security-Policy", _RELAY_CSP)
+
+    @staticmethod
+    def _client_ip(request: web.Request) -> str:
+        return (request.remote or "unknown").strip() or "unknown"
 
     async def start(self) -> None:
         self._runner = web.AppRunner(self.app)
@@ -74,9 +170,11 @@ class RelayServer:
             self.bound_port = srv.sockets[0].getsockname()[1]
 
     async def stop(self) -> None:
-        for fut in list(self.pending_http.values()):
-            if not fut.done():
-                fut.cancel()
+        for req_id, q in list(self.pending_http_streams.items()):
+            try:
+                q.put_nowait({"type": "http_res_error", "req_id": req_id, "error": "relay_stopping"})
+            except asyncio.QueueFull:
+                pass
         for fut in list(self.pending_pair.values()):
             if not fut.done():
                 fut.cancel()
@@ -110,7 +208,21 @@ class RelayServer:
         )
 
     async def handle_relay_pair(self, request: web.Request) -> web.Response:
-        body = await request.json()
+        allowed, retry_after = self.pair_rate_limiter.allow(self._client_ip(request))
+        if not allowed:
+            return web.json_response(
+                {"error": "rate_limited", "message": "Too many pairing attempts; try again later"},
+                status=429,
+                headers={"Retry-After": str(retry_after)},
+            )
+        try:
+            body = await request.json()
+        except Exception as exc:
+            logger.debug("Invalid JSON on /api/relay/pair from %s: %s", request.remote, exc)
+            return web.json_response({"error": "invalid_json", "message": "Invalid JSON body"}, status=400)
+        if not isinstance(body, dict):
+            return web.json_response({"error": "invalid_json", "message": "JSON object required"}, status=400)
+
         mac_id = (body.get("mac_id") or "").strip()
         mac = self.macs.get(mac_id)
         if mac is None or mac.ws.closed:
@@ -134,6 +246,8 @@ class RelayServer:
                     "device_model": body.get("device_model"),
                     "client_type": body.get("client_type"),
                     "device_fingerprint": body.get("device_fingerprint"),
+                    "pop_sig_b64": body.get("pop_sig_b64"),
+                    "pop_ts": body.get("pop_ts"),
                     "remote_ip": request.remote,
                 }
             )
@@ -156,8 +270,8 @@ class RelayServer:
                 raw = json.loads(path.read_text(encoding="utf-8"))
                 if isinstance(raw, dict):
                     return {str(k): str(v) for k, v in raw.items() if k and v}
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to load pinned relay host keys: %s", exc)
         return {}
 
     def _save_pinned_mac_keys(self) -> None:
@@ -166,14 +280,51 @@ class RelayServer:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(self.pinned_mac_keys, indent=2), encoding="utf-8")
             os.chmod(path, 0o600)
-        except Exception:
+        except Exception as exc:
+            logger.warning("Failed to persist pinned relay host keys: %s", exc)
+
+    async def _enqueue_http_stream_event(self, req_id: str, item: dict[str, Any]) -> None:
+        q = self.pending_http_streams.get(req_id)
+        if q is None:
+            return
+        try:
+            q.put_nowait(item)
+            return
+        except asyncio.QueueFull:
             pass
+        try:
+            await asyncio.wait_for(q.put(item), timeout=5.0)
+        except asyncio.TimeoutError:
+            logger.warning("Aborting stalled HTTP relay stream req_id=%s due to backpressure", req_id)
+            self.pending_http_streams.pop(req_id, None)
+            self._pending_stream_macs.pop(req_id, None)
+            while not q.empty():
+                try:
+                    q.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+            try:
+                q.put_nowait({"type": "http_res_error", "req_id": req_id, "error": "stream_backpressure"})
+            except asyncio.QueueFull:
+                pass
 
     async def handle_mac_ws(self, request: web.Request) -> web.WebSocketResponse:
+        expected_auth_token = (self.config.auth_token or "").strip()
+        header_token = ""
+        auth_hdr = request.headers.get("Authorization", "")
+        if auth_hdr.lower().startswith("bearer "):
+            header_token = auth_hdr[7:].strip()
+
         ws = web.WebSocketResponse(max_msg_size=64 * 1024 * 1024, heartbeat=20.0)
         await ws.prepare(request)
 
+        if expected_auth_token and header_token and not hmac.compare_digest(header_token, expected_auth_token):
+            logger.warning("Rejected /ws/relay connection from %s: invalid bearer auth", request.remote)
+            await ws.close(code=4001, message=b"Relay auth failed")
+            return ws
+
         registered: Optional[RegisteredMac] = None
+        mac_id = ""
         try:
             nonce = secrets.token_urlsafe(24)
             await ws.send_str(json.dumps({"type": "relay_challenge", "nonce": nonce}))
@@ -185,6 +336,20 @@ class RelayServer:
             mac_id = str(reg.get("device_id") or "").strip()
             pub_b64 = str(reg.get("ecdh_public_b64") or "").strip()
             sig_b64 = str(reg.get("sig_b64") or "").strip()
+
+            if expected_auth_token:
+                msg_token = str(reg.get("auth_token") or "").strip()
+                if msg_token and not hmac.compare_digest(msg_token, expected_auth_token):
+                    logger.warning("Rejected mac_register for %s: invalid auth_token", mac_id or "unknown")
+                    await ws.close(code=4001, message=b"Relay auth failed")
+                    return ws
+                header_ok = bool(header_token) and hmac.compare_digest(header_token, expected_auth_token)
+                msg_ok = bool(msg_token) and hmac.compare_digest(msg_token, expected_auth_token)
+                if not (header_ok or msg_ok):
+                    logger.warning("Rejected mac_register for %s: missing relay auth token", mac_id or "unknown")
+                    await ws.close(code=4001, message=b"Relay auth failed")
+                    return ws
+
             try:
                 ts = int(reg.get("ts") or 0)
             except (TypeError, ValueError):
@@ -222,8 +387,24 @@ class RelayServer:
                 ws=ws,
             )
             self.macs[mac_id] = registered
+            logger.info("Mac Hub registered on relay: device_id=%s", mac_id)
 
             async for msg in ws:
+                if msg.type == web.WSMsgType.BINARY:
+                    try:
+                        kind, req_id, payload = decode_http_chunk_frame(msg.data)
+                    except ValueError as exc:
+                        logger.warning("Ignoring malformed binary relay frame from %s: %s", mac_id, exc)
+                        continue
+                    if kind == FRAME_HTTP_RES_CHUNK:
+                        await self._enqueue_http_stream_event(
+                            req_id,
+                            {"type": "http_res_chunk", "req_id": req_id, "chunk_bytes": payload},
+                        )
+                    else:
+                        logger.debug("Ignoring unknown binary frame kind=%s from %s", kind, mac_id)
+                    continue
+
                 if msg.type != web.WSMsgType.TEXT:
                     if msg.type in (web.WSMsgType.CLOSE, web.WSMsgType.ERROR):
                         break
@@ -243,17 +424,10 @@ class RelayServer:
                     if target is not None and not target[1].closed:
                         await target[1].close()
 
-                elif mtype == "http_res":
-                    req_id = data.get("req_id")
-                    fut = self.pending_http.get(req_id)
-                    if fut and not fut.done():
-                        fut.set_result(data)
-
                 elif mtype in {"http_res_start", "http_res_chunk", "http_res_end"}:
                     req_id = data.get("req_id")
-                    q = self.pending_http_streams.get(req_id)
-                    if q is not None:
-                        await q.put(data)
+                    if req_id:
+                        await self._enqueue_http_stream_event(req_id, data)
 
                 elif mtype == "pair_lookup_res":
                     req_id = data.get("req_id")
@@ -273,11 +447,14 @@ class RelayServer:
                     if btgt is not None and not btgt[1].closed:
                         await btgt[1].close()
 
-        except Exception:
-            pass
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("Relay /ws/relay loop ended with error for %s: %s", mac_id or "unregistered", exc)
         finally:
             if registered is not None and self.macs.get(registered.device_id) is registered:
                 del self.macs[registered.device_id]
+                logger.info("Mac Hub disconnected from relay: device_id=%s", registered.device_id)
                 for sid, (mid, pws) in list(self.peer_sockets.items()):
                     if mid == registered.device_id:
                         self.peer_sockets.pop(sid, None)
@@ -286,9 +463,25 @@ class RelayServer:
                     if mid == registered.device_id:
                         self.browser_sockets.pop(sid, None)
                         await bws.close()
+                for req_id, mid in list(self._pending_stream_macs.items()):
+                    if mid == registered.device_id:
+                        q = self.pending_http_streams.get(req_id)
+                        if q is not None:
+                            try:
+                                q.put_nowait({"type": "http_res_error", "req_id": req_id, "error": "mac_disconnected"})
+                            except asyncio.QueueFull:
+                                pass
         return ws
 
-    async def handle_peer_ws(self, request: web.Request) -> web.WebSocketResponse:
+    async def handle_peer_ws(self, request: web.Request) -> web.StreamResponse:
+        allowed, retry_after = self.peer_ws_rate_limiter.allow(self._client_ip(request))
+        if not allowed:
+            return web.json_response(
+                {"error": "rate_limited", "message": "Too many peer WebSocket connections"},
+                status=429,
+                headers={"Retry-After": str(retry_after)},
+            )
+
         mac_id = request.match_info["mac_id"]
         mac = self.macs.get(mac_id)
         ws = web.WebSocketResponse(max_msg_size=16 * 1024 * 1024, heartbeat=20.0)
@@ -316,15 +509,17 @@ class RelayServer:
                     )
                 elif msg.type in (web.WSMsgType.CLOSE, web.WSMsgType.ERROR):
                     break
-        except Exception:
-            pass
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("Relay peer WS session=%s ended with error: %s", session_id, exc)
         finally:
             self.peer_sockets.pop(session_id, None)
             if not mac.ws.closed:
                 try:
                     await mac.send_json({"type": "peer_close", "session_id": session_id})
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Failed to notify Mac of peer_close session=%s: %s", session_id, exc)
         return ws
 
     async def handle_redirect_slash(self, request: web.Request) -> web.Response:
@@ -374,18 +569,37 @@ class RelayServer:
                         )
                     elif msg.type in (web.WSMsgType.CLOSE, web.WSMsgType.ERROR):
                         break
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.debug("Relay browser WS session=%s ended with error: %s", sid, exc)
             finally:
                 self.browser_sockets.pop(sid, None)
                 if not mac.ws.closed:
                     try:
                         await mac.send_json({"type": "browser_ws_close", "session_id": sid})
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.debug("Failed to notify Mac of browser_ws_close session=%s: %s", sid, exc)
             return ws
 
+        if len(self.pending_http_streams) >= MAX_PENDING_HTTP_STREAMS_TOTAL:
+            return web.json_response(
+                {"error": "relay_overloaded", "message": "Too many active tunneled requests"},
+                status=503,
+                headers={"Retry-After": "1"},
+            )
+        mac_stream_count = sum(1 for mid in self._pending_stream_macs.values() if mid == mac_id)
+        if mac_stream_count >= MAX_PENDING_HTTP_STREAMS_PER_MAC:
+            return web.json_response(
+                {"error": "too_many_requests", "message": "Too many concurrent requests for device"},
+                status=503,
+                headers={"Retry-After": "1"},
+            )
+
         req_id = uuid.uuid4().hex[:14]
-        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=MAX_PENDING_HTTP_STREAM_QUEUE)
         self.pending_http_streams[req_id] = queue
+        self._pending_stream_macs[req_id] = mac_id
         try:
             req_headers = dict(request.headers)
             content_len = request.content_length
@@ -401,13 +615,7 @@ class RelayServer:
                     }
                 )
                 async for chunk in request.content.iter_chunked(524288):
-                    await mac.send_json(
-                        {
-                            "type": "http_req_chunk",
-                            "req_id": req_id,
-                            "chunk_b64": base64.b64encode(chunk).decode("ascii"),
-                        }
-                    )
+                    await mac.send_bytes(encode_http_chunk_frame(FRAME_HTTP_REQ_CHUNK, req_id, chunk))
                 await mac.send_json({"type": "http_req_end", "req_id": req_id})
             else:
                 body = await request.read()
@@ -422,6 +630,11 @@ class RelayServer:
                     }
                 )
             start_msg = await asyncio.wait_for(queue.get(), timeout=120.0)
+            if start_msg.get("type") == "http_res_error":
+                return web.json_response(
+                    {"error": "bad_gateway", "message": start_msg.get("error", "Upstream error")},
+                    status=502,
+                )
             headers = dict(start_msg.get("headers") or {})
             headers.pop("Transfer-Encoding", None)
             headers.pop("transfer-encoding", None)
@@ -432,11 +645,14 @@ class RelayServer:
             await resp.prepare(request)
             while True:
                 item = await asyncio.wait_for(queue.get(), timeout=120.0)
-                if item.get("type") == "http_res_chunk":
-                    chunk = base64.b64decode((item.get("chunk_b64") or "").encode("ascii"))
+                itype = item.get("type")
+                if itype == "http_res_chunk":
+                    chunk = item.get("chunk_bytes")
+                    if chunk is None:
+                        chunk = base64.b64decode((item.get("chunk_b64") or "").encode("ascii"))
                     if chunk:
                         await resp.write(chunk)
-                elif item.get("type") == "http_res_end":
+                elif itype in {"http_res_end", "http_res_error"}:
                     break
             await resp.write_eof()
             return resp
@@ -444,32 +660,33 @@ class RelayServer:
             return web.json_response({"error": "gateway_timeout"}, status=504)
         finally:
             self.pending_http_streams.pop(req_id, None)
+            self._pending_stream_macs.pop(req_id, None)
 
     async def handle_root(self, request: web.Request) -> web.Response:
-        html = """<!doctype html>
+        html = f"""<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>NoBorders Relay</title>
   <style>
-    :root { color-scheme: light; }
-    body { margin:0; font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
-      background:#F8F5F0; color:#14110E; display:grid; place-items:center; min-height:100vh; padding:20px; }
-    .card { width:100%; max-width:420px; background:#FFFFFF; border:1px solid #E4DDD3;
-      border-radius:16px; padding:26px; box-shadow:0 18px 48px rgba(17,15,13,.08); }
-    .brand { display:inline-block; font-size:11px; font-weight:700; letter-spacing:.08em; text-transform:uppercase;
-      color:#7D4E2D; background:rgba(125,78,45,.1); border-radius:999px; padding:4px 10px; margin-bottom:10px; }
-    h1 { margin:0 0 8px; font-size:21px; color:#110F0D; }
-    p { margin:0 0 18px; color:#6F6256; font-size:14px; line-height:1.5; }
-    label { display:block; font-size:12px; font-weight:600; color:#6F6256; margin-bottom:6px; }
-    input { width:100%; box-sizing:border-box; padding:11px 12px; border-radius:10px;
-      border:1px solid #CFC4B4; background:#F8F5F0; color:#14110E; font-size:15px; margin-bottom:14px; }
-    input:focus { outline:none; border-color:#7D4E2D; background:#FFFFFF; }
-    button { width:100%; padding:12px; border:0; border-radius:10px; background:#110F0D;
-      color:#FFFFFF; font-weight:700; font-size:15px; cursor:pointer; }
-    button:hover { background:#7D4E2D; }
-    .err { color:#9B2C2C; font-size:13px; margin-top:10px; min-height:18px; }
+    :root {{ color-scheme: light; }}
+    body {{ margin:0; font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+      background:#F8F5F0; color:#14110E; display:grid; place-items:center; min-height:100vh; padding:20px; }}
+    .card {{ width:100%; max-width:420px; background:#FFFFFF; border:1px solid #E4DDD3;
+      border-radius:16px; padding:26px; box-shadow:0 18px 48px rgba(17,15,13,.08); }}
+    .brand {{ display:inline-block; font-size:11px; font-weight:700; letter-spacing:.08em; text-transform:uppercase;
+      color:#7D4E2D; background:rgba(125,78,45,.1); border-radius:999px; padding:4px 10px; margin-bottom:10px; }}
+    h1 {{ margin:0 0 8px; font-size:21px; color:#110F0D; }}
+    p {{ margin:0 0 18px; color:#6F6256; font-size:14px; line-height:1.5; }}
+    label {{ display:block; font-size:12px; font-weight:600; color:#6F6256; margin-bottom:6px; }}
+    input {{ width:100%; box-sizing:border-box; padding:11px 12px; border-radius:10px;
+      border:1px solid #CFC4B4; background:#F8F5F0; color:#14110E; font-size:15px; margin-bottom:14px; }}
+    input:focus {{ outline:none; border-color:#7D4E2D; background:#FFFFFF; }}
+    button {{ width:100%; padding:12px; border:0; border-radius:10px; background:#110F0D;
+      color:#FFFFFF; font-weight:700; font-size:15px; cursor:pointer; }}
+    button:hover {{ background:#7D4E2D; }}
+    .err {{ color:#9B2C2C; font-size:13px; margin-top:10px; min-height:18px; }}
   </style>
 </head>
 <body>
@@ -484,22 +701,7 @@ class RelayServer:
       <div class="err" id="err"></div>
     </form>
   </div>
-  <script>
-    document.getElementById('f').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const id = document.getElementById('macId').value.trim();
-      const err = document.getElementById('err');
-      err.textContent = '';
-      if (!id) return;
-      const r = await fetch('/api/relay/mac/' + encodeURIComponent(id) + '/online');
-      const d = await r.json();
-      if (!d.online) {
-        err.textContent = 'That device is not connected to this relay right now.';
-        return;
-      }
-      location.href = '/r/' + encodeURIComponent(id) + '/';
-    });
-  </script>
+  <script>{_ROOT_SCRIPT}</script>
 </body>
 </html>"""
         return web.Response(text=html, content_type="text/html")

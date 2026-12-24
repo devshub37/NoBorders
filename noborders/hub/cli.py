@@ -25,6 +25,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--no-auto-mount", action="store_true", help="Do not auto-mount linked phones in macOS Finder or Windows Explorer")
     p.add_argument("--relay", default=None, help="Relay WebSocket/HTTP URL (e.g. wss://relay.example.com)")
     p.add_argument("--public-relay", default=None, help="Public relay URL advertised in QR codes")
+    p.add_argument(
+        "--relay-auth-token",
+        default=os.environ.get("NOBORDERS_RELAY_AUTH_TOKEN") or None,
+        help="Optional shared bearer token for authenticating with the Relay server",
+    )
     p.add_argument("--name", default=None, help="Custom display name for this host")
     p.add_argument("--state-dir", default=None, help="Override ~/.noborders state directory")
     p.add_argument("--share", action="append", default=[], help="Additional folder path to share (name=path or path)")
@@ -57,6 +62,7 @@ async def _run(args: argparse.Namespace) -> None:
         auto_mount_finder=(sys.platform in {"darwin", "win32"} and not args.no_webdav and not args.no_auto_mount),
         relay_url=args.relay,
         public_relay_url=args.public_relay or args.relay,
+        relay_auth_token=(args.relay_auth_token or "").strip() or None,
         state_dir=Path(args.state_dir).expanduser() if args.state_dir else default_state_dir(),
         roots=roots,
         enable_bonjour=not args.no_bonjour,

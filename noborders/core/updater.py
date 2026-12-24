@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -54,6 +55,37 @@ def validate_update_url(url: str) -> str:
     if parsed.scheme == "http" and host in {"127.0.0.1", "localhost", "::1"}:
         return url.strip()
     raise ValueError(f"Unsupported or insecure update URL: {url!r}")
+
+
+def validate_github_release_url(
+    url: str,
+    allowed_loopback_origin: Optional[str] = None,
+) -> str:
+    clean = (url or "").strip()
+    parsed = urllib.parse.urlparse(clean)
+    host = (parsed.hostname or "").lower()
+    if (
+        parsed.scheme == "https"
+        and host == "github.com"
+        and parsed.port is None
+        and (
+            parsed.path == f"/{GITHUB_REPO}/releases"
+            or parsed.path.startswith(f"/{GITHUB_REPO}/releases/")
+        )
+    ):
+        return clean
+    if allowed_loopback_origin:
+        origin = urllib.parse.urlparse(allowed_loopback_origin.strip())
+        origin_host = (origin.hostname or "").lower()
+        if (
+            origin.scheme in {"http", "https"}
+            and origin_host in {"127.0.0.1", "localhost", "::1"}
+            and parsed.scheme == origin.scheme
+            and host == origin_host
+            and parsed.port == origin.port
+        ):
+            return clean
+    raise ValueError(f"Update download URL must target official GitHub releases: {url!r}")
 
 
 def parse_version_tuple(raw: str) -> tuple[tuple[int, ...], str]:
@@ -322,11 +354,18 @@ async def download_verified_asset(
     dest_path: Path,
     *,
     expected_sha256: Optional[str] = None,
+    require_sha256: bool = True,
     max_bytes: int = 512 * 1024 * 1024,
     progress_cb: Optional[Callable[[int, int], Any]] = None,
     session: Optional[aiohttp.ClientSession] = None,
 ) -> dict[str, Any]:
     safe_url = validate_update_url(url)
+    exp = (expected_sha256 or "").strip().lower()
+    if require_sha256:
+        if not exp or not re.fullmatch(r"[0-9a-f]{64}", exp):
+            raise ValueError("Missing or invalid expected SHA-256 checksum")
+    elif exp and not re.fullmatch(r"[0-9a-f]{64}", exp):
+        raise ValueError("Invalid expected SHA-256 checksum")
     dest_path = dest_path.expanduser().resolve()
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     part_path = dest_path.with_name(dest_path.name + ".part")
@@ -352,7 +391,6 @@ async def download_verified_asset(
                     if progress_cb is not None:
                         progress_cb(written, total)
         actual_sha = hasher.hexdigest().lower()
-        exp = (expected_sha256 or "").strip().lower()
         if exp and actual_sha != exp:
             raise ValueError(f"SHA-256 verification failed (expected {exp[:12]}..., got {actual_sha[:12]}...)")
         os.replace(part_path, dest_path)
@@ -410,11 +448,33 @@ def stage_windows_update(
     pid: int,
     state_dir: Path,
 ) -> Path:
-    """Extract a verified Windows update zip and write a detached PowerShell swap script."""
+    """Extract a verified Windows update zip and write a detached atomic PowerShell swap script."""
     updates_dir = state_dir.expanduser().resolve() / "updates"
+    updates_dir.mkdir(parents=True, exist_ok=True)
     staged_dir = updates_dir / "staged"
-    extracted = safe_extract_zip(zip_path, staged_dir)
-    update_root = find_windows_update_root(extracted)
+    tmp_stage_dir = updates_dir / f".staged.tmp.{os.getpid()}.{secrets.token_hex(4)}"
+    old_stage_dir = updates_dir / f".staged.old.{os.getpid()}.{secrets.token_hex(4)}"
+    moved_old = False
+    try:
+        extracted = safe_extract_zip(zip_path, tmp_stage_dir)
+        find_windows_update_root(extracted)
+        if staged_dir.exists():
+            os.replace(staged_dir, old_stage_dir)
+            moved_old = True
+        os.replace(tmp_stage_dir, staged_dir)
+        update_root = find_windows_update_root(staged_dir)
+    except Exception:
+        if moved_old and old_stage_dir.exists() and not staged_dir.exists():
+            try:
+                os.replace(old_stage_dir, staged_dir)
+            except OSError:
+                pass
+        raise
+    finally:
+        if tmp_stage_dir.exists():
+            shutil.rmtree(tmp_stage_dir, ignore_errors=True)
+        if old_stage_dir.exists():
+            shutil.rmtree(old_stage_dir, ignore_errors=True)
 
     def _ps_quote(p: Path) -> str:
         return "'" + str(p.resolve()).replace("'", "''") + "'"
@@ -427,6 +487,10 @@ $AppDir = {_ps_quote(app_dir)}
 $TargetExe = {_ps_quote(target_exe)}
 $StageRoot = {_ps_quote(staged_dir)}
 $ZipFile = {_ps_quote(zip_path)}
+$NewDir = "$AppDir.new.$PID"
+$BakDir = "$AppDir.bak.$PID"
+$AppParent = Split-Path -Parent $AppDir
+$AppLeaf = Split-Path -Leaf $AppDir
 
 for ($i = 0; $i -lt 120; $i++) {{
   if (-not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) {{ break }}
@@ -434,19 +498,43 @@ for ($i = 0; $i -lt 120; $i++) {{
 }}
 Start-Sleep -Milliseconds 350
 
+Get-ChildItem -LiteralPath $AppParent -Filter "$AppLeaf.new.*" -Force -ErrorAction SilentlyContinue | ForEach-Object {{
+  Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+}}
+Get-ChildItem -LiteralPath $AppParent -Filter "$AppLeaf.bak.*" -Force -ErrorAction SilentlyContinue | ForEach-Object {{
+  Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+}}
+
+New-Item -ItemType Directory -Path $NewDir -Force | Out-Null
+try {{
+  Copy-Item -Path (Join-Path $SourceDir '*') -Destination $NewDir -Recurse -Force -ErrorAction Stop
+}} catch {{
+  Remove-Item -LiteralPath $NewDir -Recurse -Force -ErrorAction SilentlyContinue
+  throw
+}}
+
 for ($attempt = 0; $attempt -lt 20; $attempt++) {{
+  $MovedOld = $false
   try {{
-    Get-ChildItem -LiteralPath $AppDir -Force -ErrorAction SilentlyContinue | ForEach-Object {{
-      Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction Stop
+    if (Test-Path -LiteralPath $AppDir) {{
+      Move-Item -LiteralPath $AppDir -Destination $BakDir -Force -ErrorAction Stop
+      $MovedOld = $true
     }}
-    Copy-Item -Path (Join-Path $SourceDir '*') -Destination $AppDir -Recurse -Force -ErrorAction Stop
+    Move-Item -LiteralPath $NewDir -Destination $AppDir -Force -ErrorAction Stop
     break
   }} catch {{
-    if ($attempt -eq 19) {{ throw }}
+    if ($MovedOld -and (Test-Path -LiteralPath $BakDir) -and -not (Test-Path -LiteralPath $AppDir)) {{
+      try {{ Move-Item -LiteralPath $BakDir -Destination $AppDir -Force -ErrorAction Stop }} catch {{}}
+    }}
+    if ($attempt -eq 19) {{
+      Remove-Item -LiteralPath $NewDir -Recurse -Force -ErrorAction SilentlyContinue
+      throw
+    }}
     Start-Sleep -Milliseconds 400
   }}
 }}
 
+Remove-Item -LiteralPath $BakDir -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath $StageRoot -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath $ZipFile -Force -ErrorAction SilentlyContinue
 Start-Process -FilePath $TargetExe -WorkingDirectory $AppDir

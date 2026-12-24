@@ -379,6 +379,7 @@ async def test_bidirectional_instant_unlink_closes_websocket(tmp_path: Path):
 async def test_hub_controller_clear_offline_peers_and_access_policy(tmp_path: Path):
     import json
     import aiohttp
+    from noborders.core.crypto import decrypt_envelope, derive_shared_key, generate_ecdh_keypair
 
     ctrl = HubController(state_dir=tmp_path, port=0, tls_port=-1, webdav_port=-1, enable_bonjour=False)
     await asyncio.to_thread(ctrl.start)
@@ -388,13 +389,22 @@ async def test_hub_controller_clear_offline_peers_and_access_policy(tmp_path: Pa
         base = f"http://127.0.0.1:{snap['port']}"
 
         async with aiohttp.ClientSession() as session:
+            priv_online, pub_online = generate_ecdh_keypair()
             pin1 = (await asyncio.to_thread(ctrl.snapshot))["pairing"]["pin"]
             async with session.post(
                 f"{base}/api/pair/complete",
-                json={"pin": pin1, "device_id": "peer_online", "device_name": "OnlinePhone", "platform": "android"},
+                json={
+                    "pin": pin1,
+                    "device_id": "peer_online",
+                    "device_name": "OnlinePhone",
+                    "platform": "android",
+                    "ecdh_public_b64": pub_online,
+                },
             ) as r1:
                 assert r1.status == 200
                 p_online = await r1.json()
+
+            shared_key = derive_shared_key(priv_online, p_online["mac_pub_b64"])
 
             pin2 = (await asyncio.to_thread(ctrl.snapshot))["pairing"]["pin"]
             async with session.post(
@@ -406,10 +416,12 @@ async def test_hub_controller_clear_offline_peers_and_access_policy(tmp_path: Pa
 
             async with session.ws_connect(f"{base}/ws/peer") as ws_online:
                 await ws_online.send_str(
-                    json.dumps({"type": "peer_auth", "token": p_online["auth_token"], "e2ee": False})
+                    json.dumps({"type": "peer_auth", "token": p_online["auth_token"], "e2ee": True})
                 )
                 ack = json.loads(await ws_online.receive_str(timeout=2.0))
                 assert ack["type"] == "peer_auth_ok"
+                assert ack["e2ee"] is True
+                assert ack["peer_id"] == "peer_online"
 
                 # Omitting `readonly` kwarg preserves policy["readonly"] = False
                 saved_pol = await asyncio.to_thread(
@@ -420,7 +432,9 @@ async def test_hub_controller_clear_offline_peers_and_access_policy(tmp_path: Pa
                 assert saved_pol["readonly"] is False
                 assert saved_pol["allowed_roots"] == ["home"]
 
-                notify_raw = json.loads(await ws_online.receive_str(timeout=2.0))
+                notify_env = json.loads(await ws_online.receive_str(timeout=2.0))
+                assert notify_env["e2ee"] == 1
+                notify_raw = decrypt_envelope(shared_key, notify_env)
                 assert notify_raw["type"] == "notify"
                 assert notify_raw["method"] == "peer.access_changed"
                 assert notify_raw["params"]["readonly"] is False

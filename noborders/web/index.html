@@ -427,6 +427,9 @@
           <label class="chk-inline settings-chk">
             <input type="checkbox" id="settingsAutoClip" checked /> Auto-sync clipboard
           </label>
+          <label class="chk-inline settings-chk hidden" id="settingsPermDeleteRow">
+            <input type="checkbox" id="settingsAllowPermDelete" /> Allow permanent delete (bypass Trash)
+          </label>
           <div class="settings-row hidden" id="settingsAdminAccessRow">
             <div>
               <strong>Default Access for New Devices</strong>
@@ -468,6 +471,13 @@
               <div class="muted small" id="settingsRelaySummary">Same Wi-Fi / Hotspot</div>
             </div>
             <button class="btn btn-sm" id="btnSettingsOpenPair" type="button">Connect / QR</button>
+          </div>
+          <div class="settings-row">
+            <div>
+              <strong>Diagnostics</strong>
+              <div class="muted small">Redacted connection &amp; device summary</div>
+            </div>
+            <button class="btn btn-sm" id="btnCopyDebugInfo" type="button">Copy Debug Info</button>
           </div>
         </div>
       </div>
@@ -540,7 +550,6 @@
     </div>
   </div>
 
-  <script src="static/player.js"></script>
   <script type="module" src="static/app.js"></script>
 </body>
 </html>

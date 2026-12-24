@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
 import time
 from typing import Any, Callable, Optional
 
@@ -12,6 +13,32 @@ import aiohttp
 
 from ..core.crypto import sign_p256
 from ..core.identity import DeviceIdentity
+
+logger = logging.getLogger(__name__)
+
+FRAME_HTTP_REQ_CHUNK = 0x01
+FRAME_HTTP_RES_CHUNK = 0x02
+
+
+def encode_http_chunk_frame(kind: int, req_id: str, payload: bytes) -> bytes:
+    """Encode a binary bulk HTTP chunk frame (`kind | req_id_len | req_id | payload`)."""
+    req_id_bytes = req_id.encode("utf-8")
+    if not (1 <= len(req_id_bytes) <= 64):
+        raise ValueError(f"Invalid req_id length: {len(req_id_bytes)}")
+    return bytes([kind, len(req_id_bytes)]) + req_id_bytes + payload
+
+
+def decode_http_chunk_frame(data: bytes) -> tuple[int, str, bytes]:
+    """Decode a binary bulk HTTP chunk frame into `(kind, req_id, payload)`."""
+    if len(data) < 3:
+        raise ValueError("Binary relay frame too short")
+    kind = data[0]
+    req_id_len = data[1]
+    if req_id_len < 1 or req_id_len > 64 or len(data) < 2 + req_id_len:
+        raise ValueError("Invalid binary relay frame header")
+    req_id = data[2 : 2 + req_id_len].decode("utf-8")
+    payload = data[2 + req_id_len :]
+    return kind, req_id, payload
 
 
 class RelayTunnelTransport:
@@ -33,8 +60,8 @@ class RelayTunnelTransport:
     async def close(self) -> None:
         try:
             await self._send_fn({"type": "peer_close", "session_id": self.session_id})
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("RelayTunnelTransport close send failed for session=%s: %s", self.session_id, exc)
 
 
 class RelayTunnelClient:
@@ -52,6 +79,7 @@ class RelayTunnelClient:
         on_peer_session_close: Callable[[str], Any],
         on_pair_code_request: Callable[[dict[str, Any]], Any],
         on_status_change: Optional[Callable[[bool], Any]] = None,
+        auth_token: Optional[str] = None,
     ) -> None:
         self.relay_url = relay_url.rstrip("/")
         self.identity = identity
@@ -62,6 +90,7 @@ class RelayTunnelClient:
         self.on_peer_session_close = on_peer_session_close
         self.on_pair_code_request = on_pair_code_request
         self.on_status_change = on_status_change
+        self.auth_token = (auth_token or "").strip() or None
 
         self.connected = False
         self._running = False
@@ -110,13 +139,24 @@ class RelayTunnelClient:
         async with self._send_lock:
             await ws.send_str(json.dumps(obj, separators=(",", ":"), ensure_ascii=False))
 
+    async def _send_bytes(self, data: bytes) -> None:
+        ws = self._ws
+        if ws is None or ws.closed:
+            raise ConnectionError("Relay tunnel disconnected")
+        async with self._send_lock:
+            await ws.send_bytes(data)
+
     async def _run_loop(self) -> None:
         backoff = 1.0
         while self._running:
             try:
+                connect_headers: dict[str, str] = {}
+                if self.auth_token:
+                    connect_headers["Authorization"] = f"Bearer {self.auth_token}"
                 async with aiohttp.ClientSession() as session:
                     async with session.ws_connect(
                         self.ws_endpoint(),
+                        headers=connect_headers or None,
                         heartbeat=20.0,
                         max_msg_size=64 * 1024 * 1024,
                     ) as ws:
@@ -131,30 +171,44 @@ class RelayTunnelClient:
                         ts = int(time.time())
                         auth_msg = f"noborders-relay-register-v1:{self.identity.device_id}:{nonce}:{ts}".encode("utf-8")
                         sig_b64 = sign_p256(self.identity.private_key(), auth_msg)
-                        await self._send_json(
-                            {
-                                "type": "mac_register",
-                                "device_id": self.identity.device_id,
-                                "device_name": self.identity.device_name,
-                                "ecdh_public_b64": self.identity.ecdh_public_b64,
-                                "ts": ts,
-                                "sig_b64": sig_b64,
-                            }
-                        )
+                        register_payload: dict[str, Any] = {
+                            "type": "mac_register",
+                            "device_id": self.identity.device_id,
+                            "device_name": self.identity.device_name,
+                            "ecdh_public_b64": self.identity.ecdh_public_b64,
+                            "ts": ts,
+                            "sig_b64": sig_b64,
+                        }
+                        if self.auth_token:
+                            register_payload["auth_token"] = self.auth_token
+                        await self._send_json(register_payload)
                         self.connected = True
                         backoff = 1.0
+                        logger.info("Connected to relay server at %s", self.ws_endpoint())
                         if self.on_status_change:
                             await self.on_status_change(True)
 
                         async for msg in ws:
                             if msg.type == aiohttp.WSMsgType.TEXT:
                                 await self._handle_message(session, json.loads(msg.data))
+                            elif msg.type == aiohttp.WSMsgType.BINARY:
+                                try:
+                                    kind, req_id, payload = decode_http_chunk_frame(msg.data)
+                                except ValueError as exc:
+                                    logger.warning("Ignoring malformed binary frame from relay: %s", exc)
+                                    continue
+                                if kind == FRAME_HTTP_REQ_CHUNK:
+                                    q = self._incoming_http_streams.get(req_id)
+                                    if q is not None and payload:
+                                        await q.put(payload)
+                                else:
+                                    logger.debug("Ignoring unknown binary frame kind=%s from relay", kind)
                             elif msg.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.ERROR):
                                 break
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Relay tunnel connection error: %s", exc)
             finally:
                 was_connected = self.connected
                 self.connected = False
@@ -163,8 +217,8 @@ class RelayTunnelClient:
                     task.cancel()
                     try:
                         await bws.close()
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.debug("Error closing browser WS session=%s during relay teardown: %s", sid, exc)
                 self._browser_ws_tasks.clear()
                 for q in list(self._incoming_http_streams.values()):
                     q.put_nowait(None)
@@ -172,8 +226,8 @@ class RelayTunnelClient:
                 if was_connected and self.on_status_change:
                     try:
                         await self.on_status_change(False)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.warning("Relay status_change(False) callback failed: %s", exc)
 
             if self._running:
                 await asyncio.sleep(backoff)
@@ -290,33 +344,24 @@ class RelayTunnelClient:
                     }
                 )
                 async for chunk in resp.content.iter_chunked(524288):
-                    await self._send_json(
-                        {
-                            "type": "http_res_chunk",
-                            "req_id": req_id,
-                            "chunk_b64": base64.b64encode(chunk).decode("ascii"),
-                        }
-                    )
+                    await self._send_bytes(encode_http_chunk_frame(FRAME_HTTP_RES_CHUNK, req_id, chunk))
                 await self._send_json({"type": "http_res_end", "req_id": req_id})
         except Exception as exc:
-            await self._send_json(
-                {
-                    "type": "http_res_start",
-                    "req_id": req_id,
-                    "status": 502,
-                    "headers": {"Content-Type": "application/json"},
-                }
-            )
-            await self._send_json(
-                {
-                    "type": "http_res_chunk",
-                    "req_id": req_id,
-                    "chunk_b64": base64.b64encode(
-                        json.dumps({"error": str(exc)}).encode("utf-8")
-                    ).decode("ascii"),
-                }
-            )
-            await self._send_json({"type": "http_res_end", "req_id": req_id})
+            logger.warning("Proxied relay HTTP request req_id=%s failed: %s", req_id, exc)
+            try:
+                await self._send_json(
+                    {
+                        "type": "http_res_start",
+                        "req_id": req_id,
+                        "status": 502,
+                        "headers": {"Content-Type": "application/json"},
+                    }
+                )
+                err_payload = json.dumps({"error": str(exc)}).encode("utf-8")
+                await self._send_bytes(encode_http_chunk_frame(FRAME_HTTP_RES_CHUNK, req_id, err_payload))
+                await self._send_json({"type": "http_res_end", "req_id": req_id})
+            except Exception as send_exc:
+                logger.debug("Failed to send 502 relay response for req_id=%s: %s", req_id, send_exc)
 
     async def _open_browser_ws(self, session: aiohttp.ClientSession, msg: dict[str, Any]) -> None:
         sid = msg["session_id"]
@@ -347,10 +392,14 @@ class RelayTunnelClient:
                     self._browser_ws_tasks.pop(sid, None)
                     try:
                         await self._send_json({"type": "browser_ws_close", "session_id": sid})
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.debug("Failed to send browser_ws_close for session=%s: %s", sid, exc)
 
             task = asyncio.create_task(_pump())
             self._browser_ws_tasks[sid] = (bws, task)
-        except Exception:
-            await self._send_json({"type": "browser_ws_close", "session_id": sid})
+        except Exception as exc:
+            logger.debug("Failed to open local browser WS session=%s: %s", sid, exc)
+            try:
+                await self._send_json({"type": "browser_ws_close", "session_id": sid})
+            except Exception as send_exc:
+                logger.debug("Failed to notify relay of browser_ws_close session=%s: %s", sid, send_exc)

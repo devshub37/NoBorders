@@ -10,17 +10,19 @@ import json
 import os
 import secrets
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.x509.oid import NameOID
 
 _HKDF_SALT = b"noborders-salt-v1"
 _HKDF_INFO = b"noborders-e2ee-v1"
+_HKDF_SESSION_V2_SALT = b"noborders-session-v2"
 _P256_SPKI_PREFIX = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")
 
 
@@ -84,6 +86,28 @@ def derive_shared_key(
     ).derive(shared_secret)
 
 
+def derive_session_key(
+    static_shared_key: bytes,
+    eph_private_key: ec.EllipticCurvePrivateKey,
+    peer_eph_public_b64: str,
+    mac_id: str,
+    peer_id: str,
+) -> bytes:
+    """Derive a forward-secret 32-byte AES-256-GCM session key (E2EE v2)."""
+    if not isinstance(static_shared_key, (bytes, bytearray)) or not static_shared_key:
+        raise ValueError("static_shared_key must be non-empty bytes")
+    peer_eph_pub = load_peer_public_key(peer_eph_public_b64)
+    eph_secret = eph_private_key.exchange(ec.ECDH(), peer_eph_pub)
+    ikm = bytes(static_shared_key) + eph_secret
+    info = f"noborders-e2ee-v2:{mac_id}:{peer_id}".encode("utf-8")
+    return HKDF(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=_HKDF_SESSION_V2_SALT,
+        info=info,
+    ).derive(ikm)
+
+
 def encrypt_bytes(key: bytes, plaintext: bytes, aad: bytes = b"") -> bytes:
     """Encrypt bytes returning nonce (12B) || ciphertext+tag."""
     nonce = os.urandom(12)
@@ -99,22 +123,45 @@ def decrypt_bytes(key: bytes, blob: bytes, aad: bytes = b"") -> bytes:
     return AESGCM(key).decrypt(nonce, ct, aad)
 
 
-def encrypt_envelope(key: bytes, payload: dict[str, Any], aad: bytes = b"") -> dict[str, Any]:
-    """Seal a JSON-serializable object into an E2EE envelope."""
+def encrypt_envelope(
+    key: bytes,
+    payload: dict[str, Any],
+    aad: bytes = b"",
+    *,
+    version: int = 1,
+    seq: Optional[int] = None,
+) -> dict[str, Any]:
+    """Seal a JSON-serializable object into an E2EE envelope (v1 or v2)."""
+    if version not in (1, 2):
+        raise ValueError(f"Unsupported E2EE envelope version: {version}")
+    if version == 2 and (seq is None or isinstance(seq, bool) or not isinstance(seq, int) or seq < 1):
+        raise ValueError("E2EE v2 envelope requires a positive integer seq")
     nonce = os.urandom(12)
     raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     ct = AESGCM(key).encrypt(nonce, raw, aad)
-    return {
-        "e2ee": 1,
+    env: dict[str, Any] = {
+        "e2ee": version,
         "nonce": b64e(nonce),
         "ct": b64e(ct),
     }
+    if version == 2:
+        env["seq"] = seq
+    return env
 
 
-def decrypt_envelope(key: bytes, envelope: dict[str, Any], aad: bytes = b"") -> dict[str, Any]:
-    """Open an E2EE envelope back into a dict."""
-    if envelope.get("e2ee") != 1:
+def decrypt_envelope(
+    key: bytes,
+    envelope: dict[str, Any],
+    aad: bytes = b"",
+    *,
+    expected_version: Optional[int] = None,
+) -> dict[str, Any]:
+    """Open an E2EE envelope (v1 or v2) back into a dict."""
+    ver = envelope.get("e2ee")
+    if isinstance(ver, bool) or ver not in (1, 2):
         raise ValueError("Invalid E2EE envelope version")
+    if expected_version is not None and ver != expected_version:
+        raise ValueError(f"Expected E2EE envelope version {expected_version}, got {ver}")
     nonce = b64d(envelope["nonce"])
     ct = b64d(envelope["ct"])
     raw = AESGCM(key).decrypt(nonce, ct, aad)
@@ -206,12 +253,22 @@ def sign_p256(priv: ec.EllipticCurvePrivateKey, message: bytes) -> str:
 
 
 def verify_p256(pub_b64: str, message: bytes, sig_b64: str) -> bool:
-    """Verify a P-256 ECDSA-SHA256 signature against SPKI or raw X9.63 base64 public key."""
+    """Verify a P-256 ECDSA-SHA256 signature (ASN.1 DER or 64-byte IEEE P1363) against SPKI or raw X9.63 base64 public key."""
     if not pub_b64 or not sig_b64:
         return False
     try:
         pub = load_peer_public_key(pub_b64)
-        pub.verify(b64d(sig_b64), message, ec.ECDSA(hashes.SHA256()))
-        return True
+        sig = b64d(sig_b64)
+        try:
+            pub.verify(sig, message, ec.ECDSA(hashes.SHA256()))
+            return True
+        except Exception:
+            if len(sig) == 64:
+                r = int.from_bytes(sig[:32], "big")
+                s = int.from_bytes(sig[32:], "big")
+                der_sig = encode_dss_signature(r, s)
+                pub.verify(der_sig, message, ec.ECDSA(hashes.SHA256()))
+                return True
+            return False
     except Exception:
         return False

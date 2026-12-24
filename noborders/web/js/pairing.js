@@ -14,10 +14,14 @@ import {
   defaultDeviceLabel,
   escapeHtml,
   getDefaultAccessPolicy,
+  getOrCreateWebCryptoIdentity,
   getPeerAccessPolicy,
+  hasWebCrypto,
+  hooks,
   openModalFrom,
   policySummaryText,
   pulseConfirmButton,
+  signPairingPop,
   state,
   storageKey,
   toast,
@@ -27,21 +31,44 @@ import { copyTextToDevice } from './clipboard.js';
 import { loadPane, renderEmptyPhoneState, updateFinderStatusUi } from './explorer.js';
 
 export async function completePairRequest(payload, onAuthenticated) {
+  const bodyPayload = Object.assign({}, payload);
+  if (hasWebCrypto()) {
+    try {
+      const ident = await getOrCreateWebCryptoIdentity();
+      if (ident && ident.publicSpkiB64) {
+        bodyPayload.ecdh_public_b64 = ident.publicSpkiB64;
+        const popTs = Math.floor(Date.now() / 1000);
+        const pinOrToken = (bodyPayload.pair_token || '').trim() || (bodyPayload.pin || '').trim();
+        const popSig = await signPairingPop(pinOrToken, ident.publicSpkiB64, popTs);
+        if (popSig) {
+          bodyPayload.pop_ts = popTs;
+          bodyPayload.pop_sig_b64 = popSig;
+        }
+      }
+    } catch (_) {}
+  }
+
   const res = await fetch(API_BASE + '/api/pair/complete', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
+    body: JSON.stringify(bodyPayload),
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.message || 'Pairing failed');
   state.token = data.auth_token;
   state.role = 'peer';
+  state.macId = data.mac_id || state.macId;
+  state.macPubB64 = data.mac_pub_b64 || null;
+  state.peerId = (data.peer && data.peer.peer_id) || '';
   localStorage.setItem(
     storageKey('session'),
     JSON.stringify({
       token: state.token,
       role: 'peer',
       deviceName: payload.device_name,
+      macId: state.macId,
+      macPubB64: state.macPubB64,
+      peerId: state.peerId,
     })
   );
   toast('Connected to ' + (data.mac_name || 'Mac'));
@@ -111,6 +138,9 @@ export async function initAuth(onAuthenticated) {
       const saved = savedRaw ? JSON.parse(savedRaw) : { token: legacyTok, role: IS_MOBILE_UA ? 'peer' : 'mac_admin' };
       state.token = saved.token;
       state.role = saved.role || 'peer';
+      if (saved.macId) state.macId = saved.macId;
+      if (saved.macPubB64) state.macPubB64 = saved.macPubB64;
+      if (saved.peerId) state.peerId = saved.peerId;
       await apiFetch('/api/mac/fs/roots');
       if (legacyTok) {
         localStorage.setItem(storageKey('session'), JSON.stringify(saved));
@@ -188,6 +218,13 @@ export async function loadNetworkInfo() {
     if (info.default_access_policy || info.access_policy) {
       state.defaultAccessPolicy = getDefaultAccessPolicy(info);
     }
+    if (typeof info.allow_permanent_delete === 'boolean') {
+      state.allowPermanentDelete = info.allow_permanent_delete;
+      if (hooks.updateSettingsSummaries) hooks.updateSettingsSummaries();
+    }
+    if (info.pairing && info.pairing.mac_pub_b64 && !state.macPubB64) {
+      state.macPubB64 = info.pairing.mac_pub_b64;
+    }
     state.apkAvailable = Boolean(info.apk_available);
     $('activePinValue').textContent = info.pairing.pin;
     if (state.apkAvailable) {
@@ -198,6 +235,9 @@ export async function loadNetworkInfo() {
     const prev = state.qrBaseUrl || sel.value;
     sel.innerHTML = '';
     const opts = [];
+    for (const u of info.lan_urls || []) {
+      if (u.startsWith('https://')) opts.push({ label: 'Wi-Fi / Hotspot (HTTPS): ' + u.replace('https://', ''), value: u });
+    }
     for (const u of info.lan_urls || []) {
       if (u.startsWith('http://')) opts.push({ label: 'Wi-Fi / Hotspot: ' + u.replace('http://', ''), value: u });
     }

@@ -11,6 +11,8 @@ struct SettingsTab: View {
 
     @State private var deviceNameDraft = ""
     @State private var showingGuideSheet = false
+    @State private var isCopyingDebugInfo = false
+    @State private var debugCopyNotice: String? = nil
 
     private var displayedUpdateNotice: String? {
         if let fallback = altStoreFallbackNotice, !fallback.isEmpty {
@@ -211,6 +213,44 @@ struct SettingsTab: View {
                             Text(notice)
                                 .font(.caption)
                                 .foregroundStyle(Color.nbMuted)
+                        }
+                    }
+
+                    SettingsCard(
+                        title: "Diagnostics",
+                        footer: "Copies redacted device, transport, and connection metadata (tokens and keys are excluded)."
+                    ) {
+                        Button {
+                            guard !isCopyingDebugInfo else { return }
+                            isCopyingDebugInfo = true
+                            debugCopyNotice = nil
+                            manager.recordRecentOption("Copy Debug Info")
+                            Task {
+                                let bundle = await manager.buildDebugInfoBundle()
+                                manager.copyTextToPasteboard(bundle)
+                                isCopyingDebugInfo = false
+                                debugCopyNotice = "Diagnostic info copied to clipboard."
+                            }
+                        } label: {
+                            HStack {
+                                Label(
+                                    isCopyingDebugInfo ? "Collecting Debug Info…" : "Copy Debug Info",
+                                    systemImage: "doc.on.doc"
+                                )
+                                .foregroundStyle(Color.nbInk)
+                                .fontWeight(.medium)
+                                Spacer()
+                                if isCopyingDebugInfo {
+                                    ProgressView().controlSize(.small)
+                                }
+                            }
+                        }
+                        .disabled(isCopyingDebugInfo)
+
+                        if let notice = debugCopyNotice {
+                            Text(notice)
+                                .font(.caption)
+                                .foregroundStyle(Color.nbGreen)
                         }
                     }
                 }

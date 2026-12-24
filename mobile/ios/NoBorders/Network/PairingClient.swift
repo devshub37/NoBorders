@@ -210,13 +210,15 @@ enum PairingClient {
         if trimmed.hasPrefix("{"),
            let data = trimmed.data(using: .utf8),
            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            let jsonSha = (json["tls_cert_sha256"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? (json["fp"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             return QrPairingTarget(
                 pin: json["pin"] as? String,
                 pairToken: json["pair_token"] as? String,
                 macUrls: json["lan_urls"] as? [String] ?? [],
                 relayUrl: json["relay_url"] as? String,
                 macId: json["mac_id"] as? String,
-                initialTlsSha256: json["tls_cert_sha256"] as? String
+                initialTlsSha256: jsonSha
             )
         }
 
@@ -230,7 +232,8 @@ enum PairingClient {
         let origin = "\(scheme)://\(host)\(portPart)"
         let pairToken = comps.queryItems?.first(where: { $0.name == "pair_token" })?.value
         let pin = comps.queryItems?.first(where: { $0.name == "pin" })?.value
-        let qrTlsSha = comps.queryItems?.first(where: { $0.name == "tls_cert_sha256" })?.value
+        let qrTlsSha = comps.queryItems?.first(where: { $0.name == "tls_cert_sha256" && !($0.value ?? "").isEmpty })?.value
+            ?? comps.queryItems?.first(where: { $0.name == "fp" && !($0.value ?? "").isEmpty })?.value
 
         let pathParts = comps.path.split(separator: "/").map(String.init)
         if let rIdx = pathParts.firstIndex(of: "r"), rIdx + 1 < pathParts.count {
@@ -267,22 +270,32 @@ enum PairingClient {
     ) async throws -> SavedHost {
         let deviceId = ensureDeviceId()
         let hwId = computeHardwareId()
+        let pubB64 = CryptoManager.spkiBase64(for: privateKey)
+        let cleanPin = pin?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let cleanPairToken = pairToken?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let pinOrPairToken = cleanPairToken.isEmpty ? cleanPin : cleanPairToken
+        let popTs = Int(Date().timeIntervalSince1970)
+        let popMessage = "noborders-pair-pop-v1:\(pinOrPairToken):\(pubB64):\(popTs)"
+        let popSigB64 = try CryptoManager.signPop(message: popMessage, privateKey: privateKey)
+
         var payload: [String: Any] = [
             "device_id": deviceId,
             "device_name": deviceName,
             "platform": "ios",
             "device_model": deviceModelString(),
             "client_type": "native",
-            "ecdh_public_b64": CryptoManager.spkiBase64(for: privateKey)
+            "ecdh_public_b64": pubB64,
+            "pop_ts": popTs,
+            "pop_sig_b64": popSigB64
         ]
         if !hwId.isEmpty {
             payload["hardware_id"] = hwId
         }
-        if let pin = pin?.trimmingCharacters(in: .whitespacesAndNewlines), !pin.isEmpty {
-            payload["pin"] = pin
+        if !cleanPin.isEmpty {
+            payload["pin"] = cleanPin
         }
-        if let pairToken = pairToken?.trimmingCharacters(in: .whitespacesAndNewlines), !pairToken.isEmpty {
-            payload["pair_token"] = pairToken
+        if !cleanPairToken.isEmpty {
+            payload["pair_token"] = cleanPairToken
         }
 
         let normInitialSha = PinnedTLSDelegate.normalizeSha256(initialTlsSha256)

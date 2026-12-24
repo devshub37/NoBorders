@@ -59,6 +59,14 @@ struct SettingsSheetView: View {
             return ("Open Drives", "folder.fill", {
                 client.openDrivesFolderInFinder()
             })
+        case "permanent_delete":
+            return (client.allowPermanentDelete ? "Perm. Delete: On" : "Perm. Delete: Off", "trash.slash", {
+                Task { await client.setAllowPermanentDelete(!client.allowPermanentDelete) }
+            })
+        case "debug_info":
+            return ("Copy Debug Info", "doc.on.doc", {
+                Task { await client.copyDebugInfo() }
+            })
         default:
             return nil
         }
@@ -256,6 +264,17 @@ struct SettingsSheetView: View {
                             CompactActionButton("Clear Offline", variant: .outline, compact: true) {
                                 Task { await client.clearOfflinePeers() }
                             }
+                            NBPulseConfirmButton(
+                                "copy_debug_info",
+                                title: "Copy Debug Info",
+                                confirmedTitle: "Copied",
+                                systemImage: "doc.on.doc",
+                                variant: .outline,
+                                compact: true,
+                                store: ui.confirmStore
+                            ) {
+                                Task { await client.copyDebugInfo() }
+                            }
                             CompactActionButton("View Log", variant: .outline, compact: true) {
                                 client.openHubLog()
                             }
@@ -304,6 +323,24 @@ struct SettingsSheetView: View {
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(NBTheme.ink)
                         Text("Ready in your menu bar whenever your Mac wakes up")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(NBTheme.muted)
+                    }
+                }
+                .toggleStyle(.switch)
+                .tint(NBTheme.brown)
+
+                Divider()
+
+                Toggle(isOn: Binding(
+                    get: { client.allowPermanentDelete },
+                    set: { val in Task { await client.setAllowPermanentDelete(val) } }
+                )) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Allow Permanent Delete (Skip Trash)")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(NBTheme.ink)
+                        Text("When off, all deletions move files to Trash only")
                             .font(.system(size: 11.5))
                             .foregroundStyle(NBTheme.muted)
                     }

@@ -15,7 +15,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -259,6 +262,156 @@ class HybridConnectionManager private constructor(private val context: Context) 
         mime: String,
         mtime: Double = 0.0
     ): String = streamTransfer.getStreamingMediaUrl(vpath, fileName, size, mime, mtime)
+
+    suspend fun mintMediaToken(
+        vpath: String,
+        side: String = "mac",
+        peerId: String? = null,
+        ttlSeconds: Int = 300
+    ): String? = streamTransfer.mintMediaToken(vpath, side, peerId, ttlSeconds)
+
+    suspend fun buildRedactedDebugInfo(
+        hasAllFilesPerm: Boolean,
+        batteryOk: Boolean,
+        notifOk: Boolean,
+        cameraOk: Boolean
+    ): String = withContext(Dispatchers.IO) {
+        val st = wsTransport.state.value
+        val upd = appUpdater.updateState.value
+        val defaultPol = storageHandler.getDefaultPolicy()
+        val hosts = pairingClient.savedHosts.value
+
+        val root = JSONObject()
+            .put("platform", "android")
+            .put("app_version", upd.currentVersion)
+            .put("app_version_code", upd.currentVersionCode)
+            .put(
+                "device",
+                JSONObject()
+                    .put("name", pairingClient.getDeviceName())
+                    .put("model", pairingClient.getDeviceModel())
+                    .put("android_release", android.os.Build.VERSION.RELEASE ?: "")
+                    .put("sdk_int", android.os.Build.VERSION.SDK_INT)
+            )
+            .put(
+                "connection",
+                JSONObject()
+                    .put("paired", st.paired)
+                    .put("connected", st.connected)
+                    .put("transport", st.transport)
+                    .put("status", st.statusText)
+                    .put("active_mac_id", st.macId)
+                    .put("active_mac_name", st.macName)
+                    .put("readonly", st.readonly)
+            )
+            .put(
+                "permissions",
+                JSONObject()
+                    .put("all_files", hasAllFilesPerm)
+                    .put("battery_unrestricted", batteryOk)
+                    .put("notifications", notifOk)
+                    .put("camera", cameraOk)
+            )
+            .put(
+                "default_access_policy",
+                JSONObject()
+                    .put("readonly", defaultPol.readonly)
+                    .put("allowed_roots_count", defaultPol.allowedRoots?.size ?: 0)
+                    .put("allowed_paths_count", defaultPol.allowedPaths?.size ?: 0)
+                    .put("denied_paths_count", defaultPol.deniedPaths.size)
+            )
+
+        val hostArr = JSONArray()
+        for (h in hosts) {
+            hostArr.put(
+                JSONObject()
+                    .put("mac_id", h.macId)
+                    .put("mac_name", h.macName)
+                    .put("readonly", h.readonly)
+                    .put("lan_urls", JSONArray(h.lanUrls))
+                    .put("relay_url", h.relayUrl)
+                    .put("has_tls_pin", h.tlsCertSha256.isNotBlank())
+                    .put("tls_pin_prefix", h.tlsCertSha256.take(12))
+                    .put("has_shared_key", !h.sharedKeyB64.isNullOrBlank())
+            )
+        }
+        root.put("saved_hosts", hostArr)
+
+        val hubDiag = fetchHubDiagnosticsIfConnected()
+        if (hubDiag != null) {
+            root.put("hub_diagnostics", hubDiag)
+        }
+
+        root.toString(2)
+    }
+
+    private fun fetchHubDiagnosticsIfConnected(): Any? {
+        if (!wsTransport.state.value.connected) return null
+        val host = pairingClient.activeHost() ?: return null
+        val token = host.authToken.takeIf { it.isNotBlank() } ?: return null
+        val lanBase = wsTransport.activeLanHttpBase?.trimEnd('/')
+        val diagUrl: String
+        val diagClient: OkHttpClient
+        if (!lanBase.isNullOrBlank()) {
+            diagUrl = "$lanBase/api/diagnostics"
+            diagClient = pairingClient.pinnedClientForCurrentHost()
+        } else if (host.relayUrl.isNotBlank() && host.macId.isNotBlank()) {
+            diagUrl = "${host.relayUrl.trimEnd('/')}/r/${host.macId}/api/diagnostics"
+            diagClient = client
+        } else {
+            return null
+        }
+
+        return runCatching {
+            val shortClient = diagClient.newBuilder()
+                .callTimeout(2500, TimeUnit.MILLISECONDS)
+                .build()
+            val req = Request.Builder()
+                .url(diagUrl)
+                .header("Authorization", "Bearer $token")
+                .get()
+                .build()
+            shortClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val raw = resp.body?.string()?.trim().orEmpty()
+                if (raw.isEmpty()) return@use null
+                runCatching { redactJsonObject(JSONObject(raw)) }.getOrNull() ?: raw
+            }
+        }.getOrNull()
+    }
+
+    private fun redactJsonObject(obj: JSONObject): JSONObject {
+        val out = JSONObject()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val lower = k.lowercase()
+            if (lower.contains("token") || lower.contains("shared_key") ||
+                lower.contains("secret") || lower.contains("priv") || lower == "pin"
+            ) {
+                out.put(k, "<redacted>")
+            } else {
+                when (val v = obj.opt(k)) {
+                    is JSONObject -> out.put(k, redactJsonObject(v))
+                    is JSONArray -> out.put(k, redactJsonArray(v))
+                    else -> out.put(k, v)
+                }
+            }
+        }
+        return out
+    }
+
+    private fun redactJsonArray(arr: JSONArray): JSONArray {
+        val out = JSONArray()
+        for (i in 0 until arr.length()) {
+            when (val v = arr.opt(i)) {
+                is JSONObject -> out.put(redactJsonObject(v))
+                is JSONArray -> out.put(redactJsonArray(v))
+                else -> out.put(v)
+            }
+        }
+        return out
+    }
 
     suspend fun uploadLocalFileToMac(
         file: File,

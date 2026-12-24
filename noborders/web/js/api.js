@@ -10,8 +10,11 @@ export const state = {
   token: null,
   role: null,
   macId: null,
+  macPubB64: null,
+  peerId: '',
   macName: 'Device Hub',
   hostPlatform: 'macos',
+  allowPermanentDelete: false,
   wantsGetApp: false,
   apkAvailable: false,
   peers: [],
@@ -597,32 +600,239 @@ export async function apiFetch(path, opts = {}) {
   return resp;
 }
 
-export function fileUrl(side, vpath, download = false) {
-  const tok = encodeURIComponent(state.token || '');
+export async function mintMediaToken(side, peerId, vpath, ttlSeconds = 300) {
+  const body = { side, path: vpath, ttl_seconds: ttlSeconds };
+  if (side === 'peer') body.peer_id = peerId;
+  const data = await apiFetch('/api/media/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  return data.media_token;
+}
+
+export const api = {
+  mintMediaToken,
+};
+
+export async function fetchAuthBlobUrl(apiPath) {
+  const relPath = apiPath.startsWith(API_BASE) && API_BASE ? apiPath.slice(API_BASE.length) : apiPath;
+  const resp = await apiFetch(relPath);
+  const blob = await resp.blob();
+  return URL.createObjectURL(blob);
+}
+
+export async function downloadFileWithAuth(side, vpath, filename) {
+  const relPath = fileUrl(side, vpath, true);
+  const subPath = relPath.startsWith(API_BASE) && API_BASE ? relPath.slice(API_BASE.length) : relPath;
+  const resp = await apiFetch(subPath);
+  const blob = await resp.blob();
+  triggerBrowserDownload(filename || vpath.split('/').pop() || 'download', blob);
+}
+
+export function fileUrl(side, vpath, download = false, mediaToken = '') {
   const p = encodeURIComponent(vpath);
   const dl = download ? '1' : '0';
+  const mt = mediaToken ? `&media_token=${encodeURIComponent(mediaToken)}` : '';
   if (side === 'mac') {
-    return `${API_BASE}/api/mac/fs/download?path=${p}&download=${dl}&token=${tok}`;
+    return `${API_BASE}/api/mac/fs/download?path=${p}&download=${dl}${mt}`;
   }
-  return `${API_BASE}/api/peers/${encodeURIComponent(state.selectedPeerId)}/fs/download?path=${p}&download=${dl}&token=${tok}`;
+  return `${API_BASE}/api/peers/${encodeURIComponent(state.selectedPeerId)}/fs/download?path=${p}&download=${dl}${mt}`;
 }
 
-export function fileHlsUrl(side, vpath) {
-  const tok = encodeURIComponent(state.token || '');
+export function fileHlsUrl(side, vpath, mediaToken = '') {
   const p = encodeURIComponent(vpath);
+  const mt = mediaToken ? `&media_token=${encodeURIComponent(mediaToken)}` : '';
   if (side === 'mac') {
-    return `${API_BASE}/api/mac/fs/hls/playlist.m3u8?path=${p}&token=${tok}`;
+    return `${API_BASE}/api/mac/fs/hls/playlist.m3u8?path=${p}${mt}`;
   }
-  return `${API_BASE}/api/peers/${encodeURIComponent(state.selectedPeerId)}/fs/hls/playlist.m3u8?path=${p}&token=${tok}`;
+  return `${API_BASE}/api/peers/${encodeURIComponent(state.selectedPeerId)}/fs/hls/playlist.m3u8?path=${p}${mt}`;
 }
 
-export function thumbUrl(side, vpath) {
-  const tok = encodeURIComponent(state.token || '');
+export function thumbUrl(side, vpath, mediaToken = '') {
   const p = encodeURIComponent(vpath);
+  const mt = mediaToken ? `&media_token=${encodeURIComponent(mediaToken)}` : '';
   if (side === 'mac') {
-    return `${API_BASE}/api/mac/fs/thumbnail?path=${p}&token=${tok}`;
+    return `${API_BASE}/api/mac/fs/thumbnail?path=${p}${mt}`;
   }
-  return `${API_BASE}/api/peers/${encodeURIComponent(state.selectedPeerId)}/fs/thumbnail?path=${p}&token=${tok}`;
+  return `${API_BASE}/api/peers/${encodeURIComponent(state.selectedPeerId)}/fs/thumbnail?path=${p}${mt}`;
+}
+
+const NB_ECDH_JWK_STORAGE_KEY = 'nb_ecdh_jwk_v1';
+let _webCryptoIdentityPromise = null;
+
+export function hasWebCrypto() {
+  return Boolean(typeof window !== 'undefined' && window.crypto && window.crypto.subtle);
+}
+
+export async function getOrCreateWebCryptoIdentity() {
+  if (!hasWebCrypto()) return null;
+  if (_webCryptoIdentityPromise) return _webCryptoIdentityPromise;
+  _webCryptoIdentityPromise = (async () => {
+    const subtle = window.crypto.subtle;
+    let jwk = null;
+    try {
+      const raw = localStorage.getItem(NB_ECDH_JWK_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.kty === 'EC' && parsed.crv === 'P-256' && parsed.x && parsed.y && parsed.d) {
+          jwk = { kty: 'EC', crv: 'P-256', x: parsed.x, y: parsed.y, d: parsed.d, ext: true };
+        }
+      }
+    } catch (_) {}
+
+    if (!jwk) {
+      const kp = await subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+      const exported = await subtle.exportKey('jwk', kp.privateKey);
+      jwk = {
+        kty: exported.kty,
+        crv: exported.crv,
+        x: exported.x,
+        y: exported.y,
+        d: exported.d,
+        ext: true,
+      };
+      try {
+        localStorage.setItem(NB_ECDH_JWK_STORAGE_KEY, JSON.stringify(jwk));
+      } catch (_) {}
+    }
+
+    const ecdhPrivateKey = await subtle.importKey(
+      'jwk',
+      jwk,
+      { name: 'ECDH', namedCurve: 'P-256' },
+      true,
+      ['deriveBits']
+    );
+    const ecdsaPrivateKey = await subtle.importKey(
+      'jwk',
+      jwk,
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['sign']
+    );
+    const pubJwk = { kty: 'EC', crv: 'P-256', x: jwk.x, y: jwk.y, ext: true };
+    const ecdhPublicKey = await subtle.importKey(
+      'jwk',
+      pubJwk,
+      { name: 'ECDH', namedCurve: 'P-256' },
+      true,
+      []
+    );
+    const spkiBuf = await subtle.exportKey('spki', ecdhPublicKey);
+    const publicSpkiB64 = bytesToBase64(new Uint8Array(spkiBuf));
+    return { ecdhPrivateKey, ecdsaPrivateKey, publicSpkiB64 };
+  })().catch((err) => {
+    _webCryptoIdentityPromise = null;
+    throw err;
+  });
+  return _webCryptoIdentityPromise;
+}
+
+export async function signPairingPop(pinOrPairToken, peerPubB64, popTs) {
+  const ident = await getOrCreateWebCryptoIdentity();
+  if (!ident) return null;
+  const msg = `noborders-pair-pop-v1:${String(pinOrPairToken || '').trim()}:${peerPubB64 || ''}:${popTs}`;
+  const sigBuf = await window.crypto.subtle.sign(
+    { name: 'ECDSA', hash: 'SHA-256' },
+    ident.ecdsaPrivateKey,
+    new TextEncoder().encode(msg)
+  );
+  return bytesToBase64(new Uint8Array(sigBuf));
+}
+
+export async function importPeerSpkiKey(pubB64) {
+  const der = base64ToBytes(pubB64);
+  return window.crypto.subtle.importKey(
+    'spki',
+    der.buffer.slice(der.byteOffset, der.byteOffset + der.byteLength),
+    { name: 'ECDH', namedCurve: 'P-256' },
+    false,
+    []
+  );
+}
+
+export async function deriveStaticSharedKeyBytes(ecdhPrivateKey, macPubB64) {
+  const subtle = window.crypto.subtle;
+  const macPubKey = await importPeerSpkiKey(macPubB64);
+  const sharedBits = await subtle.deriveBits({ name: 'ECDH', public: macPubKey }, ecdhPrivateKey, 256);
+  const hkdfKey = await subtle.importKey('raw', sharedBits, 'HKDF', false, ['deriveBits']);
+  const derived = await subtle.deriveBits(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: new TextEncoder().encode('noborders-salt-v1'),
+      info: new TextEncoder().encode('noborders-e2ee-v1'),
+    },
+    hkdfKey,
+    256
+  );
+  return new Uint8Array(derived);
+}
+
+export async function deriveE2eeV2SessionKey(staticSharedBytes, ephPrivateKey, hubEphPubB64, macId, peerId) {
+  const subtle = window.crypto.subtle;
+  const hubEphPubKey = await importPeerSpkiKey(hubEphPubB64);
+  const ephBits = await subtle.deriveBits({ name: 'ECDH', public: hubEphPubKey }, ephPrivateKey, 256);
+  const ephBytes = new Uint8Array(ephBits);
+  const ikm = new Uint8Array(staticSharedBytes.length + ephBytes.length);
+  ikm.set(staticSharedBytes, 0);
+  ikm.set(ephBytes, staticSharedBytes.length);
+  const hkdfKey = await subtle.importKey('raw', ikm, 'HKDF', false, ['deriveKey']);
+  const info = `noborders-e2ee-v2:${macId}:${peerId}`;
+  return subtle.deriveKey(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: new TextEncoder().encode('noborders-session-v2'),
+      info: new TextEncoder().encode(info),
+    },
+    hkdfKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
+}
+
+export async function encryptE2eeV2Envelope(sessionKey, payload, seq, dir = 'p2h') {
+  const iv = new Uint8Array(12);
+  window.crypto.getRandomValues(iv);
+  const aad = new TextEncoder().encode(`noborders-rpc-v2:${dir}:${seq}`);
+  const plaintext = new TextEncoder().encode(JSON.stringify(payload));
+  const ctBuf = await window.crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv, additionalData: aad },
+    sessionKey,
+    plaintext
+  );
+  return {
+    e2ee: 2,
+    seq,
+    nonce: bytesToBase64(iv),
+    ct: bytesToBase64(new Uint8Array(ctBuf)),
+  };
+}
+
+export async function decryptE2eeV2Envelope(sessionKey, envelope, lastSeq, dir = 'h2p') {
+  if (!envelope || typeof envelope !== 'object' || envelope.e2ee !== 2) {
+    throw new Error('Expected E2EE v2 envelope');
+  }
+  const seq = envelope.seq;
+  if (!Number.isInteger(seq) || seq <= lastSeq) {
+    throw new Error(`Invalid or replayed E2EE v2 seq=${seq}`);
+  }
+  const iv = base64ToBytes(envelope.nonce || '');
+  const ct = base64ToBytes(envelope.ct || '');
+  const aad = new TextEncoder().encode(`noborders-rpc-v2:${dir}:${seq}`);
+  const plainBuf = await window.crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv, additionalData: aad },
+    sessionKey,
+    ct
+  );
+  const decoded = JSON.parse(new TextDecoder().decode(plainBuf));
+  if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) {
+    throw new Error('Invalid decrypted RPC payload');
+  }
+  return { seq, payload: decoded };
 }
 
 export function connectWebSocket(handlers = {}) {
@@ -643,18 +853,23 @@ export function connectWebSocket(handlers = {}) {
         if (msg.data && (msg.data.default_access_policy || msg.data.access_policy)) {
           state.defaultAccessPolicy = getDefaultAccessPolicy(msg.data);
         }
+        if (msg.data && typeof msg.data.allow_permanent_delete === 'boolean') {
+          state.allowPermanentDelete = msg.data.allow_permanent_delete;
+          if (handlers.onSettingsChanged) handlers.onSettingsChanged(msg.data);
+        }
         if (msg.data && msg.data.peers && handlers.onPeersChanged) {
           handlers.onPeersChanged(msg.data.peers);
         }
         if (msg.data && msg.data.clipboard && handlers.onClipboardChanged) {
           handlers.onClipboardChanged(msg.data.clipboard);
         }
-      } else if (
-        msg.event === 'settings.changed' &&
-        msg.data &&
-        (msg.data.default_access_policy || msg.data.access_policy)
-      ) {
-        state.defaultAccessPolicy = getDefaultAccessPolicy(msg.data);
+      } else if (msg.event === 'settings.changed' && msg.data) {
+        if (msg.data.default_access_policy || msg.data.access_policy) {
+          state.defaultAccessPolicy = getDefaultAccessPolicy(msg.data);
+        }
+        if (typeof msg.data.allow_permanent_delete === 'boolean') {
+          state.allowPermanentDelete = msg.data.allow_permanent_delete;
+        }
         if (handlers.onSettingsChanged) handlers.onSettingsChanged(msg.data);
       } else if (msg.event === 'peers.changed') {
         if (handlers.onPeersChanged) handlers.onPeersChanged((msg.data && msg.data.peers) || []);

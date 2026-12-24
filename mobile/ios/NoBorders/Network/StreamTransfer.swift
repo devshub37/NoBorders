@@ -3,18 +3,74 @@ import Foundation
 enum StreamTransfer {
     static func lanFileDownloadURL(
         lanHttpBase: String?,
-        authToken: String,
         vpath: String,
         download: Bool = false
     ) -> URL? {
-        guard let base = lanHttpBase, !authToken.isEmpty else { return nil }
+        guard let base = lanHttpBase else { return nil }
         var comps = URLComponents(string: base + "/api/mac/fs/download")
         comps?.queryItems = [
             URLQueryItem(name: "path", value: vpath),
-            URLQueryItem(name: "token", value: authToken),
             URLQueryItem(name: "download", value: download ? "1" : "0")
         ]
         return comps?.url
+    }
+
+    static func lanMediaStreamURL(
+        lanHttpBase: String?,
+        vpath: String,
+        mediaToken: String,
+        download: Bool = false
+    ) -> URL? {
+        guard let base = lanHttpBase, !mediaToken.isEmpty else { return nil }
+        var comps = URLComponents(string: base + "/api/mac/fs/download")
+        comps?.queryItems = [
+            URLQueryItem(name: "path", value: vpath),
+            URLQueryItem(name: "media_token", value: mediaToken),
+            URLQueryItem(name: "download", value: download ? "1" : "0")
+        ]
+        return comps?.url
+    }
+
+    static func mintMediaToken(
+        lanHttpBase: String?,
+        authToken: String,
+        vpath: String,
+        side: String = "mac",
+        peerId: String? = nil,
+        ttlSeconds: Int = 300,
+        sessionForUrl: (URL) -> URLSession
+    ) async throws -> String {
+        guard let base = lanHttpBase, !authToken.isEmpty,
+              let url = URL(string: base + "/api/media/token") else {
+            throw NSError(domain: "NoBorders", code: 400, userInfo: [NSLocalizedDescriptionKey: "LAN connection unavailable"])
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 10
+        req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        var body: [String: Any] = [
+            "side": side,
+            "path": vpath,
+            "ttl_seconds": ttlSeconds
+        ]
+        if let peerId, !peerId.isEmpty {
+            body["peer_id"] = peerId
+        }
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, resp) = try await sessionForUrl(url).data(for: req)
+        guard let http = resp as? HTTPURLResponse else {
+            throw URLError(.badServerResponse)
+        }
+        guard http.statusCode == 200,
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let token = obj["media_token"] as? String,
+              !token.isEmpty else {
+            let msg = ((try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["message"] as? String)
+                ?? "Media token error (HTTP \(http.statusCode))"
+            throw NSError(domain: "NoBorders", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: msg])
+        }
+        return token
     }
 
     static func fetchThumbnailData(
@@ -60,9 +116,11 @@ enum StreamTransfer {
             try? FileManager.default.removeItem(at: dest)
         }
 
-        if let lanUrl = lanFileDownloadURL(lanHttpBase: lanHttpBase, authToken: authToken, vpath: vpath, download: true) {
+        if !authToken.isEmpty,
+           let lanUrl = lanFileDownloadURL(lanHttpBase: lanHttpBase, vpath: vpath, download: true) {
             var req = URLRequest(url: lanUrl)
             req.timeoutInterval = 300
+            req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
             let (tmpUrl, resp) = try await sessionForUrl(lanUrl).download(for: req)
             if let http = resp as? HTTPURLResponse, http.statusCode == 200 {
                 try FileManager.default.moveItem(at: tmpUrl, to: dest)

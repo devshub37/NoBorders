@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import base64
 import ctypes
+import ctypes.util
 import functools
 import hashlib
 import io
+import logging
 import os
 import shutil
 import subprocess
@@ -19,12 +21,64 @@ from collections import deque
 from dataclasses import asdict, dataclass
 from typing import Awaitable, Callable, Optional
 
+logger = logging.getLogger(__name__)
+
 
 _CF_DIB = 8
 _CF_UNICODETEXT = 13
 _GMEM_MOVEABLE = 0x0002
 _MAX_CLIPBOARD_IMAGE_BYTES = 1_500_000
 _MAX_CLIPBOARD_IMAGE_DIM = 1600
+
+
+@functools.lru_cache(maxsize=1)
+def _macos_pasteboard_fns():
+    if sys.platform != "darwin":
+        return None
+    try:
+        objc_path = ctypes.util.find_library("objc") or "/usr/lib/libobjc.dylib"
+        objc = ctypes.cdll.LoadLibrary(objc_path)
+        ctypes.cdll.LoadLibrary("/System/Library/Frameworks/AppKit.framework/AppKit")
+
+        objc.objc_getClass.argtypes = [ctypes.c_char_p]
+        objc.objc_getClass.restype = ctypes.c_void_p
+        objc.sel_registerName.argtypes = [ctypes.c_char_p]
+        objc.sel_registerName.restype = ctypes.c_void_p
+        objc.objc_autoreleasePoolPush.argtypes = []
+        objc.objc_autoreleasePoolPush.restype = ctypes.c_void_p
+        objc.objc_autoreleasePoolPop.argtypes = [ctypes.c_void_p]
+        objc.objc_autoreleasePoolPop.restype = None
+
+        msg_id = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+        msg_long = ctypes.CFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+
+        pb_cls = objc.objc_getClass(b"NSPasteboard")
+        sel_general = objc.sel_registerName(b"generalPasteboard")
+        sel_change = objc.sel_registerName(b"changeCount")
+        if not pb_cls or not sel_general or not sel_change:
+            return None
+        return objc, msg_id, msg_long, pb_cls, sel_general, sel_change
+    except Exception as exc:
+        logger.debug("macOS NSPasteboard ctypes setup unavailable: %s", exc)
+        return None
+
+
+def _read_macos_pasteboard_change_count() -> Optional[int]:
+    fns = _macos_pasteboard_fns()
+    if fns is None:
+        return None
+    objc, msg_id, msg_long, pb_cls, sel_general, sel_change = fns
+    pool = objc.objc_autoreleasePoolPush()
+    try:
+        pb = msg_id(pb_cls, sel_general)
+        if not pb:
+            return None
+        return int(msg_long(pb, sel_change))
+    except Exception as exc:
+        logger.debug("Failed to read NSPasteboard.changeCount: %s", exc)
+        return None
+    finally:
+        objc.objc_autoreleasePoolPop(pool)
 
 
 @functools.lru_cache(maxsize=1)
@@ -182,6 +236,7 @@ class ClipboardManager:
         self.history: deque[ClipboardEntry] = deque(maxlen=max_history)
         self.on_change = on_change
         self._last_hash: Optional[str] = None
+        self._last_change_count: Optional[int] = None
         self._task: Optional[asyncio.Task[None]] = None
         self._running = False
 
@@ -191,7 +246,8 @@ class ClipboardManager:
         if sys.platform == "win32":
             try:
                 return _read_win32_clipboard()
-            except Exception:
+            except Exception as exc:
+                logger.debug("Failed to read Win32 clipboard text: %s", exc)
                 return None
         try:
             res = subprocess.run(
@@ -202,8 +258,8 @@ class ClipboardManager:
             )
             if res.returncode == 0:
                 return res.stdout
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("pbpaste failed: %s", exc)
         return None
 
     def _write_system_clipboard(self, text: str) -> None:
@@ -212,8 +268,8 @@ class ClipboardManager:
         if sys.platform == "win32":
             try:
                 _write_win32_clipboard(text)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Failed to write Win32 clipboard text: %s", exc)
             return
         try:
             subprocess.run(
@@ -223,8 +279,8 @@ class ClipboardManager:
                 timeout=1.5,
                 check=False,
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("pbcopy failed: %s", exc)
 
     def _read_system_clipboard_image(self) -> Optional[tuple[bytes, str]]:
         if not self.sync_system:
@@ -233,7 +289,8 @@ class ClipboardManager:
             from PIL import Image, ImageGrab
 
             grabbed = ImageGrab.grabclipboard()
-        except Exception:
+        except Exception as exc:
+            logger.debug("Clipboard image grab failed: %s", exc)
             return None
         if grabbed is None:
             return None
@@ -260,7 +317,8 @@ class ClipboardManager:
             if len(data) > _MAX_CLIPBOARD_IMAGE_BYTES:
                 return None
             return data, f"[Image {img.width}x{img.height}]"
-        except Exception:
+        except Exception as exc:
+            logger.debug("Clipboard image encode failed: %s", exc)
             return None
 
     def _write_system_clipboard_image(self, image_bytes: bytes) -> None:
@@ -288,10 +346,10 @@ class ClipboardManager:
                     finally:
                         try:
                             os.unlink(tmp_path)
-                        except OSError:
-                            pass
-        except Exception:
-            pass
+                        except OSError as exc:
+                            logger.debug("Failed to unlink temp clipboard image %s: %s", tmp_path, exc)
+        except Exception as exc:
+            logger.debug("Failed to write clipboard image: %s", exc)
 
     def latest(self) -> Optional[ClipboardEntry]:
         return self.history[0] if self.history else None
@@ -321,6 +379,8 @@ class ClipboardManager:
             self._last_hash = digest
             if update_system and self.auto_sync:
                 await asyncio.to_thread(self._write_system_clipboard_image, raw_img)
+                if sys.platform == "darwin":
+                    self._last_change_count = _read_macos_pasteboard_change_count()
             entry = ClipboardEntry(
                 id=uuid.uuid4().hex[:12],
                 text=text or "[Image]",
@@ -343,6 +403,8 @@ class ClipboardManager:
         self._last_hash = digest
         if update_system and self.auto_sync:
             await asyncio.to_thread(self._write_system_clipboard, text)
+            if sys.platform == "darwin":
+                self._last_change_count = _read_macos_pasteboard_change_count()
 
         entry = ClipboardEntry(
             id=uuid.uuid4().hex[:12],
@@ -364,6 +426,8 @@ class ClipboardManager:
             return
         self._running = True
         if self.sync_system:
+            if sys.platform == "darwin":
+                self._last_change_count = _read_macos_pasteboard_change_count()
             initial = await asyncio.to_thread(self._read_system_clipboard)
             if initial:
                 self._last_hash = _hash_text(initial)
@@ -391,39 +455,64 @@ class ClipboardManager:
 
     async def _poll_loop(self) -> None:
         tick = 0
+        idle_delay = 0.3
         while self._running:
             try:
                 if self.sync_system and self.auto_sync:
-                    text = await asyncio.to_thread(self._read_system_clipboard)
-                    if text:
-                        digest = _hash_text(text)
-                        if digest != self._last_hash and len(text) <= 2_000_000:
-                            await self.set_clipboard(
-                                text,
-                                source_id=self.local_device_id,
-                                source_name=self.local_device_name,
-                                update_system=False,
-                                broadcast=True,
-                            )
-                    elif tick % 3 == 0:
-                        img_res = await asyncio.to_thread(self._read_system_clipboard_image)
-                        if img_res is not None:
-                            img_bytes, summary = img_res
-                            digest = hashlib.sha256(img_bytes).hexdigest()
-                            if digest != self._last_hash:
-                                b64 = base64.b64encode(img_bytes).decode("ascii")
+                    should_read = True
+                    used_change_count = False
+                    if sys.platform == "darwin":
+                        cc = _read_macos_pasteboard_change_count()
+                        if cc is not None:
+                            used_change_count = True
+                            if cc == self._last_change_count:
+                                should_read = False
+                            else:
+                                self._last_change_count = cc
+
+                    changed = False
+                    if should_read:
+                        text = await asyncio.to_thread(self._read_system_clipboard)
+                        if text:
+                            digest = _hash_text(text)
+                            if digest != self._last_hash and len(text) <= 2_000_000:
+                                changed = True
                                 await self.set_clipboard(
-                                    summary,
-                                    kind="image",
-                                    image_b64=b64,
+                                    text,
                                     source_id=self.local_device_id,
                                     source_name=self.local_device_name,
                                     update_system=False,
                                     broadcast=True,
                                 )
+                        elif used_change_count or tick % 3 == 0:
+                            img_res = await asyncio.to_thread(self._read_system_clipboard_image)
+                            if img_res is not None:
+                                img_bytes, summary = img_res
+                                digest = hashlib.sha256(img_bytes).hexdigest()
+                                if digest != self._last_hash:
+                                    changed = True
+                                    b64 = base64.b64encode(img_bytes).decode("ascii")
+                                    await self.set_clipboard(
+                                        summary,
+                                        kind="image",
+                                        image_b64=b64,
+                                        source_id=self.local_device_id,
+                                        source_name=self.local_device_name,
+                                        update_system=False,
+                                        broadcast=True,
+                                    )
                     tick += 1
+                    if used_change_count:
+                        idle_delay = 0.3
+                    elif changed:
+                        idle_delay = 0.3
+                    else:
+                        idle_delay = min(2.0, idle_delay + 0.2)
+                else:
+                    idle_delay = 0.5
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                pass
-            await asyncio.sleep(0.3)
+            except Exception as exc:
+                logger.warning("Clipboard poll loop error: %s", exc)
+                idle_delay = 1.0
+            await asyncio.sleep(idle_delay)

@@ -100,6 +100,13 @@ internal class PairingClient(
         loadAndMigrateHosts()
     }
 
+    fun getOrCreateDeviceId(): String {
+        return prefs.getString(KEY_DEVICE_ID, null)?.trim()?.takeIf { it.isNotBlank() }
+            ?: UUID.randomUUID().toString().replace("-", "").take(16).also {
+                prefs.edit().putString(KEY_DEVICE_ID, it).apply()
+            }
+    }
+
     fun getDeviceName(): String {
         return prefs.getString(KEY_DEVICE_NAME, null)?.trim()?.takeIf { it.isNotBlank() }
             ?: (Build.MODEL ?: "Android Phone")
@@ -453,7 +460,9 @@ internal class PairingClient(
                 }
                 val relay = obj.optCleanString("relay_url", "").ifBlank { null }
                 val macId = obj.optCleanString("mac_id", "").ifBlank { null }
-                val tlsSha = obj.optCleanString("tls_cert_sha256", "").ifBlank { null }
+                val tlsSha = obj.optCleanString("tls_cert_sha256", "")
+                    .ifBlank { obj.optCleanString("fp", "") }
+                    .ifBlank { null }
                 completePair(
                     pin = pin.ifBlank { null },
                     pairToken = token.ifBlank { null },
@@ -528,21 +537,28 @@ internal class PairingClient(
         expectedTlsCertSha256: String? = null,
         onPaired: (SavedHost) -> Unit
     ) {
-        val deviceId = prefs.getString(KEY_DEVICE_ID, null)
-            ?: UUID.randomUUID().toString().replace("-", "").take(16).also {
-                prefs.edit().putString(KEY_DEVICE_ID, it).apply()
-            }
+        val deviceId = getOrCreateDeviceId()
         val hwId = computeHardwareId()
+        val pubB64 = CryptoManager.spkiBase64(keyPair)
+        val cleanPin = pin?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanPairToken = pairToken?.trim()?.takeIf { it.isNotEmpty() }
+        val pinOrPairToken = cleanPairToken ?: cleanPin.orEmpty()
+        val popTs = System.currentTimeMillis() / 1000L
+        val popMessage = "noborders-pair-pop-v1:$pinOrPairToken:$pubB64:$popTs"
+        val popSigB64 = CryptoManager.signPop(keyPair.private, popMessage)
+
         val bodyJson = JSONObject()
             .put("device_id", deviceId)
             .put("device_name", getDeviceName())
             .put("platform", "android")
             .put("device_model", getDeviceModel())
             .put("client_type", "native")
-            .put("ecdh_public_b64", CryptoManager.spkiBase64(keyPair))
+            .put("ecdh_public_b64", pubB64)
+            .put("pop_ts", popTs)
+            .put("pop_sig_b64", popSigB64)
         if (hwId.isNotBlank()) bodyJson.put("hardware_id", hwId)
-        if (!pin.isNullOrBlank()) bodyJson.put("pin", pin)
-        if (!pairToken.isNullOrBlank()) bodyJson.put("pair_token", pairToken)
+        if (!cleanPin.isNullOrBlank()) bodyJson.put("pin", cleanPin)
+        if (!cleanPairToken.isNullOrBlank()) bodyJson.put("pair_token", cleanPairToken)
 
         val rawLanCandidates = mutableListOf<String>()
         macUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() }?.let { rawLanCandidates.add(it) }

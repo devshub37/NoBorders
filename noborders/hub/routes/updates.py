@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -15,6 +17,7 @@ from ...core.updater import (
     download_verified_asset,
     fetch_latest_release,
     is_newer_version,
+    validate_github_release_url,
 )
 
 if TYPE_CHECKING:
@@ -91,9 +94,24 @@ def register_updates_routes(app: web.Application, hub: "MacHubServer") -> None:
         expected_sha = str(body.get("sha256") or "").strip().lower()
         if not url:
             return web.json_response({"error": "bad_request", "message": "Missing update download URL"}, status=400)
+        if not re.fullmatch(r"[0-9a-f]{64}", expected_sha):
+            return web.json_response(
+                {"error": "bad_request", "message": "Missing or invalid 64-hex SHA-256 checksum"},
+                status=400,
+            )
+        allowed_origin = os.environ.get("NOBORDERS_UPDATE_MANIFEST_URL") or None
+        try:
+            safe_url = validate_github_release_url(url, allowed_loopback_origin=allowed_origin)
+        except ValueError as exc:
+            return web.json_response({"error": "forbidden", "message": str(exc)}, status=403)
         dest = hub.config.state_dir / "updates" / filename
         try:
-            meta = await download_verified_asset(url, dest, expected_sha256=expected_sha or None)
+            meta = await download_verified_asset(
+                safe_url,
+                dest,
+                expected_sha256=expected_sha,
+                require_sha256=True,
+            )
             return web.json_response(meta)
         except Exception as exc:
             return web.json_response({"error": "update_download_failed", "message": str(exc)}, status=400)

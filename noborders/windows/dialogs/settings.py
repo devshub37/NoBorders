@@ -21,6 +21,7 @@ from ..theme import (
     THEME,
     is_windows_startup_enabled,
     make_scaler,
+    pulse_confirm_button,
     resolve_fonts,
     set_windows_startup,
     styled_button,
@@ -606,6 +607,10 @@ def open_settings_dialog(
         )
 
     dlg_auto_mount_var = tk.BooleanVar(value=bool(auto_mount_var.get()))
+    snap_init = controller.snapshot()
+    perm_del_var = tk.BooleanVar(
+        value=bool(snap_init.get("allow_permanent_delete", controller.settings.allow_permanent_delete))
+    )
     tray_var = tk.BooleanVar(value=controller.settings.minimize_to_tray)
     startup_val = is_windows_startup_enabled() if sys.platform == "win32" else controller.settings.run_at_startup
     startup_var = tk.BooleanVar(value=startup_val)
@@ -672,6 +677,10 @@ def open_settings_dialog(
                 _open_updates(dlg, True)
             elif lbl == "Auto-Open Explorer":
                 dlg_auto_mount_var.set(not bool(dlg_auto_mount_var.get()))
+            elif lbl == "Allow Permanent Delete":
+                perm_del_var.set(not bool(perm_del_var.get()))
+            elif lbl == "Copy Debug Info":
+                _copy_debug_info()
             else:
                 show_toast(lbl)
 
@@ -739,6 +748,7 @@ def open_settings_dialog(
 
     for label_txt, var_obj in (
         ("Auto-open Windows File Explorer when a device links", dlg_auto_mount_var),
+        ("Allow permanent delete (skip Recycle Bin)", perm_del_var),
         ("Keep running in System Tray when window is closed", tray_var),
         ("Start NoBorders automatically when Windows starts", startup_var),
     ):
@@ -862,7 +872,7 @@ def open_settings_dialog(
     ).pack(side="right")
     refresh_perm_rows()
 
-    # --- Remembered Devices ---
+    # --- Remembered Devices & Diagnostics ---
     rem_card = tk.Frame(
         body,
         bg=THEME["white"],
@@ -879,7 +889,7 @@ def open_settings_dialog(
     rem_info.pack(side="left", fill="x", expand=True)
     tk.Label(
         rem_info,
-        text="Remembered Devices",
+        text="Remembered Devices & Diagnostics",
         font=(font_family, 9, "bold"),
         fg=THEME["ink"],
         bg=THEME["white"],
@@ -892,8 +902,41 @@ def open_settings_dialog(
         bg=THEME["white"],
     )
     rem_sub.pack(anchor="w")
+
+    rem_btn_row = tk.Frame(rem_card, bg=THEME["white"])
+    rem_btn_row.pack(side="right")
+
+    debug_btn_ref: dict[str, Optional[tk.Button]] = {"btn": None}
+
+    def _copy_debug_info() -> None:
+        try:
+            bundle_txt = controller.build_diagnostics_bundle()
+            root.clipboard_clear()
+            root.clipboard_append(bundle_txt)
+            controller.record_recent_option("Copy Debug Info")
+            pulse_confirm_button(root, debug_btn_ref.get("btn"), "✓ Copied")
+            show_toast("Copied redacted debug info")
+        except Exception as exc:
+            messagebox.showerror("Copy Debug Info", str(exc), parent=dlg)
+
+    debug_btn = styled_button(
+        rem_btn_row,
+        text="Copy Debug Info",
+        command=_copy_debug_info,
+        bg=THEME["linen"],
+        fg=THEME["ink"],
+        hover_bg=THEME["linen_hover"],
+        font_size=8,
+        bold=False,
+        padx=9,
+        pady=4,
+        scale=scale,
+    )
+    debug_btn_ref["btn"] = debug_btn
+    debug_btn.pack(side="left", padx=(0, s(6)))
+
     styled_button(
-        rem_card,
+        rem_btn_row,
         text="Clear Offline",
         command=lambda: (
             _clear_offline(),
@@ -909,7 +952,7 @@ def open_settings_dialog(
         padx=9,
         pady=4,
         scale=scale,
-    ).pack(side="right")
+    ).pack(side="left")
 
     def save_and_restart() -> None:
         new_relay = relay_var.get().strip()
@@ -925,11 +968,15 @@ def open_settings_dialog(
         new_auto_mount = bool(dlg_auto_mount_var.get())
         if new_auto_mount != bool(controller.settings.auto_mount_finder):
             controller.settings.record_recent("Auto-Open Explorer")
+        new_perm_del = bool(perm_del_var.get())
+        if new_perm_del != bool(controller.settings.allow_permanent_delete):
+            controller.settings.record_recent("Allow Permanent Delete")
         controller.settings.relay_url = new_relay
         controller.settings.public_relay_url = new_relay
         controller.settings.device_name = new_name
         auto_mount_var.set(new_auto_mount)
         controller.settings.auto_mount_finder = new_auto_mount
+        controller.settings.allow_permanent_delete = new_perm_del
         controller.settings.minimize_to_tray = bool(tray_var.get())
         controller.settings.run_at_startup = bool(startup_var.get())
         controller.settings.save(controller.state_dir)
@@ -938,8 +985,10 @@ def open_settings_dialog(
         close_settings()
         if restart_needed:
             controller.restart()
+            controller.set_allow_permanent_delete(new_perm_del)
             show_toast("Hub restarted with updated settings")
         else:
+            controller.set_allow_permanent_delete(new_perm_del)
             on_toggle_auto_mount()
         refresh_ui_now()
 

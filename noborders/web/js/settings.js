@@ -9,8 +9,10 @@ import {
   escapeHtml,
   getRecentOptions,
   getSavedClientDeviceName,
+  hasWebCrypto,
   openModalFrom,
   policySummaryText,
+  pulseConfirmButton,
   recordRecentOption,
   saveClientDeviceName,
   state,
@@ -18,6 +20,7 @@ import {
 } from './api.js';
 import { openBrowserAccessModal, openDefaultAccessModal } from './access-modal.js';
 import { renderLocalShareLists } from './browser-bridge.js';
+import { copyTextToDevice } from './clipboard.js';
 import { loadPane } from './explorer.js';
 import { refreshPeers, showPairModal } from './pairing.js';
 
@@ -73,6 +76,8 @@ export function updateSettingsSummaries() {
   const isAdmin = state.role === 'mac_admin';
   $('settingsAdminAccessRow').classList.toggle('hidden', !isAdmin);
   $('settingsDevicesCard').classList.toggle('hidden', !isAdmin);
+  if ($('settingsPermDeleteRow')) $('settingsPermDeleteRow').classList.toggle('hidden', !isAdmin);
+  if ($('settingsAllowPermDelete')) $('settingsAllowPermDelete').checked = Boolean(state.allowPermanentDelete);
   $('settingsPeerAccessRow').classList.toggle('hidden', isAdmin || !state.token);
   if ($('settingsDefaultAccessSummary')) {
     $('settingsDefaultAccessSummary').textContent = policySummaryText(
@@ -114,7 +119,11 @@ export function renderRecentChips() {
     b.onclick = () => {
       if (lbl === 'Default Device Access' && state.role === 'mac_admin') openDefaultAccessModal(b);
       else if (lbl === 'Shared File Access') openBrowserAccessModal(b);
-      else if (lbl === 'Clear Offline Devices' && $('btnClearOfflinePeers')) $('btnClearOfflinePeers').click();
+      else if (lbl === 'Permanent Delete' && $('settingsAllowPermDelete') && state.role === 'mac_admin') {
+        $('settingsAllowPermDelete').click();
+      } else if (lbl === 'Copy Debug Info' && $('btnCopyDebugInfo')) {
+        $('btnCopyDebugInfo').click();
+      } else if (lbl === 'Clear Offline Devices' && $('btnClearOfflinePeers')) $('btnClearOfflinePeers').click();
       else if (lbl === 'Grant All Permissions' && $('btnGrantAllPerms')) $('btnGrantAllPerms').click();
       else if (lbl === 'Connect / QR') {
         closeModal('settingsModal');
@@ -159,6 +168,67 @@ export function openSettingsModal(triggerEl) {
     $('chkAutoClip').dispatchEvent(new Event('change'));
     recordRecentOption('Auto-sync Clipboard');
   };
+  if ($('settingsAllowPermDelete')) {
+    $('settingsAllowPermDelete').checked = Boolean(state.allowPermanentDelete);
+    $('settingsAllowPermDelete').onchange = async (e) => {
+      const nextVal = Boolean(e.target.checked);
+      try {
+        const res = await apiFetch('/api/finder/settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ allow_permanent_delete: nextVal }),
+        });
+        state.allowPermanentDelete = Boolean(res.allow_permanent_delete);
+        $('settingsAllowPermDelete').checked = state.allowPermanentDelete;
+        recordRecentOption('Permanent Delete');
+        toast(state.allowPermanentDelete ? 'Permanent delete enabled' : 'Deletions use Trash / Recycle Bin');
+        renderRecentChips();
+      } catch (err) {
+        e.target.checked = Boolean(state.allowPermanentDelete);
+        toast('Error updating delete setting: ' + err.message);
+      }
+    };
+  }
+  if ($('btnCopyDebugInfo')) {
+    $('btnCopyDebugInfo').onclick = async () => {
+      const summary = {
+        generated_at: new Date().toISOString(),
+        client: {
+          role: state.role || 'unauthenticated',
+          transport: IS_RELAY ? 'relay' : 'lan',
+          host_name: state.macName,
+          host_platform: state.hostPlatform,
+          has_webcrypto: hasWebCrypto(),
+          user_agent: navigator.userAgent,
+          connected_peers: (state.peers || []).filter((p) => p.connected).length,
+          total_peers: (state.peers || []).length,
+          selected_peer_id: state.selectedPeerId || null,
+        },
+        hub_diagnostics: null,
+      };
+      if (state.token) {
+        try {
+          summary.hub_diagnostics = await apiFetch('/api/diagnostics');
+        } catch (err) {
+          summary.hub_diagnostics = { error: err.message || 'unavailable' };
+        }
+      }
+      const text = JSON.stringify(summary, null, 2);
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text);
+          pulseConfirmButton($('btnCopyDebugInfo'), 'Copied');
+          toast('Copied redacted debug info');
+        } else {
+          await copyTextToDevice(text, $('btnCopyDebugInfo'));
+        }
+      } catch (_) {
+        await copyTextToDevice(text, $('btnCopyDebugInfo'));
+      }
+      recordRecentOption('Copy Debug Info');
+      renderRecentChips();
+    };
+  }
   $('btnSettingsDefaultAccess').onclick = (ev) => openDefaultAccessModal(ev.currentTarget);
   $('btnSettingsPeerAccess').onclick = (ev) => openBrowserAccessModal(ev.currentTarget);
   $('btnSettingsOpenPair').onclick = () => {

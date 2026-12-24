@@ -4,15 +4,22 @@ import {
   $,
   API_BASE,
   IS_ANDROID_UA,
+  apiFetch,
   base64ToBytes,
   bytesToBase64,
   clientIdentityPayload,
+  decryptE2eeV2Envelope,
   defaultDeviceLabel,
+  deriveE2eeV2SessionKey,
+  deriveStaticSharedKeyBytes,
   detectedPlatform,
+  encryptE2eeV2Envelope,
   escapeHtml,
   formatBytes,
+  getOrCreateWebCryptoIdentity,
   getSavedClientDeviceName,
   guessMimeByName,
+  hasWebCrypto,
   hooks,
   hostLabel,
   isBrowserPathAllowed,
@@ -552,15 +559,66 @@ export async function handleBrowserStorageRpc(method, params) {
   throw e;
 }
 
+let _bridgeConnecting = false;
+
 export function connectPhonePeerBridge() {
   if (!state.token || state.role !== 'peer') return;
+  if (_bridgeConnecting || (state.peerWs && state.peerWs.readyState <= 1)) return;
+  _bridgeConnecting = true;
+  _openPhonePeerBridge().finally(() => {
+    _bridgeConnecting = false;
+  });
+}
+
+async function _openPhonePeerBridge() {
+  if (!state.token || state.role !== 'peer') return;
   if (state.peerWs && state.peerWs.readyState <= 1) return;
+
+  let useE2ee = false;
+  let webIdent = null;
+  let ephPair = null;
+  let ephPubB64 = '';
+
+  if (hasWebCrypto()) {
+    try {
+      webIdent = await getOrCreateWebCryptoIdentity();
+      if (!state.macPubB64) {
+        try {
+          const info = await apiFetch('/api/network/status');
+          if (info && info.pairing && info.pairing.mac_pub_b64) {
+            state.macPubB64 = info.pairing.mac_pub_b64;
+          }
+          if (info && info.mac_id && !state.macId) state.macId = info.mac_id;
+        } catch (_) {}
+      }
+      if (webIdent && state.macPubB64) {
+        ephPair = await window.crypto.subtle.generateKey(
+          { name: 'ECDH', namedCurve: 'P-256' },
+          true,
+          ['deriveBits']
+        );
+        const ephSpki = await window.crypto.subtle.exportKey('spki', ephPair.publicKey);
+        ephPubB64 = bytesToBase64(new Uint8Array(ephSpki));
+        useE2ee = true;
+      }
+    } catch (_) {
+      useE2ee = false;
+    }
+  }
+
+  if (!state.token || state.role !== 'peer') return;
 
   const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const wsUrl = `${wsProto}//${location.host}${API_BASE}/ws/peer`;
   const ws = new WebSocket(wsUrl);
   state.peerWs = ws;
   let authed = false;
+  let e2eeActive = false;
+  let sessionKey = null;
+  let sendSeq = 0;
+  let recvSeq = 0;
+  let recvChain = Promise.resolve();
+  let sendChain = Promise.resolve();
 
   const setBadge = (text, ok) => {
     $('bridgePill').textContent = text;
@@ -569,87 +627,143 @@ export function connectPhonePeerBridge() {
     $('mobileBridgeBadge').className = ok ? 'pill' : 'pill warn';
   };
 
-  ws.onopen = () => {
-    const ident = clientIdentityPayload();
-    ws.send(
-      JSON.stringify({
-        type: 'peer_auth',
-        token: state.token,
-        e2ee: false,
-        device_info: {
-          platform: ident.platform,
-          device_name: ident.device_name,
-          device_model: ident.device_model,
-          client_type: 'web',
-          device_fingerprint: ident.device_fingerprint,
-          browser_bridge: true,
-        },
-      })
-    );
+  const sendBridgeMsg = (payload) => {
+    sendChain = sendChain.then(async () => {
+      if (ws.readyState !== 1) return;
+      if (e2eeActive && sessionKey) {
+        sendSeq += 1;
+        const env = await encryptE2eeV2Envelope(sessionKey, payload, sendSeq, 'p2h');
+        ws.send(JSON.stringify(env));
+      } else {
+        ws.send(JSON.stringify(payload));
+      }
+    });
+    return sendChain;
   };
 
-  ws.onmessage = async (ev) => {
-    try {
-      const msg = JSON.parse(ev.data);
-      if (!authed) {
-        if (msg.type === 'peer_auth_ok') {
-          authed = true;
-          const pol = msg.access_policy && typeof msg.access_policy === 'object' ? msg.access_policy : null;
+  ws.onopen = () => {
+    const ident = clientIdentityPayload();
+    const authPayload = {
+      type: 'peer_auth',
+      token: state.token,
+      e2ee: useE2ee,
+      device_info: {
+        platform: ident.platform,
+        device_name: ident.device_name,
+        device_model: ident.device_model,
+        client_type: 'web',
+        device_fingerprint: ident.device_fingerprint,
+        browser_bridge: true,
+      },
+    };
+    if (useE2ee && ephPubB64) {
+      authPayload.ephemeral_pub_b64 = ephPubB64;
+    }
+    ws.send(JSON.stringify(authPayload));
+  };
+
+  ws.onmessage = (ev) => {
+    recvChain = recvChain.then(async () => {
+      try {
+        let msg = JSON.parse(ev.data);
+        if (!authed) {
+          if (msg.type === 'peer_auth_ok') {
+            if (useE2ee) {
+              if (!msg.e2ee || msg.e2ee_v !== 2 || !msg.ephemeral_pub_b64) {
+                ws.close(4003, 'E2EE v2 required');
+                return;
+              }
+              const staticShared = await deriveStaticSharedKeyBytes(
+                webIdent.ecdhPrivateKey,
+                state.macPubB64
+              );
+              const macId = msg.mac_id || state.macId || '';
+              const peerId = msg.peer_id || state.peerId || '';
+              if (peerId) state.peerId = peerId;
+              sessionKey = await deriveE2eeV2SessionKey(
+                staticShared,
+                ephPair.privateKey,
+                msg.ephemeral_pub_b64,
+                macId,
+                peerId
+              );
+              e2eeActive = true;
+              sendSeq = 0;
+              recvSeq = 0;
+            }
+            authed = true;
+            const pol = msg.access_policy && typeof msg.access_policy === 'object' ? msg.access_policy : null;
+            state.peerReadonly =
+              pol && typeof pol.readonly === 'boolean'
+                ? pol.readonly
+                : typeof msg.readonly === 'boolean'
+                  ? msg.readonly
+                  : true;
+            applyPeerAccessUi();
+            setBadge(state.peerReadonly ? 'View Only' : 'Phone Linked', true);
+          } else {
+            ws.close();
+          }
+          return;
+        }
+
+        if (e2eeActive) {
+          if (!msg || typeof msg !== 'object' || msg.e2ee !== 2) {
+            ws.close(4003, 'Plaintext rejected');
+            return;
+          }
+          const dec = await decryptE2eeV2Envelope(sessionKey, msg, recvSeq, 'h2p');
+          recvSeq = dec.seq;
+          msg = dec.payload;
+        }
+
+        if (msg.type === 'notify' && msg.method === 'peer.access_changed') {
+          const params = msg.params || {};
+          const pol = params.access_policy && typeof params.access_policy === 'object' ? params.access_policy : null;
           state.peerReadonly =
             pol && typeof pol.readonly === 'boolean'
               ? pol.readonly
-              : typeof msg.readonly === 'boolean'
-                ? msg.readonly
+              : typeof params.readonly === 'boolean'
+                ? params.readonly
                 : true;
           applyPeerAccessUi();
           setBadge(state.peerReadonly ? 'View Only' : 'Phone Linked', true);
-        } else {
-          ws.close();
+          toast(state.peerReadonly ? 'View-only mode turned on' : 'Full file access turned on');
+          renderEntries('mac');
+          return;
         }
-        return;
-      }
-      if (msg.type === 'notify' && msg.method === 'peer.access_changed') {
-        const params = msg.params || {};
-        const pol = params.access_policy && typeof params.access_policy === 'object' ? params.access_policy : null;
-        state.peerReadonly =
-          pol && typeof pol.readonly === 'boolean'
-            ? pol.readonly
-            : typeof params.readonly === 'boolean'
-              ? params.readonly
-              : true;
-        applyPeerAccessUi();
-        setBadge(state.peerReadonly ? 'View Only' : 'Phone Linked', true);
-        toast(state.peerReadonly ? 'View-only mode turned on' : 'Full file access turned on');
-        renderEntries('mac');
-        return;
-      }
-      if (msg.type === 'notify' && msg.method === 'peer.unlinked') {
-        toast('Device unlinked');
-        state.token = null;
-        state.role = null;
-        localStorage.removeItem(storageKey('session'));
-        ws.close();
-        if (hooks.showPairModal) hooks.showPairModal(false);
-        return;
-      }
-      if (msg.type === 'req') {
-        try {
-          const res = await handleBrowserStorageRpc(msg.method, msg.params || {});
-          ws.send(JSON.stringify({ type: 'res', id: msg.id, result: res }));
-        } catch (err) {
-          ws.send(
-            JSON.stringify({
+        if (msg.type === 'notify' && msg.method === 'peer.unlinked') {
+          toast('Device unlinked');
+          state.token = null;
+          state.role = null;
+          localStorage.removeItem(storageKey('session'));
+          ws.close();
+          if (hooks.showPairModal) hooks.showPairModal(false);
+          return;
+        }
+        if (msg.type === 'req') {
+          try {
+            const res = await handleBrowserStorageRpc(msg.method, msg.params || {});
+            await sendBridgeMsg({ type: 'res', id: msg.id, result: res });
+          } catch (err) {
+            await sendBridgeMsg({
               type: 'res',
               id: msg.id,
               error: { code: 'storage_error', status: err.status || 400, message: err.message || 'Error' },
-            })
-          );
+            });
+          }
+        } else if (msg.type === 'notify' && msg.method === 'clipboard.changed') {
+          const entry = msg.params && msg.params.entry;
+          if (entry && entry.text) toast('Clipboard from ' + (entry.source_name || 'Mac'));
         }
-      } else if (msg.type === 'notify' && msg.method === 'clipboard.changed') {
-        const entry = msg.params && msg.params.entry;
-        if (entry && entry.text) toast('Clipboard from ' + (entry.source_name || 'Mac'));
+      } catch (_) {
+        if (e2eeActive) {
+          try {
+            ws.close(4003, 'Invalid encrypted frame');
+          } catch (_) {}
+        }
       }
-    } catch (_) {}
+    });
   };
 
   ws.onclose = () => {

@@ -5,6 +5,7 @@ import Security
 enum CryptoManager {
     private static let hkdfSalt = Data("noborders-salt-v1".utf8)
     private static let hkdfInfo = Data("noborders-e2ee-v1".utf8)
+    private static let sessionV2Salt = Data("noborders-session-v2".utf8)
     private static let keychainService = "com.noborders.ios.identity"
     private static let p256SpkiPrefix = Data([
         0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2A, 0x86,
@@ -63,7 +64,12 @@ enum CryptoManager {
         return spki.base64EncodedString()
     }
 
-    static func deriveSharedKey(privateKey: P256.KeyAgreement.PrivateKey, peerSpkiBase64: String) throws -> SymmetricKey {
+    static func generateEphemeralKeyPair() -> (privateKey: P256.KeyAgreement.PrivateKey, spkiBase64: String) {
+        let priv = P256.KeyAgreement.PrivateKey()
+        return (priv, spkiBase64(for: priv))
+    }
+
+    static func parsePeerPublicKey(_ peerSpkiBase64: String) throws -> P256.KeyAgreement.PublicKey {
         guard let raw = Data(base64Encoded: peerSpkiBase64) else {
             throw NSError(domain: "NoBordersCrypto", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid SPKI base64"])
         }
@@ -75,7 +81,11 @@ enum CryptoManager {
         } else {
             throw NSError(domain: "NoBordersCrypto", code: 2, userInfo: [NSLocalizedDescriptionKey: "Unsupported P-256 key format"])
         }
-        let peerPub = try P256.KeyAgreement.PublicKey(x963Representation: x963)
+        return try P256.KeyAgreement.PublicKey(x963Representation: x963)
+    }
+
+    static func deriveSharedKey(privateKey: P256.KeyAgreement.PrivateKey, peerSpkiBase64: String) throws -> SymmetricKey {
+        let peerPub = try parsePeerPublicKey(peerSpkiBase64)
         let secret = try privateKey.sharedSecretFromKeyAgreement(with: peerPub)
         return secret.hkdfDerivedSymmetricKey(
             using: SHA256.self,
@@ -83,6 +93,37 @@ enum CryptoManager {
             sharedInfo: hkdfInfo,
             outputByteCount: 32
         )
+    }
+
+    static func deriveSessionKey(
+        staticSharedKey: SymmetricKey,
+        ephemeralPrivateKey: P256.KeyAgreement.PrivateKey,
+        peerEphemeralPublicB64: String,
+        macId: String,
+        peerId: String
+    ) throws -> SymmetricKey {
+        let peerEphPub = try parsePeerPublicKey(peerEphemeralPublicB64)
+        let ephSecret = try ephemeralPrivateKey.sharedSecretFromKeyAgreement(with: peerEphPub)
+        var ikmData = staticSharedKey.withUnsafeBytes { Data($0) }
+        ephSecret.withUnsafeBytes { ikmData.append(contentsOf: $0) }
+        let ikm = SymmetricKey(data: ikmData)
+        let info = Data("noborders-e2ee-v2:\(macId):\(peerId)".utf8)
+        return HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: ikm,
+            salt: sessionV2Salt,
+            info: info,
+            outputByteCount: 32
+        )
+    }
+
+    static func signPop(message: String, privateKey: P256.KeyAgreement.PrivateKey) throws -> String {
+        let signingKey = try P256.Signing.PrivateKey(x963Representation: privateKey.x963Representation)
+        let sig = try signingKey.signature(for: Data(message.utf8))
+        return sig.derRepresentation.base64EncodedString()
+    }
+
+    static func signPop(message: String) throws -> String {
+        try signPop(message: message, privateKey: loadOrCreatePrivateKey())
     }
 
     static func encryptEnvelope(key: SymmetricKey, payload: [String: Any]) throws -> [String: Any] {
@@ -97,7 +138,9 @@ enum CryptoManager {
     }
 
     static func decryptEnvelope(key: SymmetricKey, envelope: [String: Any]) throws -> [String: Any] {
-        guard let nonceB64 = envelope["nonce"] as? String,
+        guard !(envelope["e2ee"] is Bool),
+              (envelope["e2ee"] as? Int) == 1,
+              let nonceB64 = envelope["nonce"] as? String,
               let ctB64 = envelope["ct"] as? String,
               let nonceData = Data(base64Encoded: nonceB64),
               let ctAndTag = Data(base64Encoded: ctB64),
@@ -113,5 +156,56 @@ enum CryptoManager {
             throw NSError(domain: "NoBordersCrypto", code: 4, userInfo: [NSLocalizedDescriptionKey: "Expected JSON dictionary"])
         }
         return obj
+    }
+
+    static func encryptEnvelopeV2(
+        key: SymmetricKey,
+        payload: [String: Any],
+        direction: String,
+        seq: Int
+    ) throws -> [String: Any] {
+        guard seq >= 1 else {
+            throw NSError(domain: "NoBordersCrypto", code: 5, userInfo: [NSLocalizedDescriptionKey: "E2EE v2 sequence must be >= 1"])
+        }
+        let raw = try JSONSerialization.data(withJSONObject: payload, options: [])
+        let aad = Data("noborders-rpc-v2:\(direction):\(seq)".utf8)
+        let sealed = try AES.GCM.seal(raw, using: key, authenticating: aad)
+        let ctAndTag = sealed.ciphertext + sealed.tag
+        return [
+            "e2ee": 2,
+            "seq": seq,
+            "nonce": Data(sealed.nonce).base64EncodedString(),
+            "ct": ctAndTag.base64EncodedString()
+        ]
+    }
+
+    static func decryptEnvelopeV2(
+        key: SymmetricKey,
+        envelope: [String: Any],
+        direction: String,
+        expectedMinSeq: Int = 1
+    ) throws -> (payload: [String: Any], seq: Int) {
+        guard !(envelope["e2ee"] is Bool),
+              (envelope["e2ee"] as? Int) == 2,
+              !(envelope["seq"] is Bool),
+              let seq = envelope["seq"] as? Int,
+              seq >= expectedMinSeq,
+              let nonceB64 = envelope["nonce"] as? String,
+              let ctB64 = envelope["ct"] as? String,
+              let nonceData = Data(base64Encoded: nonceB64),
+              let ctAndTag = Data(base64Encoded: ctB64),
+              ctAndTag.count >= 16 else {
+            throw NSError(domain: "NoBordersCrypto", code: 6, userInfo: [NSLocalizedDescriptionKey: "Invalid or replayed E2EE v2 envelope"])
+        }
+        let aad = Data("noborders-rpc-v2:\(direction):\(seq)".utf8)
+        let nonce = try AES.GCM.Nonce(data: nonceData)
+        let ct = ctAndTag.prefix(ctAndTag.count - 16)
+        let tag = ctAndTag.suffix(16)
+        let box = try AES.GCM.SealedBox(nonce: nonce, ciphertext: ct, tag: tag)
+        let plain = try AES.GCM.open(box, using: key, authenticating: aad)
+        guard let obj = try JSONSerialization.jsonObject(with: plain) as? [String: Any] else {
+            throw NSError(domain: "NoBordersCrypto", code: 4, userInfo: [NSLocalizedDescriptionKey: "Expected JSON dictionary"])
+        }
+        return (obj, seq)
     }
 }
