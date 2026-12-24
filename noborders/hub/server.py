@@ -30,7 +30,7 @@ from ..core.crypto import (
 )
 from ..core.discovery import BonjourAdvertiser, UdpDiscoveryResponder, get_local_ipv4_interfaces
 from ..core.identity import DeviceIdentity, PairedPeer, PairStore
-from ..core.logging_setup import configure_logging
+from ..core.logging_setup import close_logging, configure_logging
 from ..core.mkv_hls import MkvHlsCache
 from ..core.ratelimit import SlidingWindowRateLimiter
 from ..core.rpc import RpcError, RpcPeer
@@ -321,6 +321,7 @@ class MacHubServer:
             await self._tls_runner.cleanup()
         if self._runner is not None:
             await self._runner.cleanup()
+        close_logging("hub")
 
     @staticmethod
     def _site_port(site: web.TCPSite, fallback: int) -> int:

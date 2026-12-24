@@ -58,6 +58,28 @@ def get_log_path(name: str = "hub", state_dir: Optional[Path] = None) -> Path:
     return base_dir / "logs" / f"{safe_name}.log"
 
 
+def _resolve_logger_name(safe_name: str, logger_name: Optional[str] = None) -> str:
+    if logger_name is not None:
+        return logger_name
+    if safe_name in {"hub", "noborders"}:
+        return "noborders"
+    return f"noborders.{safe_name}"
+
+
+def close_logging(name: str = "hub", *, logger_name: Optional[str] = None) -> None:
+    """Detach and close handlers previously configured for `name` by `configure_logging`."""
+    safe_name = _sanitize_name(name)
+    target_logger_name = _resolve_logger_name(safe_name, logger_name)
+    logger = logging.getLogger(target_logger_name)
+    for handler in list(logger.handlers):
+        if getattr(handler, "_noborders_log_name", None) == safe_name:
+            logger.removeHandler(handler)
+            try:
+                handler.close()
+            except Exception:
+                pass
+
+
 def configure_logging(
     name: str = "hub",
     state_dir: Optional[Path] = None,
@@ -73,14 +95,7 @@ def configure_logging(
     log_path = get_log_path(safe_name, state_dir=state_dir)
     log_path.parent.mkdir(parents=True, exist_ok=True)
 
-    if logger_name is None:
-        if safe_name in {"hub", "noborders"}:
-            target_logger_name = "noborders"
-        else:
-            target_logger_name = f"noborders.{safe_name}"
-    else:
-        target_logger_name = logger_name
-
+    target_logger_name = _resolve_logger_name(safe_name, logger_name)
     logger = logging.getLogger(target_logger_name)
     logger.setLevel(level)
     logger.propagate = False

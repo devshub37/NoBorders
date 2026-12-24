@@ -598,3 +598,20 @@ async def test_default_permanent_delete_false_and_diagnostics_redaction(tmp_path
                 assert "peers" not in pdiag
     finally:
         await hub.stop()
+
+
+async def test_hub_stop_closes_rotating_log_handler(tmp_path: Path):
+    import logging
+
+    hub = _make_hub(tmp_path)
+    logger = logging.getLogger("noborders")
+    handlers = [h for h in logger.handlers if getattr(h, "_noborders_log_name", None) == "hub"]
+    assert len(handlers) == 1
+    handler = handlers[0]
+    assert getattr(handler, "stream", None) is not None
+
+    await hub.start()
+    await hub.stop()
+
+    assert handler not in logger.handlers
+    assert getattr(handler, "stream", None) is None
