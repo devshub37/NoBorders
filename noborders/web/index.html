@@ -4,9 +4,11 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
   <meta name="theme-color" content="#110F0D" />
+  <meta name="description" content="Wirelessly browse, stream, and sync files and clipboard between your computer and phone over Wi-Fi or private relay." />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>NoBorders — Cross-Device Storage &amp; Clipboard</title>
+  <title>NoBorders — Cross-Device Files &amp; Clipboard</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23110F0D'/%3E%3Crect x='5' y='8' width='15' height='11' rx='2.2' fill='none' stroke='%23FFFFFF' stroke-width='2'/%3E%3Crect x='19' y='13' width='8' height='13' rx='2' fill='%237D4E2D' stroke='%23FFFFFF' stroke-width='1.8'/%3E%3C/svg%3E" />
   <link rel="manifest" href="manifest.json" />
   <link rel="stylesheet" href="static/app.css" />
   <link rel="stylesheet" href="static/player.css" />
@@ -15,192 +17,226 @@
   <div id="app" class="app-shell">
     <!-- Top Header -->
     <header class="topbar">
-      <div class="brand">
-        <div class="brand-mark" aria-hidden="true">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <button class="brand brand-btn" id="btnBrandHome" type="button" aria-label="NoBorders — go to home folder" title="Go to home folder">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="2" y="4" width="14" height="10" rx="2" stroke="#FFFFFF" />
             <path d="M6 18h6" stroke="#C69A72" />
             <rect x="15" y="9" width="7" height="12" rx="1.8" fill="#8B5A34" stroke="#FFFFFF" stroke-width="1.7" />
           </svg>
-        </div>
-        <div>
-          <div class="brand-title">NoBorders</div>
-          <div class="brand-sub" id="macNameLabel">Connecting…</div>
-        </div>
-      </div>
-
-      <div class="topbar-status">
-        <span class="pill" id="transportPill">Checking link…</span>
-        <span class="pill pill-muted" id="peerCountPill">0 online</span>
-        <span class="pill pill-bridge hidden" id="bridgePill">Phone Linked</span>
-      </div>
+        </span>
+        <span class="brand-text">
+          <span class="brand-title">NoBorders</span>
+          <span class="brand-sub" id="macNameLabel">Connecting…</span>
+        </span>
+      </button>
 
       <div class="topbar-actions">
-        <a class="btn btn-dark desktop-only" href="static/player.html" target="_blank" rel="noopener" id="btnOpenPlayer" style="text-decoration:none;">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><polygon points="10 9 16 12 10 15 10 9"/></svg>
-          <span>Player</span>
-        </a>
-        <button class="btn btn-dark desktop-only" id="btnOpenClipboard" type="button">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>
+        <button class="pill pill-status" id="peerCountPill" type="button" title="Linked devices">0 online</button>
+        <span class="pill pill-bridge hidden" id="bridgePill">Phone Linked</span>
+
+        <button class="btn btn-dark desktop-only" id="btnOpenClipboard" type="button" aria-label="Clipboard" title="Open Clipboard">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>
           <span>Clipboard</span>
           <span class="badge hidden" id="clipBadge">New</span>
         </button>
-        <button class="btn btn-dark" id="btnOpenGuide" type="button" title="Quick Guide" aria-label="Quick Guide">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-          <span class="desktop-only">Guide</span>
+
+        <button class="btn btn-dark btn-icon" id="btnOpenGuide" type="button" title="Quick Guide" aria-label="Quick Guide">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
         </button>
-        <button class="btn btn-dark" id="btnOpenSettings" type="button">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-          <span>Settings</span>
+
+        <button class="btn btn-dark btn-icon" id="btnOpenSettings" type="button" title="Settings" aria-label="Settings">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         </button>
-        <button class="btn btn-light" id="btnOpenPair" type="button">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM18 18h3v3h-3zM14 20h2"/></svg>
-          <span>Connect / QR</span>
+
+        <button class="btn btn-light desktop-only" id="btnOpenPair" type="button">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM18 18h3v3h-3zM14 20h2"/></svg>
+          <span>Connect</span>
         </button>
-        <button class="btn btn-dark hidden" id="btnSignOut" type="button">Unlink</button>
       </div>
     </header>
 
     <!-- Main Workspace -->
-    <main class="workspace" id="workspace">
-      <!-- Left Pane: Mac Storage -->
-      <section class="pane active-mobile" id="paneMac" data-pane="mac">
+    <main class="workspace role-admin" id="workspace">
+      <!-- Left Pane: Host Computer Storage -->
+      <section class="pane active-mobile" id="paneMac" data-pane="mac" aria-label="Computer files">
         <div class="pane-header">
           <div class="pane-title-row">
             <div class="pane-heading">
               <span class="pane-icon" aria-hidden="true">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M2 20h20"/></svg>
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M2 20h20"/></svg>
               </span>
               <h2 id="hostPaneTitle">Device</h2>
-              <span class="pane-tag">This Device</span>
+              <span class="pane-meta-pill hidden" id="diskSummaryMac"></span>
             </div>
-            <span class="sel-pill hidden" id="selCountMac">0 selected</span>
-          </div>
-          <div class="pane-controls">
             <div class="search-wrap">
-              <svg class="search-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-              <input class="search-input" id="searchMac" type="search" placeholder="Search computer files…" />
+              <svg class="search-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+              <input class="search-input" id="searchMac" type="search" placeholder="Search files…" aria-label="Search computer files" autocomplete="off" />
+              <button class="search-clear hidden" id="clearSearchMac" type="button" aria-label="Clear search" title="Clear search">✕</button>
             </div>
-            <label class="chk-inline"><input type="checkbox" id="hiddenMac" /> Hidden</label>
           </div>
         </div>
 
-        <div class="breadcrumbs" id="crumbMac"></div>
-
-        <div class="toolbar">
-          <div class="toolbar-group">
-            <button class="btn btn-sm" id="macBtnUp" type="button">↑ Up</button>
-            <button class="btn btn-sm" id="macBtnRefresh" type="button">Refresh</button>
-            <button class="btn btn-sm" id="macBtnMkdir" type="button">+ Folder</button>
-            <button class="btn btn-sm" id="macBtnNewFile" type="button">+ Note</button>
-            <label class="btn btn-sm btn-brown">
-              Upload <input type="file" id="macUploadFiles" multiple hidden />
-            </label>
-            <label class="btn btn-sm">
-              + Folder <input type="file" id="macUploadFolder" webkitdirectory multiple hidden />
-            </label>
-          </div>
-          <div class="toolbar-selection hidden" id="selActionsMac">
-            <button class="btn btn-sm btn-black" id="macToPhoneCopy" type="button">Copy → Phone</button>
-            <button class="btn btn-sm" id="macToPhoneMove" type="button">Move → Phone</button>
-            <button class="btn btn-sm" id="macBtnZip" type="button">ZIP</button>
-            <button class="btn btn-sm btn-danger" id="macBtnDelete" type="button">Delete</button>
+        <div class="nav-bar">
+          <div class="breadcrumbs" id="crumbMac" aria-label="Folder path"></div>
+          <div class="nav-actions">
+            <div class="menu-wrap hidden" id="macAddMenuWrap">
+              <button class="btn btn-sm btn-brown" id="macBtnAdd" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="macAddMenu">+ Add</button>
+              <div class="nb-menu hidden" id="macAddMenu" role="menu">
+                <label class="nb-menu-item" role="menuitem" tabindex="0">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  <span>Upload Files</span>
+                  <input type="file" id="macUploadFiles" multiple hidden />
+                </label>
+                <label class="nb-menu-item" role="menuitem" tabindex="0">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/><path d="M12 10v6M9 13h6"/></svg>
+                  <span>Upload Folder</span>
+                  <input type="file" id="macUploadFolder" webkitdirectory multiple hidden />
+                </label>
+                <div class="nb-menu-sep" role="separator"></div>
+                <button class="nb-menu-item" id="macBtnMkdir" type="button" role="menuitem">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>
+                  <span>New Folder</span>
+                </button>
+                <button class="nb-menu-item" id="macBtnNewFile" type="button" role="menuitem">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2Z"/><path d="M12 18v-6M9 15h6"/></svg>
+                  <span>New Note</span>
+                </button>
+              </div>
+            </div>
+            <button class="btn btn-sm btn-icon-ghost" id="macBtnViewMode" type="button" title="Switch to Grid view" aria-label="Switch to Grid view" aria-pressed="false">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+            </button>
+            <button class="btn btn-sm btn-icon-ghost" id="macBtnRefresh" type="button" title="Refresh" aria-label="Refresh computer files">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+            </button>
           </div>
         </div>
 
         <div class="dropzone" id="dropMac" data-drop="mac">
-          <div class="file-list" id="listMac"></div>
+          <div class="file-list" id="listMac" aria-live="polite"></div>
+        </div>
+
+        <div class="sel-bar hidden" id="selActionsMac" role="region" aria-label="Selected items">
+          <div class="sel-bar-left">
+            <span class="sel-count" id="selCountMac">0 selected</span>
+            <button class="btn btn-sm btn-danger-dark" id="macBtnDelete" type="button">Delete</button>
+          </div>
+          <div class="sel-bar-actions">
+            <button class="btn btn-sm btn-light" id="macBtnZip" type="button">Download ZIP</button>
+            <button class="btn btn-sm btn-ghost-dark" id="macSelClear" type="button" aria-label="Clear selection" title="Clear selection">✕</button>
+          </div>
         </div>
       </section>
 
       <!-- Right Pane: Connected Phone Storage (Desktop) -->
-      <section class="pane" id="panePhone" data-pane="phone">
+      <section class="pane is-empty" id="panePhone" data-pane="phone" aria-label="Phone files">
         <div class="pane-header">
           <div class="pane-title-row">
             <div class="pane-heading">
               <span class="pane-icon" aria-hidden="true">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M11 18h2"/></svg>
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M11 18h2"/></svg>
               </span>
               <h2>Phone</h2>
+              <select class="peer-select phone-when-connected" id="peerSelect" aria-label="Select linked phone"></select>
+              <span class="finder-pill hidden phone-when-connected" id="finderStatusPill">In Finder</span>
             </div>
-            <div class="pane-heading">
-              <select class="peer-select" id="peerSelect"></select>
+            <div class="pane-heading phone-when-connected">
               <button class="btn btn-sm" id="btnPeerAccess" type="button">Access ▾</button>
               <button class="btn btn-sm btn-brown" id="btnMountFinder" type="button">Open in Finder</button>
-              <span class="sel-pill hidden" id="selCountPhone">0 selected</span>
             </div>
           </div>
-          <div class="pane-controls">
-            <div class="search-wrap">
-              <svg class="search-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-              <input class="search-input" id="searchPhone" type="search" placeholder="Search phone files…" />
-            </div>
-            <span class="finder-pill hidden" id="finderStatusPill">In Finder</span>
-            <label class="chk-inline"><input type="checkbox" id="hiddenPhone" /> Hidden</label>
+          <div class="search-wrap phone-when-connected">
+            <svg class="search-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input class="search-input" id="searchPhone" type="search" placeholder="Search phone files…" aria-label="Search phone files" autocomplete="off" />
+            <button class="search-clear hidden" id="clearSearchPhone" type="button" aria-label="Clear search" title="Clear search">✕</button>
           </div>
         </div>
 
-        <div class="breadcrumbs" id="crumbPhone"></div>
-
-        <div class="toolbar">
-          <div class="toolbar-group">
-            <button class="btn btn-sm" id="phoneBtnUp" type="button">↑ Up</button>
-            <button class="btn btn-sm" id="phoneBtnRefresh" type="button">Refresh</button>
-            <button class="btn btn-sm" id="phoneBtnMkdir" type="button">+ Folder</button>
-            <button class="btn btn-sm" id="phoneBtnNewFile" type="button">+ Note</button>
-            <label class="btn btn-sm btn-brown">
-              Upload <input type="file" id="phoneUploadFiles" multiple hidden />
-            </label>
-            <label class="btn btn-sm">
-              + Folder <input type="file" id="phoneUploadFolder" webkitdirectory multiple hidden />
-            </label>
-          </div>
-          <div class="toolbar-selection hidden" id="selActionsPhone">
-            <button class="btn btn-sm btn-black" id="phoneToMacCopy" type="button">← Copy to Host</button>
-            <button class="btn btn-sm" id="phoneToMacMove" type="button">← Move to Host</button>
-            <button class="btn btn-sm btn-danger" id="phoneBtnDelete" type="button">Delete</button>
+        <div class="nav-bar phone-when-connected">
+          <div class="breadcrumbs" id="crumbPhone" aria-label="Phone folder path"></div>
+          <div class="nav-actions">
+            <div class="menu-wrap hidden" id="phoneAddMenuWrap">
+              <button class="btn btn-sm btn-brown" id="phoneBtnAdd" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="phoneAddMenu">+ Add</button>
+              <div class="nb-menu hidden" id="phoneAddMenu" role="menu">
+                <label class="nb-menu-item" role="menuitem" tabindex="0">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  <span>Upload Files</span>
+                  <input type="file" id="phoneUploadFiles" multiple hidden />
+                </label>
+                <label class="nb-menu-item" role="menuitem" tabindex="0">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/><path d="M12 10v6M9 13h6"/></svg>
+                  <span>Upload Folder</span>
+                  <input type="file" id="phoneUploadFolder" webkitdirectory multiple hidden />
+                </label>
+                <div class="nb-menu-sep" role="separator"></div>
+                <button class="nb-menu-item" id="phoneBtnMkdir" type="button" role="menuitem">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>
+                  <span>New Folder</span>
+                </button>
+                <button class="nb-menu-item" id="phoneBtnNewFile" type="button" role="menuitem">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2Z"/><path d="M12 18v-6M9 15h6"/></svg>
+                  <span>New Note</span>
+                </button>
+              </div>
+            </div>
+            <button class="btn btn-sm btn-icon-ghost" id="phoneBtnViewMode" type="button" title="Switch to Grid view" aria-label="Switch to Grid view" aria-pressed="false">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+            </button>
+            <button class="btn btn-sm btn-icon-ghost" id="phoneBtnRefresh" type="button" title="Refresh" aria-label="Refresh phone files">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+            </button>
           </div>
         </div>
 
         <div class="dropzone" id="dropPhone" data-drop="phone">
-          <div class="file-list" id="listPhone"></div>
+          <div class="file-list" id="listPhone" aria-live="polite"></div>
+        </div>
+
+        <div class="sel-bar hidden" id="selActionsPhone" role="region" aria-label="Selected phone items">
+          <div class="sel-bar-left">
+            <span class="sel-count" id="selCountPhone">0 selected</span>
+            <button class="btn btn-sm btn-danger-dark" id="phoneBtnDelete" type="button">Delete</button>
+          </div>
+          <div class="sel-bar-actions">
+            <button class="btn btn-sm btn-light" id="phoneBtnDownload" type="button">Download</button>
+            <button class="btn btn-sm btn-ghost-dark" id="phoneSelClear" type="button" aria-label="Clear selection" title="Clear selection">✕</button>
+          </div>
         </div>
       </section>
 
-      <!-- Mobile Dedicated Tab: Share This Phone's Files ↔ Mac -->
-      <section class="pane mobile-share-pane" id="paneShare" data-pane="share">
+      <!-- Mobile Dedicated Tab: Share This Phone's Files ↔ Host -->
+      <section class="pane mobile-share-pane" id="paneShare" data-pane="share" aria-label="Share phone files">
         <div class="share-scroll">
-          <!-- Android App Card -->
           <div class="apk-cta-card hidden" id="mobileApkCard">
             <div class="apk-row">
               <div>
                 <h3>Android App</h3>
                 <p class="muted small">Full phone storage &amp; Finder sync</p>
               </div>
-              <a class="btn btn-black" id="btnDownloadApkMobile" href="download/NoBorders.apk" download="NoBorders.apk">
+              <a class="btn btn-light" id="btnDownloadApkMobile" href="download/NoBorders.apk" download="NoBorders.apk">
                 Get APK
               </a>
             </div>
           </div>
 
-          <!-- Instant File Share Card -->
           <div class="share-hero-card">
             <div class="share-hero-head">
               <div>
                 <h3 id="shareToHostTitle">Share to Host</h3>
-                <p class="muted small" id="bridgeStatusText">Send files from this device</p>
+                <p class="muted small" id="bridgeStatusText">Pick files to share from this device</p>
               </div>
               <span class="pill" id="mobileBridgeBadge">Connecting…</span>
             </div>
 
             <div class="share-btn-grid">
               <label class="btn btn-brown share-big-btn">
-                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
                 <span>Share Files</span>
                 <input type="file" id="inputSharePhoneFiles" multiple hidden />
               </label>
-              <button class="btn btn-black share-big-btn" id="btnSharePhoneFolder" type="button">
-                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>
+              <button class="btn share-big-btn" id="btnSharePhoneFolder" type="button">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>
                 <span>Share Folder</span>
               </button>
               <input type="file" id="inputSharePhoneDir" webkitdirectory multiple hidden />
@@ -226,7 +262,7 @@
           </div>
 
           <details class="termux-box">
-            <summary>Terminal / Command Line (optional)</summary>
+            <summary>Terminal setup (optional)</summary>
             <div class="cmd-row">
               <code id="mobileTermuxCmd">curl -sL ... | bash</code>
               <button class="btn btn-sm" id="btnCopyMobileTermux" type="button">Copy</button>
@@ -236,81 +272,96 @@
       </section>
 
       <!-- Clipboard Drawer / Mobile View -->
-      <aside class="clipboard-panel" id="clipboardPanel" data-pane="clipboard">
+      <aside class="clipboard-panel" id="clipboardPanel" data-pane="clipboard" aria-label="Shared clipboard">
         <div class="clip-header">
           <div>
             <h3>Clipboard</h3>
-            <label class="chk-inline">
-              <input type="checkbox" id="chkAutoClip" checked /> <span id="autoSyncHostLabel">Auto-sync Host</span>
+            <label class="nb-switch-row">
+              <input type="checkbox" class="nb-switch-input" id="chkAutoClip" role="switch" checked />
+              <span class="nb-switch-track" aria-hidden="true"><span class="nb-switch-knob"></span></span>
+              <span id="autoSyncHostLabel">Auto-sync Host</span>
             </label>
           </div>
-          <button class="btn btn-sm btn-ghost desktop-only" id="btnCloseClip" type="button">✕</button>
+          <button class="btn btn-sm btn-ghost desktop-only" id="btnCloseClip" type="button" aria-label="Close clipboard" title="Close clipboard">✕</button>
         </div>
 
         <div class="clip-compose">
-          <textarea id="clipInput" rows="3" placeholder="Type or paste to sync across devices…"></textarea>
-          <div class="clip-compose-actions">
-            <button class="btn btn-sm" id="btnReadBrowserClip" type="button">Paste</button>
-            <button class="btn btn-sm btn-black" id="btnSendClip" type="button">Send</button>
+          <textarea id="clipInput" rows="3" placeholder="Type or paste to share across devices…" aria-label="Text to share on clipboard" aria-describedby="clipHint"></textarea>
+          <div class="clip-compose-foot">
+            <span class="field-hint" id="clipHint">Type or paste text above to send</span>
+            <div class="clip-compose-actions">
+              <button class="btn btn-sm" id="btnReadBrowserClip" type="button">Paste</button>
+              <button class="btn btn-sm btn-brown" id="btnSendClip" type="button" disabled aria-describedby="clipHint">Send</button>
+            </div>
           </div>
         </div>
 
-        <div class="clip-history" id="clipHistory"></div>
+        <div class="clip-history" id="clipHistory" aria-live="polite"></div>
       </aside>
     </main>
 
     <!-- Mobile Bottom Navigation -->
     <nav class="mobile-bottom-nav" id="mobileTabs" aria-label="Workspace navigation">
-      <button class="m-tab active" data-tab="mac" type="button">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M2 20h20"/></svg>
+      <span class="m-tab-indicator" id="mTabIndicator" aria-hidden="true"></span>
+      <button class="m-tab active" data-tab="mac" type="button" aria-current="page">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M2 20h20"/></svg>
         <span>Device</span>
       </button>
-      <button class="m-tab" data-tab="share" type="button">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M11 18h2"/></svg>
+      <button class="m-tab hidden" data-tab="phone" type="button">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M11 18h2"/></svg>
         <span>Phone</span>
       </button>
+      <button class="m-tab" data-tab="share" type="button">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+        <span>Share</span>
+      </button>
       <button class="m-tab" data-tab="clipboard" type="button">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>
         <span>Clipboard</span>
       </button>
       <button class="m-tab" data-tab="connect" type="button" id="mTabConnect">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM18 18h3v3h-3z"/></svg>
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM18 18h3v3h-3z"/></svg>
         <span>Connect</span>
       </button>
     </nav>
 
-    <div class="toast-stack" id="toastStack" aria-live="polite"></div>
+    <div class="toast-stack" id="toastStack" role="status" aria-live="polite" aria-atomic="false"></div>
+    <div id="srAlertRegion" class="sr-only" role="alert" aria-live="assertive"></div>
+    <div id="searchStatusRegion" class="sr-only" role="status" aria-live="polite"></div>
   </div>
 
   <!-- Connect / QR / Pairing Modal -->
-  <div class="modal-backdrop hidden" id="pairOverlay">
+  <div class="modal-backdrop hidden" id="pairOverlay" role="dialog" aria-modal="true" aria-labelledby="pairModalTitle">
     <div class="modal modal-md">
       <div class="modal-header">
-        <h3 id="pairModalTitle">Connect to Device</h3>
-        <button class="btn btn-sm btn-ghost" id="btnClosePairModal" type="button">✕</button>
+        <h3 id="pairModalTitle">Connect a Device</h3>
+        <button class="btn btn-sm btn-ghost" id="btnClosePairModal" type="button" aria-label="Close" title="Close">✕</button>
       </div>
       <div class="modal-body" id="pairModalBody">
         <div id="unpairedBox">
           <div class="endpoint-item hidden" id="unpairedApkBanner" style="margin-bottom:12px;">
             <span>Android App (NoBorders.apk)</span>
-            <a class="btn btn-sm btn-black" id="btnDownloadApkUnpaired" href="download/NoBorders.apk" download="NoBorders.apk">Download APK</a>
+            <a class="btn btn-sm" id="btnDownloadApkUnpaired" href="download/NoBorders.apk" download="NoBorders.apk">Download APK</a>
           </div>
           <div class="scanner-wrap hidden" id="qrScannerBox">
             <video id="qrVideo" autoplay playsinline muted></video>
             <button class="btn btn-sm btn-danger" id="btnStopScan" type="button">Stop Camera</button>
           </div>
-          <form id="pairForm" class="stack-form">
-            <label>6-Digit PIN
-              <input id="inputPairPin" type="text" inputmode="numeric" maxlength="6" placeholder="123456" required />
-            </label>
-            <label>Device Name
-              <input id="inputDeviceName" type="text" placeholder="My Phone" />
-            </label>
-            <div class="row-actions">
-              <button class="btn btn-black" type="submit">Connect</button>
-              <button class="btn btn-brown hidden" id="btnStartScan" type="button">Scan QR</button>
+          <form id="pairForm" class="stack-form" novalidate>
+            <div class="field-group">
+              <label for="inputPairPin">6-Digit PIN</label>
+              <input id="inputPairPin" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="e.g. 482910" aria-describedby="pairPinError" />
+              <p class="field-error hidden" id="pairPinError" role="alert"></p>
             </div>
-            <div class="error-text" id="pairError"></div>
+            <div class="field-group">
+              <label for="inputDeviceName">Device Name <span class="opt-tag">(optional)</span></label>
+              <input id="inputDeviceName" type="text" placeholder="My Phone" autocomplete="off" />
+            </div>
+            <div class="row-actions">
+              <button class="btn btn-brown" id="btnPairSubmit" type="submit">Connect</button>
+              <button class="btn hidden" id="btnStartScan" type="button">Scan QR</button>
+            </div>
+            <div class="error-text" id="pairError" role="alert"></div>
           </form>
         </div>
 
@@ -319,12 +370,15 @@
             <div class="qr-box">
               <img id="pairQrImg" alt="QR code to link device" />
               <div class="qr-caption">Scan to Link</div>
-              <select class="qr-mode-select" id="qrEndpointSelect"></select>
+              <select class="qr-mode-select" id="qrEndpointSelect" aria-label="QR connection address"></select>
               <div class="pin-display">
-                <span>PIN</span>
-                <strong id="activePinValue">------</strong>
+                <div class="pin-meta">
+                  <span>PIN</span>
+                  <strong id="activePinValue">------</strong>
+                </div>
+                <button class="btn btn-sm btn-dark" id="btnCopyActivePin" type="button">Copy</button>
               </div>
-              <button class="btn btn-sm" id="btnRefreshPin" type="button">New QR / PIN</button>
+              <button class="btn btn-sm btn-ghost" id="btnRefreshPin" type="button">New QR / PIN</button>
             </div>
             <div class="net-box">
               <div id="modalApkRow" class="hidden">
@@ -332,16 +386,18 @@
                 <div class="endpoint-list">
                   <div class="endpoint-item">
                     <span>NoBorders.apk</span>
-                    <a class="btn btn-sm btn-black" id="btnDownloadApkModal" href="download/NoBorders.apk" download="NoBorders.apk">Download APK</a>
+                    <a class="btn btn-sm" id="btnDownloadApkModal" href="download/NoBorders.apk" download="NoBorders.apk">Download APK</a>
                   </div>
                 </div>
               </div>
-              <h4>Network Links</h4>
-              <div class="endpoint-list" id="endpointList"></div>
               <h4>Linked Devices</h4>
               <div class="paired-list" id="pairedDevicesList"></div>
               <details class="termux-box">
-                <summary>Terminal / Command Line (optional)</summary>
+                <summary>Network links &amp; addresses</summary>
+                <div class="endpoint-list" id="endpointList" style="margin-top:8px;margin-bottom:0;"></div>
+              </details>
+              <details class="termux-box" style="margin-top:8px;">
+                <summary>Terminal setup (optional)</summary>
                 <div class="cmd-row">
                   <code id="termuxCmdText">curl -sL ... | bash</code>
                   <button class="icon-btn" id="btnCopyTermuxCmd" type="button">Copy</button>
@@ -355,44 +411,32 @@
   </div>
 
   <!-- Quick Guide Modal -->
-  <div class="modal-backdrop hidden" id="guideModal">
-    <div class="modal modal-md">
+  <div class="modal-backdrop hidden" id="guideModal" role="dialog" aria-modal="true" aria-labelledby="guideModalTitle">
+    <div class="modal modal-sm">
       <div class="modal-header">
         <div>
-          <h3>Quick Guide</h3>
-          <div class="muted small">How to connect &amp; what NoBorders can do</div>
+          <h3 id="guideModalTitle">Quick Guide</h3>
+          <div class="muted small">How to connect &amp; use NoBorders</div>
         </div>
-        <button class="btn btn-sm btn-ghost" id="btnCloseGuide" type="button">✕</button>
+        <button class="btn btn-sm btn-ghost" id="btnCloseGuide" type="button" aria-label="Close" title="Close">✕</button>
       </div>
       <div class="modal-body settings-body">
         <div class="settings-card">
           <h4>How to Connect</h4>
           <ol class="guide-list">
-            <li>Open NoBorders on your host computer (Mac or Windows).</li>
+            <li>Keep NoBorders open on your computer (Mac or Windows).</li>
             <li>Scan the QR code from your phone, or enter the 6-digit PIN.</li>
-            <li>Allow folder prompts once — the device appears in <strong>Linked Devices</strong>.</li>
+            <li>Click any folder or file to browse, preview, or share.</li>
           </ol>
         </div>
 
         <div class="settings-card">
-          <h4>Ways to Connect</h4>
+          <h4>Tips</h4>
           <div class="guide-items">
             <div class="guide-item"><strong>Same Wi-Fi / Hotspot</strong><span>Fastest direct local link, no internet needed.</span></div>
-            <div class="guide-item"><strong>Private Relay</strong><span>Encrypted tunnel across different networks.</span></div>
-            <div class="guide-item"><strong>Web Browser / Safari</strong><span>Open the host link — no app install needed.</span></div>
-            <div class="guide-item"><strong>Termux CLI</strong><span>Headless Android agent from Connect / QR.</span></div>
-          </div>
-        </div>
-
-        <div class="settings-card">
-          <h4>Features</h4>
-          <div class="guide-items">
-            <div class="guide-item"><strong>Files &amp; Streaming</strong><span>Browse, upload, download, ZIP &amp; edit text.</span></div>
-            <div class="guide-item"><strong>View Only Default</strong><span>New devices are read-only; adjust per folder/file in <strong>Access ▾</strong>.</span></div>
-            <div class="guide-item"><strong>Native Mount</strong><span>Opens in Finder, File Explorer, or Files app.</span></div>
-            <div class="guide-item"><strong>Clipboard Sync</strong><span>Share text and images between linked devices.</span></div>
-            <div class="guide-item"><strong>Media Player</strong><span>Built-in video &amp; audio streaming player.</span></div>
-            <div class="guide-item"><strong>Devices &amp; Updates</strong><span>One remembered entry per device &amp; optional update checks.</span></div>
+            <div class="guide-item"><strong>View Only Default</strong><span>New devices are read-only; adjust via <strong>Access ▾</strong>.</span></div>
+            <div class="guide-item"><strong>Media &amp; Editing</strong><span>Click videos or music to stream, or text files to edit.</span></div>
+            <div class="guide-item"><strong>More Actions</strong><span>Use <strong>+ Add</strong> inside a folder to upload or create items, and <strong>⋯</strong> on any file for extra options.</span></div>
           </div>
         </div>
       </div>
@@ -400,11 +444,11 @@
   </div>
 
   <!-- Settings Modal -->
-  <div class="modal-backdrop hidden" id="settingsModal">
-    <div class="modal modal-md">
+  <div class="modal-backdrop hidden" id="settingsModal" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+    <div class="modal modal-sm">
       <div class="modal-header">
-        <h3>Settings</h3>
-        <button class="btn btn-sm btn-ghost" id="btnCloseSettings" type="button">✕</button>
+        <h3 id="settingsModalTitle">Settings</h3>
+        <button class="btn btn-sm btn-ghost" id="btnCloseSettings" type="button" aria-label="Close" title="Close">✕</button>
       </div>
       <div class="modal-body settings-body">
         <div id="settingsRecentSection" class="settings-card hidden">
@@ -413,34 +457,40 @@
         </div>
 
         <div class="settings-card">
-          <h4>Device &amp; Workspace Setup</h4>
-          <label class="settings-field">
-            <span>Device Display Name</span>
+          <h4>General</h4>
+          <div class="settings-field">
+            <label for="settingsDeviceName">Device Display Name</label>
             <div style="display:flex;gap:6px;">
               <input id="settingsDeviceName" type="text" placeholder="My Browser / Phone" />
               <button class="btn btn-sm btn-black" id="btnSaveDeviceName" type="button">Save</button>
             </div>
+          </div>
+          <label class="nb-switch-row settings-chk">
+            <input type="checkbox" class="nb-switch-input" id="settingsShowHidden" role="switch" />
+            <span class="nb-switch-track" aria-hidden="true"><span class="nb-switch-knob"></span></span>
+            <span>Show hidden files</span>
           </label>
-          <label class="chk-inline settings-chk">
-            <input type="checkbox" id="settingsShowHidden" /> Show hidden files by default
+          <label class="nb-switch-row settings-chk">
+            <input type="checkbox" class="nb-switch-input" id="settingsAutoClip" role="switch" checked />
+            <span class="nb-switch-track" aria-hidden="true"><span class="nb-switch-knob"></span></span>
+            <span>Auto-sync clipboard</span>
           </label>
-          <label class="chk-inline settings-chk">
-            <input type="checkbox" id="settingsAutoClip" checked /> Auto-sync clipboard
-          </label>
-          <label class="chk-inline settings-chk hidden" id="settingsPermDeleteRow">
-            <input type="checkbox" id="settingsAllowPermDelete" /> Allow permanent delete (bypass Trash)
+          <label class="nb-switch-row settings-chk hidden" id="settingsPermDeleteRow">
+            <input type="checkbox" class="nb-switch-input" id="settingsAllowPermDelete" role="switch" />
+            <span class="nb-switch-track" aria-hidden="true"><span class="nb-switch-knob"></span></span>
+            <span>Allow permanent delete (bypass Trash)</span>
           </label>
           <div class="settings-row hidden" id="settingsAdminAccessRow">
             <div>
               <strong>Default Access for New Devices</strong>
-              <div class="muted small" id="settingsDefaultAccessSummary">All folders &amp; files allowed</div>
+              <div class="muted small" id="settingsDefaultAccessSummary">View Only · All Folders</div>
             </div>
             <button class="btn btn-sm btn-brown" id="btnSettingsDefaultAccess" type="button">Access ▾</button>
           </div>
           <div class="settings-row hidden" id="settingsPeerAccessRow">
             <div>
               <strong>Host Access to My Shared Files</strong>
-              <div class="muted small" id="settingsPeerAccessSummary">All shared items allowed</div>
+              <div class="muted small" id="settingsPeerAccessSummary">View Only · All Folders</div>
             </div>
             <button class="btn btn-sm btn-brown" id="btnSettingsPeerAccess" type="button">Access ▾</button>
           </div>
@@ -467,38 +517,52 @@
         <div class="settings-card">
           <div class="settings-card-head">
             <div>
-              <h4>Connection &amp; Pairing</h4>
+              <h4>Connection &amp; Tools</h4>
               <div class="muted small" id="settingsRelaySummary">Same Wi-Fi / Hotspot</div>
             </div>
             <button class="btn btn-sm" id="btnSettingsOpenPair" type="button">Connect / QR</button>
           </div>
           <div class="settings-row">
             <div>
+              <strong>Media Player</strong>
+              <div class="muted small">Open full-screen streaming player</div>
+            </div>
+            <a class="btn btn-sm" href="static/player.html" target="_blank" rel="noopener noreferrer" id="btnOpenPlayer">Open</a>
+          </div>
+          <div class="settings-row">
+            <div>
               <strong>Diagnostics</strong>
               <div class="muted small">Redacted connection &amp; device summary</div>
             </div>
-            <button class="btn btn-sm" id="btnCopyDebugInfo" type="button">Copy Debug Info</button>
+            <button class="btn btn-sm" id="btnCopyDebugInfo" type="button">Copy Info</button>
+          </div>
+          <div class="settings-row hidden" id="settingsUnlinkRow">
+            <div>
+              <strong>Unlink This Browser</strong>
+              <div class="muted small">Sign out and require a fresh PIN or QR</div>
+            </div>
+            <button class="btn btn-sm btn-danger" id="btnSignOut" type="button">Unlink</button>
           </div>
         </div>
       </div>
     </div>
   </div>
 
-  <!-- Reusable Expandable Access Control Modal / Dropdown -->
-  <div class="modal-backdrop hidden" id="accessModal">
+  <!-- Reusable Expandable Access Control Modal -->
+  <div class="modal-backdrop hidden" id="accessModal" role="dialog" aria-modal="true" aria-labelledby="accessModalTitle">
     <div class="modal modal-md access-modal">
       <div class="modal-header">
         <div>
           <h3 id="accessModalTitle">Access Control</h3>
           <div class="muted small" id="accessModalSub">Choose which folders and files can be accessed</div>
         </div>
-        <button class="btn btn-sm btn-ghost" id="btnCloseAccessModal" type="button">✕</button>
+        <button class="btn btn-sm btn-ghost" id="btnCloseAccessModal" type="button" aria-label="Close" title="Close">✕</button>
       </div>
       <div class="modal-body access-modal-body">
         <div class="access-controls-row">
-          <div id="accessReadonlyGroup" class="access-ro-group">
-            <button class="btn btn-sm" id="btnAccessFull" type="button">Full Access</button>
-            <button class="btn btn-sm" id="btnAccessViewOnly" type="button">View Only</button>
+          <div id="accessReadonlyGroup" class="access-ro-group" role="group" aria-label="Permission level">
+            <button class="btn btn-sm access-ro-btn" id="btnAccessFull" type="button" aria-pressed="false">Full Access</button>
+            <button class="btn btn-sm access-ro-btn" id="btnAccessViewOnly" type="button" aria-pressed="true">View Only</button>
           </div>
           <div style="display:flex;gap:6px;margin-left:auto;">
             <button class="btn btn-sm" id="btnAccessAllowAll" type="button">Allow All</button>
@@ -518,7 +582,7 @@
   </div>
 
   <!-- Text / Code Editor Modal -->
-  <div class="modal-backdrop hidden" id="editorModal">
+  <div class="modal-backdrop hidden" id="editorModal" role="dialog" aria-modal="true" aria-labelledby="editorTitle">
     <div class="modal modal-lg">
       <div class="modal-header">
         <div>
@@ -531,18 +595,23 @@
         </div>
       </div>
       <div class="modal-body">
-        <textarea id="editorTextarea" spellcheck="false"></textarea>
+        <textarea id="editorTextarea" spellcheck="false" aria-label="File content"></textarea>
       </div>
     </div>
   </div>
 
   <!-- Media Preview Modal -->
-  <div class="modal-backdrop hidden" id="previewModal">
+  <div class="modal-backdrop hidden" id="previewModal" role="dialog" aria-modal="true" aria-labelledby="previewTitle">
     <div class="modal modal-lg">
       <div class="modal-header">
-        <h3 id="previewTitle">Preview</h3>
+        <div class="preview-head-info">
+          <h3 id="previewTitle">Preview</h3>
+          <span class="preview-counter hidden" id="previewCounter"></span>
+        </div>
         <div class="modal-actions">
-          <a class="btn btn-sm btn-black" id="previewDownloadLink" download>Download</a>
+          <button class="btn btn-sm btn-dark hidden" id="btnPreviewPrev" type="button" aria-label="Previous item" title="Previous (←)">‹</button>
+          <button class="btn btn-sm btn-dark hidden" id="btnPreviewNext" type="button" aria-label="Next item" title="Next (→)">›</button>
+          <a class="btn btn-sm btn-light" id="previewDownloadLink" download>Download</a>
           <button class="btn btn-sm btn-ghost" id="btnClosePreview" type="button">Close</button>
         </div>
       </div>

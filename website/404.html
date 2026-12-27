@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <meta name="theme-color" content="#110F0D" />
+  <title>Page Not Found — NoBorders</title>
+  <meta name="description" content="The page you requested could not be found on NoBorders." />
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <style>
+    :root {
+      --obsidian: #110F0D;
+      --espresso: #221409;
+      --ivory: #F8F5F0;
+      --lime: #A6FF80;
+      --forest: #03492F;
+      --brown: #7D4E2D;
+      --brown-light: #C69A72;
+      --border: #E4DDD3;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      min-height: 100dvh;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+      background: var(--obsidian);
+      color: var(--ivory);
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    main {
+      width: 100%;
+      max-width: 480px;
+      background: #1A1612;
+      border: 1px solid rgba(198, 154, 114, 0.28);
+      border-radius: 20px;
+      padding: 36px 28px;
+      text-align: center;
+    }
+    .code {
+      display: inline-block;
+      font-family: ui-monospace, "SF Mono", Menlo, monospace;
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      color: var(--brown-light);
+      background: rgba(125, 78, 45, 0.24);
+      border: 1px solid rgba(198, 154, 114, 0.34);
+      padding: 4px 12px;
+      border-radius: 999px;
+      margin-bottom: 14px;
+    }
+    h1 {
+      margin: 0 0 10px;
+      font-size: 28px;
+      line-height: 1.2;
+      letter-spacing: -0.02em;
+    }
+    p {
+      margin: 0 auto 24px;
+      max-width: 38ch;
+      font-size: 15px;
+      line-height: 1.6;
+      color: #D5C9BC;
+    }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      justify-content: center;
+    }
+    a {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 44px;
+      padding: 10px 20px;
+      border-radius: 999px;
+      font-size: 14px;
+      font-weight: 700;
+      text-decoration: none;
+      transition: transform 0.14s ease, background 0.14s ease;
+    }
+    a:hover { transform: translateY(-1px); }
+    a:focus-visible { outline: 3px solid var(--lime); outline-offset: 3px; }
+    .primary { background: var(--lime); color: var(--forest); }
+    .secondary {
+      background: transparent;
+      color: var(--ivory);
+      border: 1px solid rgba(248, 245, 240, 0.28);
+    }
+    .secondary:hover { background: rgba(248, 245, 240, 0.08); }
+  </style>
+</head>
+<body>
+  <main>
+    <span class="code">404</span>
+    <h1>Page not found</h1>
+    <p>That link doesn’t exist or may have moved. Head back to NoBorders to download the apps or browse releases.</p>
+    <div class="actions">
+      <a class="primary" href="/">Back to home</a>
+      <a class="secondary" href="/#downloads">Downloads</a>
+      <a class="secondary" href="https://github.com/devshub37/NoBorders/releases/latest" target="_blank" rel="noopener noreferrer">Releases</a>
+    </div>
+  </main>
+</body>
+</html>

@@ -14,10 +14,10 @@ android {
         targetSdk = 35
         versionCode = System.getenv("NOBORDERS_VERSION_CODE")?.toIntOrNull()
             ?: System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull()
-            ?: 600
+            ?: 601
         versionName = System.getenv("NOBORDERS_VERSION_NAME")?.takeIf { it.isNotBlank() }
             ?: System.getenv("ANDROID_VERSION_NAME")?.takeIf { it.isNotBlank() }
-            ?: "0.6.0"
+            ?: "0.6.1"
     }
 
     splits {
@@ -84,7 +84,7 @@ android {
     }
 }
 
-// Match pre-v0.6.0 ARM-only release universal APK (splits.abi.include does not filter universal).
+// Keep release universal APK ARM-only (splits.abi.include does not filter universal).
 androidComponents {
     onVariants(selector().withBuildType("release")) { variant ->
         variant.packaging.jniLibs.excludes.addAll(

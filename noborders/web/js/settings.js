@@ -79,6 +79,7 @@ export function updateSettingsSummaries() {
   if ($('settingsPermDeleteRow')) $('settingsPermDeleteRow').classList.toggle('hidden', !isAdmin);
   if ($('settingsAllowPermDelete')) $('settingsAllowPermDelete').checked = Boolean(state.allowPermanentDelete);
   $('settingsPeerAccessRow').classList.toggle('hidden', isAdmin || !state.token);
+  if ($('settingsUnlinkRow')) $('settingsUnlinkRow').classList.toggle('hidden', isAdmin || !state.token);
   if ($('settingsDefaultAccessSummary')) {
     $('settingsDefaultAccessSummary').textContent = policySummaryText(
       state.defaultAccessPolicy,
@@ -158,10 +159,11 @@ export function openSettingsModal(triggerEl) {
     } catch (_) {}
     state.panes.mac.includeHidden = e.target.checked;
     state.panes.phone.includeHidden = e.target.checked;
-    $('hiddenMac').checked = e.target.checked;
-    $('hiddenPhone').checked = e.target.checked;
+    if ($('hiddenMac')) $('hiddenMac').checked = e.target.checked;
+    if ($('hiddenPhone')) $('hiddenPhone').checked = e.target.checked;
     recordRecentOption('Show Hidden Files');
-    loadPane('mac', state.panes.mac.path);
+    if (state.role === 'peer') loadPane('mac', state.panes.mac.path);
+    if (state.role !== 'peer' && state.selectedPeerId) loadPane('phone', state.panes.phone.path);
   };
   $('settingsAutoClip').onchange = (e) => {
     $('chkAutoClip').checked = e.target.checked;

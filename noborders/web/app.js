@@ -8,12 +8,13 @@ import {
   connectWebSocket,
   hooks,
   markFreqInstant,
+  prefersReducedMotion,
   state,
 } from './js/api.js';
 import { bindAccessModalEvents } from './js/access-modal.js';
 import { bindBrowserBridgeEvents, connectPhonePeerBridge, renderLocalShareLists } from './js/browser-bridge.js';
 import { bindClipboardEvents, refreshClipboard, renderClipboard } from './js/clipboard.js';
-import { bindExplorerEvents, closePreviewModal, loadPane, saveEditor } from './js/explorer.js';
+import { bindExplorerEvents, closeAllMenus, closePreviewModal, loadPane, saveEditor, stepPreview } from './js/explorer.js';
 import {
   bindPairingEvents,
   hidePairModal,
@@ -25,15 +26,55 @@ import {
 } from './js/pairing.js';
 import { bindSettingsEvents, renderRecentChips, updateSettingsSummaries } from './js/settings.js';
 
+function applyWorkspaceRole() {
+  const isPeer = state.role === 'peer';
+  const ws = $('workspace');
+  if (ws) {
+    ws.classList.toggle('role-peer', isPeer);
+    ws.classList.toggle('role-admin', !isPeer);
+  }
+  const macTab = document.querySelector('.m-tab[data-tab="mac"]');
+  const phoneTab = document.querySelector('.m-tab[data-tab="phone"]');
+  const shareTab = document.querySelector('.m-tab[data-tab="share"]');
+  if (macTab) macTab.classList.toggle('hidden', !isPeer);
+  if (shareTab) shareTab.classList.toggle('hidden', !isPeer);
+  if (phoneTab) phoneTab.classList.toggle('hidden', isPeer);
+
+  const defaultTab = isPeer ? 'mac' : 'phone';
+  const targetBtn = document.querySelector(`.m-tab[data-tab="${defaultTab}"]`);
+  if (targetBtn) {
+    state.mobileTab = defaultTab;
+    document.querySelectorAll('.m-tab').forEach((b) => {
+      const isActive = b === targetBtn;
+      b.classList.toggle('active', isActive);
+      if (isActive) b.setAttribute('aria-current', 'page');
+      else b.removeAttribute('aria-current');
+    });
+    $('paneMac').classList.toggle('active-mobile', defaultTab === 'mac');
+    $('panePhone').classList.toggle('active-mobile', defaultTab === 'phone');
+    $('paneShare').classList.toggle('active-mobile', defaultTab === 'share');
+    $('clipboardPanel').classList.toggle('active-mobile', defaultTab === 'clipboard');
+    requestAnimationFrame(() => updateMobileTabIndicator(targetBtn, true));
+  }
+}
+
 function onAuthenticated() {
   hidePairModal();
-  $('btnSignOut').classList.remove('hidden');
+  applyWorkspaceRole();
+  if ($('settingsUnlinkRow')) $('settingsUnlinkRow').classList.toggle('hidden', state.role === 'mac_admin');
+  try {
+    const showHidden = localStorage.getItem('nb_show_hidden') === '1';
+    state.panes.mac.includeHidden = showHidden;
+    state.panes.phone.includeHidden = showHidden;
+  } catch (_) {}
   connectWebSocket({
     onPeersChanged: (peers) => updatePeersList(peers),
     onClipboardChanged: (clip) => renderClipboard(clip),
     onSettingsChanged: () => updateSettingsSummaries(),
   });
-  loadPane('mac', '');
+  if (state.role === 'peer') {
+    loadPane('mac', '');
+  }
   refreshPeers();
   refreshClipboard();
   loadNetworkInfo();
@@ -47,11 +88,51 @@ function onAuthenticated() {
   if (state.wantsGetApp) {
     state.wantsGetApp = false;
     const shareTab = document.querySelector('.m-tab[data-tab="share"]');
-    if (IS_MOBILE_UA && shareTab) shareTab.click();
+    if (IS_MOBILE_UA && shareTab && !shareTab.classList.contains('hidden')) shareTab.click();
+  }
+}
+
+let activeTabIdx = 0;
+
+function updateMobileTabIndicator(activeBtn, snap = false) {
+  const nav = $('mobileTabs');
+  const indicator = $('mTabIndicator');
+  if (!nav || !indicator || !activeBtn) return;
+  const navRect = nav.getBoundingClientRect();
+  const btnRect = activeBtn.getBoundingClientRect();
+  if (!navRect.width || !btnRect.width) return;
+  const allTabs = Array.from(nav.querySelectorAll('.m-tab'));
+  const nextIdx = allTabs.indexOf(activeBtn);
+  const movingLeft = nextIdx >= 0 && nextIdx < activeTabIdx;
+  activeTabIdx = nextIdx >= 0 ? nextIdx : activeTabIdx;
+  indicator.classList.toggle('dir-left', movingLeft);
+  if (snap || prefersReducedMotion()) {
+    indicator.style.transition = 'none';
+  } else {
+    indicator.style.transition = '';
+  }
+  const leftPx = Math.max(0, btnRect.left - navRect.left);
+  const rightPx = Math.max(0, navRect.right - btnRect.right);
+  indicator.style.left = `${leftPx}px`;
+  indicator.style.right = `${rightPx}px`;
+  if (snap && !prefersReducedMotion()) {
+    void indicator.offsetWidth;
+    indicator.style.transition = '';
   }
 }
 
 function bindShellEvents() {
+  const brandBtn = $('btnBrandHome');
+  if (brandBtn) {
+    brandBtn.onclick = () => {
+      const homeTab = state.role === 'peer' ? 'mac' : 'phone';
+      const tabBtn = document.querySelector(`.m-tab[data-tab="${homeTab}"]`);
+      if (tabBtn && state.mobileTab !== homeTab && !tabBtn.classList.contains('hidden')) tabBtn.click();
+      if (state.role === 'peer') loadPane('mac', '');
+      else if (state.selectedPeerId) loadPane('phone', '');
+    };
+  }
+
   document.querySelectorAll('.m-tab').forEach((btn) => {
     btn.onclick = () => {
       const tab = btn.dataset.tab;
@@ -61,19 +142,53 @@ function bindShellEvents() {
       }
       markFreqInstant('mobile_tab', 2);
       state.mobileTab = tab;
-      document.querySelectorAll('.m-tab').forEach((b) => b.classList.toggle('active', b === btn));
+      document.querySelectorAll('.m-tab').forEach((b) => {
+        const isActive = b === btn;
+        b.classList.toggle('active', isActive);
+        if (isActive) b.setAttribute('aria-current', 'page');
+        else b.removeAttribute('aria-current');
+      });
+      updateMobileTabIndicator(btn);
       $('paneMac').classList.toggle('active-mobile', tab === 'mac');
+      $('panePhone').classList.toggle('active-mobile', tab === 'phone');
       $('paneShare').classList.toggle('active-mobile', tab === 'share');
       $('clipboardPanel').classList.toggle('active-mobile', tab === 'clipboard');
       if (tab === 'clipboard') $('clipBadge').classList.add('hidden');
     };
   });
 
+  const nav = $('mobileTabs');
+  if (nav && 'ResizeObserver' in window) {
+    const ro = new ResizeObserver(() => {
+      requestAnimationFrame(() => {
+        const current = nav.querySelector('.m-tab.active');
+        if (current) updateMobileTabIndicator(current, true);
+      });
+    });
+    ro.observe(nav);
+  }
+  const initialActive = document.querySelector('.m-tab.active');
+  if (initialActive) requestAnimationFrame(() => updateMobileTabIndicator(initialActive, true));
+
   document.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's' && !$('editorModal').classList.contains('hidden')) {
       e.preventDefault();
       saveEditor();
+    } else if (
+      !$('previewModal').classList.contains('hidden') &&
+      !document.querySelector('#previewStage.nbp-stage-active') &&
+      (e.key === 'ArrowLeft' || e.key === 'ArrowRight')
+    ) {
+      stepPreview(e.key === 'ArrowLeft' ? -1 : 1);
     } else if (e.key === 'Escape') {
+      const hadMenuOpen =
+        !$('macAddMenu')?.classList.contains('hidden') ||
+        !$('phoneAddMenu')?.classList.contains('hidden') ||
+        Boolean(document.querySelector('.nb-menu-floating'));
+      if (hadMenuOpen) {
+        closeAllMenus(true);
+        return;
+      }
       if (!$('accessModal').classList.contains('hidden')) {
         closeModal('accessModal');
       } else if (!$('settingsModal').classList.contains('hidden')) {

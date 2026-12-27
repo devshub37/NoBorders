@@ -46,6 +46,8 @@ export function openAccessModal(opts) {
   $('chkAccessApplyExisting').checked = false;
 
   const syncRoBtns = () => {
+    $('btnAccessFull').setAttribute('aria-pressed', String(!ctx.readonly));
+    $('btnAccessViewOnly').setAttribute('aria-pressed', String(ctx.readonly));
     $('btnAccessFull').classList.toggle('btn-brown', !ctx.readonly);
     $('btnAccessViewOnly').classList.toggle('btn-brown', ctx.readonly);
   };

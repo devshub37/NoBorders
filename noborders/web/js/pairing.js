@@ -13,6 +13,7 @@ import {
   dedupePeers,
   defaultDeviceLabel,
   escapeHtml,
+  formatPinDisplay,
   getDefaultAccessPolicy,
   getOrCreateWebCryptoIdentity,
   getPeerAccessPolicy,
@@ -81,20 +82,11 @@ export async function initAuth(onAuthenticated) {
   state.macName = health.device_name || 'Device Hub';
   state.hostPlatform = health.platform || 'macos';
   state.apkAvailable = Boolean(health.apk_available);
-  $('macNameLabel').textContent = state.macName + ' · ' + state.macId;
+  $('macNameLabel').textContent = `${state.macName} · ${IS_RELAY ? 'Private Relay' : 'Same Wi-Fi'}`;
   applyHostLabels();
 
   const params = new URLSearchParams(location.search);
   state.wantsGetApp = params.get('get_app') === '1';
-
-  const pill = $('transportPill');
-  if (IS_RELAY) {
-    pill.textContent = 'Private Relay';
-    pill.className = 'pill relay';
-  } else {
-    pill.textContent = 'Same Wi-Fi / Hotspot';
-    pill.className = 'pill';
-  }
 
   if (state.apkAvailable && (IS_ANDROID_UA || state.wantsGetApp)) {
     $('mobileApkCard').classList.remove('hidden');
@@ -201,13 +193,26 @@ export function hidePairModal() {
   closeModal('pairOverlay');
 }
 
-export function updateQrImageSrc() {
+export function updateQrImageSrc(force = false) {
   if (!state.token) return;
   const baseParam = state.qrBaseUrl ? `&base=${encodeURIComponent(state.qrBaseUrl)}` : '';
-  const src = `${API_BASE}/api/pair/qr.svg?token=${encodeURIComponent(state.token)}${baseParam}&t=${Date.now()}`;
-  $('pairQrImg').src = src;
+  const baseSrc = `${API_BASE}/api/pair/qr.svg?token=${encodeURIComponent(state.token)}${baseParam}`;
+  const src = force ? `${baseSrc}&t=${Date.now()}` : baseSrc;
+
+  const pairImg = $('pairQrImg');
+  if (pairImg && (force || pairImg.dataset.qrUrl !== baseSrc)) {
+    pairImg.src = src;
+    pairImg.dataset.qrUrl = baseSrc;
+  }
+
   const onboardImg = document.getElementById('onboardQrImg');
-  if (onboardImg) onboardImg.src = src;
+  const onboardLoading = document.getElementById('onboardQrLoading');
+  if (onboardImg && (force || onboardImg.dataset.qrUrl !== baseSrc)) {
+    onboardImg.src = src;
+    onboardImg.dataset.qrUrl = baseSrc;
+    onboardImg.classList.remove('hidden');
+    if (onboardLoading) onboardLoading.classList.add('hidden');
+  }
 }
 
 export async function loadNetworkInfo() {
@@ -226,7 +231,10 @@ export async function loadNetworkInfo() {
       state.macPubB64 = info.pairing.mac_pub_b64;
     }
     state.apkAvailable = Boolean(info.apk_available);
-    $('activePinValue').textContent = info.pairing.pin;
+    const formattedPin = formatPinDisplay(info.pairing.pin);
+    $('activePinValue').textContent = formattedPin;
+    const onboardPin = document.getElementById('onboardPinValue');
+    if (onboardPin) onboardPin.textContent = formattedPin;
     if (state.apkAvailable) {
       $('modalApkRow').classList.remove('hidden');
     }
@@ -291,34 +299,56 @@ export async function loadNetworkInfo() {
       pd.innerHTML = '<div class="muted small">No phones paired yet.</div>';
     } else {
       for (const p of state.peers) {
-        const row = document.createElement('div');
-        row.className = 'paired-item';
-        const statusTxt = p.connected ? (p.transport === 'relay' ? 'Online · Relay' : 'Online · Same Wi-Fi') : 'Offline';
+        const card = document.createElement('div');
+        card.className = 'paired-card';
+        const isOnline = Boolean(p.connected);
+        const statusTxt = isOnline ? (p.transport === 'relay' ? 'Relay' : 'Same Wi-Fi') : 'Offline';
         const pol = getPeerAccessPolicy(p);
         const accessLabel = policySummaryText(pol, pol.readonly);
+        const roPill = pol.readonly ? '<span class="mini-pill ro">View Only</span>' : '';
         const actionsHtml = isAdmin
-          ? `<div class="peer-actions">
-              <button class="icon-btn" data-act="access" type="button">Access ▾</button>
-              <button class="icon-btn" data-act="revoke" type="button">Unlink</button>
+          ? `<div class="paired-card-actions">
+              <button class="btn btn-sm btn-danger" data-act="revoke" type="button">Unlink</button>
+              <button class="btn btn-sm" data-act="access" type="button">Access ▾</button>
             </div>`
           : '';
-        row.innerHTML = `<span><strong>${escapeHtml(p.name)}</strong> · ${escapeHtml(p.platform)} · ${escapeHtml(statusTxt)} · ${escapeHtml(accessLabel)}</span>${actionsHtml}`;
+        card.innerHTML =
+          `<div class="paired-card-top">
+            <div class="paired-avatar ${isOnline ? 'online' : ''}" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M11 18h2"/></svg>
+            </div>
+            <div class="paired-info">
+              <div class="paired-name-row">
+                <span class="paired-name">${escapeHtml(p.name)}</span>
+                <span class="paired-badges">
+                  <span class="mini-pill ${isOnline ? 'ok' : ''}">${escapeHtml(statusTxt)}</span>
+                  ${roPill}
+                </span>
+              </div>
+              <div class="paired-sub">${escapeHtml(p.platform)} · ${escapeHtml(accessLabel)}</div>
+            </div>
+          </div>${actionsHtml}`;
         if (isAdmin) {
-          row.querySelector('[data-act="access"]').onclick = (ev) => {
+          card.querySelector('[data-act="access"]').onclick = (ev) => {
             openPeerAccessModal(p, ev.currentTarget);
           };
-          row.querySelector('[data-act="revoke"]').onclick = async () => {
-            await apiFetch('/api/peers/' + encodeURIComponent(p.peer_id), { method: 'DELETE' });
-            toast('Unlinked ' + p.name);
-            await refreshPeers();
-            loadNetworkInfo();
+          card.querySelector('[data-act="revoke"]').onclick = async () => {
+            if (!confirm(`Unlink “${p.name}”? It will need a fresh PIN or QR code to reconnect.`)) return;
+            try {
+              await apiFetch('/api/peers/' + encodeURIComponent(p.peer_id), { method: 'DELETE' });
+              toast('Unlinked ' + p.name);
+              await refreshPeers();
+              loadNetworkInfo();
+            } catch (err) {
+              toast(`Couldn’t unlink ${p.name}: ${err.message}`, 'error');
+            }
           };
         }
-        pd.appendChild(row);
+        pd.appendChild(card);
       }
     }
 
-    if (!state.selectedPeerId) renderEmptyPhoneState();
+    if (state.role !== 'peer' && !state.selectedPeerId) renderEmptyPhoneState();
   } catch (_) {}
 }
 
@@ -378,12 +408,17 @@ export async function refreshPeers() {
 export function updatePeersList(peers) {
   state.peers = dedupePeers(peers);
   const online = state.peers.filter((p) => p.connected);
-  $('peerCountPill').textContent = `${online.length} online`;
+  const countPill = $('peerCountPill');
+  if (countPill) {
+    countPill.textContent = online.length ? `${online.length} online` : '0 online';
+    countPill.classList.toggle('online', online.length > 0);
+  }
 
   const sel = $('peerSelect');
   const prev = state.selectedPeerId;
   sel.innerHTML = '';
 
+  if (state.role === 'peer') return;
   if (!online.length) {
     const opt = document.createElement('option');
     opt.value = '';
@@ -415,19 +450,29 @@ export function updatePeersList(peers) {
 
 export function bindPairingEvents(onAuthenticated) {
   $('btnOpenPair').onclick = () => showPairModal(Boolean(state.token), $('btnOpenPair'));
+  if ($('peerCountPill')) {
+    $('peerCountPill').onclick = () => showPairModal(Boolean(state.token), $('peerCountPill'));
+  }
   $('btnClosePairModal').onclick = hidePairModal;
+  if ($('btnCopyActivePin')) {
+    $('btnCopyActivePin').onclick = () => {
+      const livePin = state.networkInfo?.pairing?.pin || '';
+      if (livePin) copyTextToDevice(livePin, $('btnCopyActivePin'));
+    };
+  }
   $('btnSignOut').onclick = () => {
     localStorage.removeItem(storageKey('session'));
     state.token = null;
     state.role = null;
     if (state.ws) state.ws.close();
     if (state.peerWs) state.peerWs.close();
-    showPairModal(false, $('btnSignOut'));
+    closeModal('settingsModal');
+    showPairModal(false, $('btnOpenPair'));
   };
 
   $('qrEndpointSelect').onchange = (e) => {
     state.qrBaseUrl = e.target.value;
-    updateQrImageSrc();
+    updateQrImageSrc(true);
   };
   $('btnRefreshPin').onclick = async () => {
     await apiFetch('/api/pair/create', { method: 'POST' });
@@ -438,11 +483,53 @@ export function bindPairingEvents(onAuthenticated) {
   $('btnStartScan').onclick = () => startQrScanner(onAuthenticated);
   $('btnStopScan').onclick = stopQrScanner;
 
+  const pinInput = $('inputPairPin');
+  const pinErr = $('pairPinError');
+  const submitBtn = $('btnPairSubmit');
+  let pinTouched = false;
+
+  const validatePin = () => {
+    const val = (pinInput?.value || '').trim();
+    const ok = /^\d{6}$/.test(val);
+    if (pinInput) pinInput.setAttribute('aria-invalid', ok ? 'false' : 'true');
+    if (pinErr) {
+      if (ok) {
+        pinErr.textContent = '';
+        pinErr.classList.add('hidden');
+      } else {
+        pinErr.textContent = 'Enter the 6-digit PIN shown on your computer, like 482910.';
+        pinErr.classList.remove('hidden');
+      }
+    }
+    return ok;
+  };
+
+  if (pinInput) {
+    pinInput.addEventListener('blur', () => {
+      if (pinInput.value.trim()) {
+        pinTouched = true;
+        validatePin();
+      }
+    });
+    pinInput.addEventListener('input', () => {
+      if (pinTouched) validatePin();
+    });
+  }
+
   $('pairForm').onsubmit = async (e) => {
     e.preventDefault();
     $('pairError').textContent = '';
-    const pin = $('inputPairPin').value.trim();
+    pinTouched = true;
+    if (!validatePin()) {
+      pinInput?.focus();
+      return;
+    }
+    const pin = pinInput.value.trim();
     const deviceName = $('inputDeviceName').value.trim() || defaultDeviceLabel();
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Connecting…';
+    }
     try {
       await completePairRequest(
         {
@@ -452,7 +539,12 @@ export function bindPairingEvents(onAuthenticated) {
         onAuthenticated
       );
     } catch (err) {
-      $('pairError').textContent = err.message;
+      $('pairError').textContent = `${err.message}. Double-check the 6-digit PIN on your computer and try again.`;
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Connect';
+      }
     }
   };
 }

@@ -48,6 +48,7 @@ mimetypes.add_type("text/x-python", ".py")
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tiff"}
 HEIC_EXTS = {".heic", ".heif"}
 VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".3gp"}
+QL_VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm", ".3gp"}
 TEXT_EXTS = {
     ".txt", ".md", ".markdown", ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg",
     ".conf", ".env", ".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".html",
@@ -202,11 +203,26 @@ class LocalStorageProvider:
 
     @staticmethod
     @functools.lru_cache(maxsize=1)
-    def _has_video_thumbnailer() -> bool:
-        return bool(
-            shutil.which("ffmpeg")
-            or (sys.platform == "darwin" and shutil.which("qlmanage") is not None)
-        )
+    def _has_ffmpeg() -> bool:
+        return shutil.which("ffmpeg") is not None
+
+    @staticmethod
+    @functools.lru_cache(maxsize=1)
+    def _has_qlmanage() -> bool:
+        return sys.platform == "darwin" and shutil.which("qlmanage") is not None
+
+    def _entry_has_thumb(self, is_dir: bool, ext: str) -> bool:
+        if is_dir:
+            return False
+        if ext in IMAGE_EXTS:
+            return True
+        if sys.platform == "darwin" and ext in HEIC_EXTS:
+            return True
+        if ext == ".pdf" and self._has_qlmanage():
+            return True
+        if ext in VIDEO_EXTS:
+            return self._has_ffmpeg() or (ext in QL_VIDEO_EXTS and self._has_qlmanage())
+        return False
 
     def _entry_dict(
         self,
@@ -233,11 +249,7 @@ class LocalStorageProvider:
             "ctime": st.st_ctime,
             "mime": mime,
             "ext": ext,
-            "has_thumb": (not is_dir) and (
-                ext in IMAGE_EXTS
-                or (sys.platform == "darwin" and ext in HEIC_EXTS)
-                or (ext in VIDEO_EXTS and self._has_video_thumbnailer())
-            ),
+            "has_thumb": self._entry_has_thumb(is_dir, ext),
             "editable": is_editable,
             "readonly": readonly,
         }
@@ -602,6 +614,30 @@ class LocalStorageProvider:
                             return matches
         return matches
 
+    def _qlmanage_thumbnail(self, real_path: Path, max_size: int) -> Optional[bytes]:
+        if not self._has_qlmanage():
+            return None
+        try:
+            with tempfile.TemporaryDirectory() as ql_dir:
+                proc = subprocess.run(
+                    ["qlmanage", "-t", "-s", str(max_size), "-o", ql_dir, str(real_path)],
+                    capture_output=True,
+                    timeout=10,
+                    check=False,
+                )
+                if proc.returncode == 0:
+                    pngs = list(Path(ql_dir).glob("*.png"))
+                    if pngs:
+                        with Image.open(pngs[0]) as img:
+                            img = img.convert("RGB")
+                            img.thumbnail((max_size, max_size))
+                            out = io.BytesIO()
+                            img.save(out, format="JPEG", quality=82, optimize=True)
+                            return out.getvalue()
+        except (subprocess.TimeoutExpired, OSError):
+            return None
+        return None
+
     def thumbnail(self, vpath: str, max_size: int = 320) -> bytes:
         res = self.resolve(vpath)
         if not res.real_path.exists() or res.real_path.is_dir():
@@ -632,8 +668,15 @@ class LocalStorageProvider:
                 )
                 if proc.returncode == 0 and tmp_path.exists() and tmp_path.stat().st_size > 0:
                     return tmp_path.read_bytes()
+            except (subprocess.TimeoutExpired, OSError):
+                pass
             finally:
                 tmp_path.unlink(missing_ok=True)
+        if suffix == ".pdf":
+            pdf_thumb = self._qlmanage_thumbnail(res.real_path, max_size)
+            if pdf_thumb is not None:
+                return pdf_thumb
+            raise BadRequestError("Unable to render PDF thumbnail")
         if suffix in VIDEO_EXTS:
             ffmpeg_bin = shutil.which("ffmpeg")
             if ffmpeg_bin:
@@ -660,25 +703,14 @@ class LocalStorageProvider:
                     )
                     if proc.returncode == 0 and tmp_path.exists() and tmp_path.stat().st_size > 0:
                         return tmp_path.read_bytes()
+                except (subprocess.TimeoutExpired, OSError):
+                    pass
                 finally:
                     tmp_path.unlink(missing_ok=True)
-            if sys.platform == "darwin" and shutil.which("qlmanage"):
-                with tempfile.TemporaryDirectory() as ql_dir:
-                    proc = subprocess.run(
-                        ["qlmanage", "-t", "-s", str(max_size), "-o", ql_dir, str(res.real_path)],
-                        capture_output=True,
-                        timeout=10,
-                        check=False,
-                    )
-                    if proc.returncode == 0:
-                        pngs = list(Path(ql_dir).glob("*.png"))
-                        if pngs:
-                            with Image.open(pngs[0]) as img:
-                                img = img.convert("RGB")
-                                img.thumbnail((max_size, max_size))
-                                out = io.BytesIO()
-                                img.save(out, format="JPEG", quality=82, optimize=True)
-                                return out.getvalue()
+            if suffix in QL_VIDEO_EXTS:
+                ql_thumb = self._qlmanage_thumbnail(res.real_path, max_size)
+                if ql_thumb is not None:
+                    return ql_thumb
             raise BadRequestError("Unable to extract video thumbnail")
 
         if suffix not in IMAGE_EXTS:

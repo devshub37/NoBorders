@@ -381,7 +381,7 @@ export function pulseConfirmButton(btn, label = 'Copied') {
 
 /* 06 Stage the focus + 02 Expand the same element from its trigger */
 export function syncModalFocus() {
-  const anyOpen = ['pairOverlay', 'settingsModal', 'accessModal', 'editorModal', 'previewModal'].some((id) => {
+  const anyOpen = ['pairOverlay', 'settingsModal', 'guideModal', 'accessModal', 'editorModal', 'previewModal'].some((id) => {
     const el = $(id);
     return el && !el.classList.contains('hidden');
   });
@@ -512,14 +512,97 @@ export function formatTime(ts) {
   return new Date(ts * 1000).toLocaleString();
 }
 
-export function toast(msg) {
+export function formatPinDisplay(pin) {
+  const raw = String(pin || '------').trim();
+  return raw.length === 6 ? `${raw.slice(0, 3)} ${raw.slice(3)}` : raw;
+}
+
+export function formatFileType(name, mime) {
+  const m = String(mime || '').toLowerCase();
+  const ext = String(name || '').split('.').pop().toLowerCase();
+  if (m.startsWith('image/')) return 'Image';
+  if (m.startsWith('video/')) return 'Video';
+  if (m.startsWith('audio/')) return 'Audio';
+  if (m === 'application/pdf' || ext === 'pdf') return 'PDF';
+  if (m === 'application/zip' || /\.(zip|tar|gz|7z|rar)$/.test(name || '')) return 'Archive';
+  if (m.startsWith('text/') || m === 'application/json' || /\.(txt|md|py|js|ts|json|yaml|yml|html|css|csv|log|swift|kt)$/.test(name || '')) {
+    return ext && ext !== name.toLowerCase() ? ext.toUpperCase() : 'Text';
+  }
+  if (/\.(doc|docx)$/.test(name || '')) return 'Document';
+  if (/\.(xls|xlsx)$/.test(name || '')) return 'Spreadsheet';
+  if (/\.(ppt|pptx)$/.test(name || '')) return 'Slides';
+  if (ext && ext.length <= 5 && name.includes('.')) return ext.toUpperCase();
+  return 'File';
+}
+
+export function formatShortDate(ts) {
+  if (!ts) return '';
+  const d = new Date(ts * 1000);
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  if (sameDay) return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const sameYear = d.getFullYear() === now.getFullYear();
+  return d.toLocaleDateString([], sameYear ? { month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+export function toast(msg, kind = 'info') {
   const stack = $('toastStack');
+  if (kind === 'error') {
+    const alertEl = $('srAlertRegion');
+    if (alertEl) {
+      alertEl.textContent = '';
+      setTimeout(() => { alertEl.textContent = String(msg); }, 10);
+    }
+  }
   if (!stack) return;
   const el = document.createElement('div');
-  el.className = 'toast';
+  el.className = 'toast' + (kind === 'error' ? ' toast-error' : '');
   el.textContent = msg;
   stack.appendChild(el);
-  setTimeout(() => el.remove(), 3400);
+  setTimeout(() => el.remove(), kind === 'error' ? 5000 : 3400);
+}
+
+export function announceStatus(msg) {
+  const el = $('searchStatusRegion');
+  if (!el) return;
+  el.textContent = '';
+  setTimeout(() => { el.textContent = String(msg); }, 10);
+}
+
+/* R2.05 Lightweight typo/subsequence scoring for "Did you mean…" suggestions */
+export function suggestCloseNames(query, items, limit = 3) {
+  const q = String(query || '').toLowerCase().trim();
+  if (q.length < 2 || !Array.isArray(items) || !items.length) return [];
+  const lev = (a, b) => {
+    const dp = Array.from({ length: a.length + 1 }, (_, i) => i);
+    for (let j = 1; j <= b.length; j++) {
+      let prev = dp[0];
+      dp[0] = j;
+      for (let i = 1; i <= a.length; i++) {
+        const tmp = dp[i];
+        dp[i] = a[i - 1] === b[j - 1] ? prev : Math.min(prev, dp[i - 1], dp[i]) + 1;
+        prev = tmp;
+      }
+    }
+    return dp[a.length];
+  };
+  const scored = [];
+  const seen = new Set();
+  for (const it of items) {
+    const name = String(it.name || '');
+    const stem = name.replace(/\.[^.]+$/, '').toLowerCase();
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    const d = Math.min(lev(q, stem), lev(q, name.toLowerCase()));
+    const isSub = name.toLowerCase().includes(q.slice(0, Math.max(2, q.length - 1)));
+    const maxDist = Math.max(2, Math.floor(q.length * 0.45));
+    if (d <= maxDist || isSub) scored.push({ name, score: isSub ? d - 0.5 : d });
+  }
+  scored.sort((a, b) => a.score - b.score || a.name.localeCompare(b.name));
+  return scored.slice(0, limit).map((s) => s.name);
 }
 
 export function bytesToBase64(bytes) {

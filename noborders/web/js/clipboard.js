@@ -143,17 +143,41 @@ export function bindClipboardEvents() {
     $('workspace').classList.remove('with-clipboard');
   };
 
+  const syncClipSendState = () => {
+    const hasText = Boolean(($('clipInput')?.value || '').trim());
+    const btn = $('btnSendClip');
+    const hint = $('clipHint');
+    if (btn) btn.disabled = !hasText;
+    if (hint) hint.classList.toggle('hidden', hasText);
+  };
+  syncClipSendState();
+  ['input', 'change', 'keyup'].forEach((evt) => {
+    $('clipInput').addEventListener(evt, syncClipSendState);
+  });
+
   $('btnSendClip').onclick = async () => {
+    const btn = $('btnSendClip');
     const text = $('clipInput').value;
-    if (!text) return;
-    await apiFetch('/api/clipboard', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text }),
-    });
-    $('clipInput').value = '';
-    pulseConfirmButton($('btnSendClip'), 'Sent');
-    toast('Clipboard synced to all devices');
+    if (!text.trim()) {
+      syncClipSendState();
+      $('clipInput').focus();
+      return;
+    }
+    btn.disabled = true;
+    try {
+      await apiFetch('/api/clipboard', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text }),
+      });
+      $('clipInput').value = '';
+      pulseConfirmButton(btn, 'Sent');
+      toast('Clipboard synced to all devices');
+    } catch (err) {
+      toast('Couldn’t sync clipboard: ' + err.message, 'error');
+    } finally {
+      syncClipSendState();
+    }
   };
 
   $('btnReadBrowserClip').onclick = async () => {
@@ -170,7 +194,10 @@ export function bindClipboardEvents() {
         }
       }
       const text = await navigator.clipboard.readText();
-      if (text) $('clipInput').value = text;
+      if (text) {
+        $('clipInput').value = text;
+        syncClipSendState();
+      }
     } catch (_) {
       toast('Browser blocked clipboard read — paste into the box directly');
     }
