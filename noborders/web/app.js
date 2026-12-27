@@ -11,10 +11,11 @@ import {
   prefersReducedMotion,
   state,
 } from './js/api.js';
-import { bindAccessModalEvents } from './js/access-modal.js';
+import { bindAccessModalEvents, closeAccessPopover } from './js/access-modal.js';
 import { bindBrowserBridgeEvents, connectPhonePeerBridge, renderLocalShareLists } from './js/browser-bridge.js';
 import { bindClipboardEvents, refreshClipboard, renderClipboard } from './js/clipboard.js';
 import { bindExplorerEvents, closeAllMenus, closePreviewModal, loadPane, saveEditor, stepPreview } from './js/explorer.js';
+import { bindMediaDrawerEvents } from './js/media-drawer.js';
 import {
   bindPairingEvents,
   hidePairModal,
@@ -190,7 +191,7 @@ function bindShellEvents() {
         return;
       }
       if (!$('accessModal').classList.contains('hidden')) {
-        closeModal('accessModal');
+        closeAccessPopover(true);
       } else if (!$('settingsModal').classList.contains('hidden')) {
         closeModal('settingsModal');
       } else if ($('guideModal') && !$('guideModal').classList.contains('hidden')) {
@@ -221,6 +222,7 @@ bindShellEvents();
 bindPairingEvents(onAuthenticated);
 bindExplorerEvents();
 bindAccessModalEvents();
+bindMediaDrawerEvents();
 bindSettingsEvents();
 bindClipboardEvents();
 bindBrowserBridgeEvents();

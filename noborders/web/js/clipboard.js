@@ -133,6 +133,7 @@ export function bindClipboardEvents() {
   $('btnOpenClipboard').onclick = () => {
     markFreqInstant('toggle_clipboard', 2);
     state.clipboardOpen = !state.clipboardOpen;
+    if (state.clipboardOpen) $('workspace').classList.remove('with-player');
     $('workspace').classList.toggle('with-clipboard', state.clipboardOpen);
     $('clipBadge').classList.add('hidden');
   };

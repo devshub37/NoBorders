@@ -35,6 +35,11 @@
         <button class="pill pill-status" id="peerCountPill" type="button" title="Linked devices">0 online</button>
         <span class="pill pill-bridge hidden" id="bridgePill">Phone Linked</span>
 
+        <button class="btn btn-dark desktop-only" id="btnOpenMediaPlayer" type="button" aria-label="Media Player" title="Open Media Player">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><polygon points="10 9 16 12 10 15 10 9" fill="currentColor" stroke="none"/></svg>
+          <span>Media Player</span>
+        </button>
+
         <button class="btn btn-dark desktop-only" id="btnOpenClipboard" type="button" aria-label="Clipboard" title="Open Clipboard">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>
           <span>Clipboard</span>
@@ -270,6 +275,33 @@
           </details>
         </div>
       </section>
+
+      <!-- Media Player Side Drawer (right next to Clipboard) -->
+      <aside class="media-drawer-panel" id="mediaPlayerPanel" data-pane="player" aria-label="Media Player">
+        <div class="clip-header media-drawer-header">
+          <div style="min-width:0;">
+            <h3>Media Player</h3>
+            <div class="muted small" id="mediaDrawerSub">Play video &amp; audio from the current folder</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
+            <a class="btn btn-sm btn-ghost desktop-only" id="btnPopOutPlayer" href="static/player.html" target="_blank" rel="noopener noreferrer" title="Open standalone player" aria-label="Open standalone player">↗</a>
+            <button class="btn btn-sm btn-ghost" id="btnCloseMediaDrawer" type="button" aria-label="Close media player" title="Close media player">✕</button>
+          </div>
+        </div>
+
+        <div class="media-drawer-stage" id="mediaDrawerStage">
+          <div class="state-card media-drawer-empty">
+            <strong>Nothing playing</strong>
+            <p>Click any video or audio file to stream it here, or pick one from the queue below.</p>
+          </div>
+        </div>
+
+        <div class="media-drawer-queue-head">
+          <span id="mediaDrawerQueueTitle">Folder Queue (0)</span>
+          <button class="btn btn-sm btn-ghost" id="btnRefreshMediaQueue" type="button">Sync folder</button>
+        </div>
+        <div class="media-drawer-queue" id="mediaDrawerQueue" aria-live="polite"></div>
+      </aside>
 
       <!-- Clipboard Drawer / Mobile View -->
       <aside class="clipboard-panel" id="clipboardPanel" data-pane="clipboard" aria-label="Shared clipboard">
@@ -548,35 +580,34 @@
     </div>
   </div>
 
-  <!-- Reusable Expandable Access Control Modal -->
-  <div class="modal-backdrop hidden" id="accessModal" role="dialog" aria-modal="true" aria-labelledby="accessModalTitle">
-    <div class="modal modal-md access-modal">
-      <div class="modal-header">
-        <div>
-          <h3 id="accessModalTitle">Access Control</h3>
-          <div class="muted small" id="accessModalSub">Choose which folders and files can be accessed</div>
+  <!-- Mac-Style Anchored Access Control Popover -->
+  <div class="access-popover-backdrop hidden" id="accessModal">
+    <div class="access-popover" id="accessPopover" role="dialog" aria-modal="true" aria-labelledby="accessModalTitle">
+      <div class="access-pop-header">
+        <div style="min-width:0;">
+          <h3 id="accessModalTitle">Access</h3>
         </div>
-        <button class="btn btn-sm btn-ghost" id="btnCloseAccessModal" type="button" aria-label="Close" title="Close">✕</button>
+        <button class="btn btn-sm btn-black" id="btnCloseAccessModal" type="button">Done</button>
       </div>
-      <div class="modal-body access-modal-body">
-        <div class="access-controls-row">
-          <div id="accessReadonlyGroup" class="access-ro-group" role="group" aria-label="Permission level">
-            <button class="btn btn-sm access-ro-btn" id="btnAccessFull" type="button" aria-pressed="false">Full Access</button>
-            <button class="btn btn-sm access-ro-btn" id="btnAccessViewOnly" type="button" aria-pressed="true">View Only</button>
-          </div>
-          <div style="display:flex;gap:6px;margin-left:auto;">
-            <button class="btn btn-sm" id="btnAccessAllowAll" type="button">Allow All</button>
-            <button class="btn btn-sm" id="btnAccessBlockAll" type="button">Block All</button>
-          </div>
+
+      <div id="accessReadonlyGroup" class="access-mode-row" role="group" aria-label="Permission level">
+        <button class="btn btn-sm access-mode-btn" id="btnAccessFull" type="button" aria-pressed="false">Full Access (Edit)</button>
+        <button class="btn btn-sm access-mode-btn" id="btnAccessViewOnly" type="button" aria-pressed="true">View Only</button>
+      </div>
+
+      <div class="access-quick-row">
+        <div style="display:flex;gap:6px;">
+          <button class="btn btn-sm" id="btnAccessAllowAll" type="button">Allow All</button>
+          <button class="btn btn-sm" id="btnAccessBlockAll" type="button">Block All</button>
         </div>
-        <div class="access-tree" id="accessTreeContainer"></div>
-        <label class="chk-inline hidden" id="accessApplyExistingWrap">
-          <input type="checkbox" id="chkAccessApplyExisting" /> Apply to all existing remembered devices
-        </label>
-        <div class="row-actions" style="justify-content:flex-end;margin-top:8px;">
-          <button class="btn btn-sm" id="btnCancelAccess" type="button">Cancel</button>
-          <button class="btn btn-sm btn-brown" id="btnSaveAccess" type="button">Save Access</button>
-        </div>
+        <span class="access-summary-lbl" id="accessSummaryLabel">View Only · All Folders</span>
+      </div>
+
+      <div class="access-tree" id="accessTreeContainer" role="tree" aria-label="Folders and files"></div>
+
+      <div class="access-pop-footer">
+        <span class="access-tip" id="accessTipText">Expand any folder with ▸ to control individual subfolders and files.</span>
+        <button class="btn btn-sm btn-brown hidden" id="btnApplyAccessExisting" type="button">Apply to Existing Devices</button>
       </div>
     </div>
   </div>
@@ -609,6 +640,7 @@
           <span class="preview-counter hidden" id="previewCounter"></span>
         </div>
         <div class="modal-actions">
+          <button class="btn btn-sm btn-brown hidden" id="btnPreviewEdit" type="button">Edit</button>
           <button class="btn btn-sm btn-dark hidden" id="btnPreviewPrev" type="button" aria-label="Previous item" title="Previous (←)">‹</button>
           <button class="btn btn-sm btn-dark hidden" id="btnPreviewNext" type="button" aria-label="Next item" title="Next (→)">›</button>
           <a class="btn btn-sm btn-light" id="previewDownloadLink" download>Download</a>

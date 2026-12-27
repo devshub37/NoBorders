@@ -392,9 +392,20 @@ def register_fs_routes(app: web.Application, hub: "MacHubServer") -> None:
 
     async def handle_mac_thumbnail(request: web.Request) -> web.Response:
         vpath = request.query.get("path", "")
+        raw_max = request.query.get("max_size", "360")
+        try:
+            max_size = max(120, min(1600, int(raw_max)))
+        except ValueError:
+            max_size = 360
         store = hub._storage_for_request(request)
-        raw = await asyncio.to_thread(store.thumbnail, vpath, 360)
+        raw = await asyncio.to_thread(store.thumbnail, vpath, max_size)
         return web.Response(body=raw, content_type="image/jpeg")
+
+    async def handle_mac_preview(request: web.Request) -> web.Response:
+        vpath = request.query.get("path", "")
+        store = hub._storage_for_request(request)
+        data = await asyncio.to_thread(store.preview_archive, vpath, 120)
+        return web.json_response(data)
 
     async def handle_mac_read_text(request: web.Request) -> web.Response:
         vpath = request.query.get("path", "")
@@ -983,6 +994,7 @@ exec python3 -m noborders.phone.agent --name "$(getprop ro.product.model || echo
     app.router.add_get("/api/mac/fs/download", handle_mac_download)
     app.router.add_get("/api/mac/fs/hls/{asset}", handle_mac_hls)
     app.router.add_get("/api/mac/fs/thumbnail", handle_mac_thumbnail)
+    app.router.add_get("/api/mac/fs/preview", handle_mac_preview)
     app.router.add_get("/api/mac/fs/text", handle_mac_read_text)
     app.router.add_put("/api/mac/fs/text", handle_mac_write_text)
     app.router.add_post("/api/mac/fs/upload", handle_mac_upload)

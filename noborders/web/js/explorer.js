@@ -16,6 +16,7 @@ import {
   formatFileType,
   formatPinDisplay,
   formatShortDate,
+  formatTime,
   guessMimeByName,
   hooks,
   hostLabel,
@@ -31,6 +32,7 @@ import {
 } from './api.js';
 import NoBordersPlayer from '../player.js';
 import { copyTextToDevice } from './clipboard.js';
+import { isMediaDrawerOpen, playQueueItem, syncMediaDrawerFromFolder } from './media-drawer.js';
 
 let activeRowMenu = null;
 let activeMenuTrigger = null;
@@ -180,10 +182,32 @@ function isVideoEntry(entry) {
   return Boolean(entry && !entry.is_dir && ((entry.mime || '').startsWith('video/') || /\.(mp4|mov|m4v|webm|mkv|avi|3gp)$/i.test(entry.name || '')));
 }
 
-function isStaticPreviewable(entry) {
+function isHeicEntry(entry) {
+  return Boolean(entry && !entry.is_dir && /\.(heic|heif)$/i.test(entry.name || ''));
+}
+
+function isOfficeDocEntry(entry) {
+  return Boolean(entry && !entry.is_dir && /\.(docx|xlsx|pptx|rtf|pages|numbers|key)$/i.test(entry.name || ''));
+}
+
+function isArchiveEntry(entry) {
+  return Boolean(entry && !entry.is_dir && /\.(zip|apk|ipa|jar|whl)$/i.test(entry.name || ''));
+}
+
+function isTextPreviewable(entry) {
   if (!entry || entry.is_dir) return false;
+  if (entry.size > 5 * 1024 * 1024) return false;
   const m = entry.mime || '';
-  return m.startsWith('image/') || m === 'application/pdf' || isSvgEntry(entry) || isPdfEntry(entry);
+  return (
+    entry.editable ||
+    m.startsWith('text/') ||
+    m === 'application/json' ||
+    /\.(txt|md|markdown|json|yaml|yml|toml|ini|cfg|conf|env|py|js|mjs|cjs|ts|tsx|jsx|html|css|scss|xml|csv|tsv|sh|zsh|bash|swift|kt|kts|java|c|h|cpp|hpp|rs|go|sql|log)$/i.test(entry.name || '')
+  );
+}
+
+function isStaticPreviewable(entry) {
+  return Boolean(entry && !entry.is_dir && !NoBordersPlayer.isMediaName(entry.name, entry.mime || ''));
 }
 
 export function closeAllMenus(restoreFocus = false) {
@@ -409,6 +433,7 @@ export async function loadPane(side, vpath, opts = {}) {
     folderEntriesCache.set(`${side}:${pState.path}`, pState.entries);
     renderBreadcrumbs(side);
     renderEntries(side, { handoff: showedSkeleton });
+    if (isMediaDrawerOpen()) syncMediaDrawerFromFolder(side);
     if (listEl) listEl.removeAttribute('aria-busy');
     restorePaneScroll(side, pState.path, restoreScroll);
   } catch (err) {
@@ -691,10 +716,9 @@ function openRowActionMenu(side, entry, row, chk, anchorBtn) {
   if (entry.is_dir) {
     addItem('Open', () => loadPane(side, entry.path));
   } else {
+    addItem('Preview', () => openPreview(side, entry, anchorBtn));
     if (entry.editable && canMutate) {
       addItem('Edit', () => openEditor(side, entry, anchorBtn));
-    } else {
-      addItem('Preview', () => openPreview(side, entry, anchorBtn));
     }
     addItem('Download', () => {
       downloadFileWithAuth(side, entry.path, entry.name).catch((err) =>
@@ -1374,7 +1398,54 @@ export function stepPreview(delta) {
   openPreview(activePreviewNav.side, nextEntry, null, { keepNav: true });
 }
 
+function parseCsvRows(text, maxRows = 200) {
+  const lines = String(text || '').split(/\r?\n/).filter((l, i, arr) => i < arr.length - 1 || l.length > 0).slice(0, maxRows);
+  return lines.map((line) => {
+    const out = [];
+    let cur = '';
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '"' && line[i + 1] === '"' && inQuotes) { cur += '"'; i++; }
+      else if (ch === '"') inQuotes = !inQuotes;
+      else if (ch === ',' && !inQuotes) { out.push(cur); cur = ''; }
+      else cur += ch;
+    }
+    out.push(cur);
+    return out;
+  });
+}
+
+function renderMetadataPreviewCard(stage, side, entry) {
+  const card = document.createElement('div');
+  card.className = 'preview-meta-card';
+  const typeLabel = formatFileType(entry.name, entry.mime);
+  card.innerHTML =
+    `<div class="preview-meta-ico" aria-hidden="true">${fileSvgIcon(entry)}</div>` +
+    `<h4 class="preview-meta-title">${escapeHtml(entry.name)}</h4>` +
+    `<dl class="preview-meta-grid">` +
+    `<dt>Type</dt><dd>${escapeHtml(typeLabel)}</dd>` +
+    `<dt>Size</dt><dd>${escapeHtml(formatBytes(entry.size))} (${escapeHtml(Number(entry.size || 0).toLocaleString())} B)</dd>` +
+    `<dt>Modified</dt><dd>${escapeHtml(formatTime(entry.mtime) || '—')}</dd>` +
+    `<dt>MIME</dt><dd>${escapeHtml(entry.mime || 'application/octet-stream')}</dd>` +
+    `<dt>Path</dt><dd>${escapeHtml(entry.path)}</dd>` +
+    `</dl>` +
+    `<button class="btn btn-sm btn-brown" type="button" data-act="dl">Download File</button>`;
+  card.querySelector('[data-act="dl"]').onclick = () =>
+    downloadFileWithAuth(side, entry.path, entry.name).catch((err) => toast('Download failed: ' + err.message, 'error'));
+  stage.appendChild(card);
+}
+
 export function openPreview(side, entry, triggerEl = null, opts = {}) {
+  const m = entry.mime || '';
+  const isMedia = NoBordersPlayer.isMediaName(entry.name, m);
+
+  // On desktop, play video & audio straight inside the sleek Media Player side drawer beside Clipboard
+  if (isMedia && window.innerWidth > 900 && !opts.forceModal) {
+    playQueueItem(side, entry);
+    return;
+  }
+
   revokePreviewBlobUrls();
   $('previewTitle').textContent = entry.name;
   const dlLink = $('previewDownloadLink');
@@ -1387,6 +1458,19 @@ export function openPreview(side, entry, triggerEl = null, opts = {}) {
     );
   };
 
+  const editBtn = $('btnPreviewEdit');
+  const canMutate = !(side === 'mac' && state.role === 'peer' && state.peerReadonly);
+  if (editBtn) {
+    const showEdit = Boolean(entry.editable && canMutate);
+    editBtn.classList.toggle('hidden', !showEdit);
+    editBtn.onclick = showEdit
+      ? () => {
+          closePreviewModal();
+          openEditor(side, entry, editBtn);
+        }
+      : null;
+  }
+
   const stage = $('previewStage');
   const modalEl = $('previewModal').querySelector('.modal');
   NoBordersPlayer.destroy();
@@ -1394,8 +1478,6 @@ export function openPreview(side, entry, triggerEl = null, opts = {}) {
   stage.classList.remove('nbp-stage-active');
   if (modalEl) modalEl.classList.remove('nbp-modal-wide');
 
-  const m = entry.mime || '';
-  const isMedia = NoBordersPlayer.isMediaName(entry.name, m);
   if (isMedia) {
     activePreviewNav = null;
     updatePreviewNavUi();
@@ -1442,23 +1524,31 @@ export function openPreview(side, entry, triggerEl = null, opts = {}) {
   }
   updatePreviewNavUi();
 
-  if (m.startsWith('image/') || isSvgEntry(entry)) {
+  if (isHeicEntry(entry)) {
+    const img = document.createElement('img');
+    img.alt = entry.name;
+    stage.appendChild(img);
+    fetchAuthBlobUrl(thumbUrl(side, entry.path, '', 1400))
+      .then((blobUrl) => {
+        if (!img.isConnected) { URL.revokeObjectURL(blobUrl); return; }
+        previewBlobUrls.push(blobUrl);
+        img.src = blobUrl;
+      })
+      .catch(() => {
+        if (stage.isConnected) { stage.innerHTML = ''; renderMetadataPreviewCard(stage, side, entry); }
+      });
+  } else if (m.startsWith('image/') || isSvgEntry(entry)) {
     const img = document.createElement('img');
     img.alt = entry.name;
     stage.appendChild(img);
     fetchAuthBlobUrl(fileUrl(side, entry.path, false))
       .then((blobUrl) => {
-        if (!img.isConnected) {
-          URL.revokeObjectURL(blobUrl);
-          return;
-        }
+        if (!img.isConnected) { URL.revokeObjectURL(blobUrl); return; }
         previewBlobUrls.push(blobUrl);
         img.src = blobUrl;
       })
-      .catch((err) => {
-        if (stage.isConnected) {
-          stage.innerHTML = `<div class="empty-state">Preview failed: ${escapeHtml(err.message)}</div>`;
-        }
+      .catch(() => {
+        if (stage.isConnected) { stage.innerHTML = ''; renderMetadataPreviewCard(stage, side, entry); }
       });
   } else if (m === 'application/pdf' || isPdfEntry(entry)) {
     const frame = document.createElement('iframe');
@@ -1466,20 +1556,90 @@ export function openPreview(side, entry, triggerEl = null, opts = {}) {
     stage.appendChild(frame);
     fetchAuthBlobUrl(fileUrl(side, entry.path, false))
       .then((blobUrl) => {
-        if (!frame.isConnected) {
-          URL.revokeObjectURL(blobUrl);
-          return;
-        }
+        if (!frame.isConnected) { URL.revokeObjectURL(blobUrl); return; }
         previewBlobUrls.push(blobUrl);
         frame.src = blobUrl;
       })
-      .catch((err) => {
-        if (stage.isConnected) {
-          stage.innerHTML = `<div class="empty-state">Preview failed: ${escapeHtml(err.message)}</div>`;
+      .catch(() => {
+        if (stage.isConnected) { stage.innerHTML = ''; renderMetadataPreviewCard(stage, side, entry); }
+      });
+  } else if (isOfficeDocEntry(entry)) {
+    const wrap = document.createElement('div');
+    wrap.className = 'preview-doc-wrap';
+    stage.appendChild(wrap);
+    if (entry.has_thumb) {
+      const img = document.createElement('img');
+      img.alt = entry.name;
+      wrap.appendChild(img);
+      fetchAuthBlobUrl(thumbUrl(side, entry.path, '', 1200))
+        .then((blobUrl) => {
+          if (!img.isConnected) { URL.revokeObjectURL(blobUrl); return; }
+          previewBlobUrls.push(blobUrl);
+          img.src = blobUrl;
+        })
+        .catch(() => {
+          img.remove();
+          if (wrap.isConnected && !wrap.children.length) renderMetadataPreviewCard(wrap, side, entry);
+        });
+    } else {
+      renderMetadataPreviewCard(wrap, side, entry);
+    }
+  } else if (isTextPreviewable(entry)) {
+    const pre = document.createElement('pre');
+    pre.className = 'preview-text-box';
+    pre.textContent = 'Loading preview…';
+    stage.appendChild(pre);
+    apiFetch(paneApiPrefix(side) + '/text?path=' + encodeURIComponent(entry.path))
+      .then((res) => {
+        if (!stage.isConnected) return;
+        const text = String(res.text || '');
+        if (/\.csv$/i.test(entry.name || '')) {
+          const rows = parseCsvRows(text, 200);
+          if (rows.length) {
+            const wrap = document.createElement('div');
+            wrap.className = 'preview-table-wrap';
+            const head = rows[0].map((c) => `<th>${escapeHtml(c)}</th>`).join('');
+            const body = rows.slice(1).map((r) => `<tr>${r.map((c) => `<td>${escapeHtml(c)}</td>`).join('')}</tr>`).join('');
+            wrap.innerHTML = `<table class="preview-table"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
+            stage.innerHTML = '';
+            stage.appendChild(wrap);
+            return;
+          }
         }
+        if (/\.json$/i.test(entry.name || '')) {
+          try {
+            pre.textContent = JSON.stringify(JSON.parse(text), null, 2);
+            return;
+          } catch (_) {}
+        }
+        pre.textContent = text || '(Empty file)';
+      })
+      .catch(() => {
+        if (stage.isConnected) { stage.innerHTML = ''; renderMetadataPreviewCard(stage, side, entry); }
+      });
+  } else if (isArchiveEntry(entry) && side === 'mac') {
+    const card = document.createElement('div');
+    card.className = 'preview-archive-card';
+    card.innerHTML = `<div class="preview-archive-head"><span>Archive contents</span><span class="muted">Loading…</span></div><div class="preview-archive-list"></div>`;
+    stage.appendChild(card);
+    apiFetch('/api/mac/fs/preview?path=' + encodeURIComponent(entry.path))
+      .then((data) => {
+        if (!card.isConnected) return;
+        const headSpan = card.querySelector('.preview-archive-head .muted');
+        headSpan.textContent = `${data.total} item${data.total === 1 ? '' : 's'}${data.truncated ? ' (first 120 shown)' : ''}`;
+        const list = card.querySelector('.preview-archive-list');
+        list.innerHTML = (data.entries || [])
+          .map(
+            (it) =>
+              `<div class="preview-archive-row"><span class="preview-archive-name">${it.is_dir ? '📁 ' : ''}${escapeHtml(it.name)}</span><span class="muted">${it.is_dir ? '' : escapeHtml(formatBytes(it.size))}</span></div>`
+          )
+          .join('') || '<div class="muted small" style="padding:12px;">Empty archive</div>';
+      })
+      .catch(() => {
+        if (stage.isConnected) { stage.innerHTML = ''; renderMetadataPreviewCard(stage, side, entry); }
       });
   } else {
-    stage.innerHTML = `<div class="empty-state">Preview isn’t available for ${escapeHtml(formatFileType(entry.name, m))}.<br/><br/>Use Download to save it locally.</div>`;
+    renderMetadataPreviewCard(stage, side, entry);
   }
   if (!opts.keepNav) openModalFrom('previewModal', triggerEl, 'modal_preview');
 }

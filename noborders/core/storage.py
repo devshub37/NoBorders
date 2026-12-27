@@ -49,6 +49,8 @@ IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tiff"}
 HEIC_EXTS = {".heic", ".heif"}
 VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".3gp"}
 QL_VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm", ".3gp"}
+DOC_THUMB_EXTS = {".pdf", ".docx", ".xlsx", ".pptx", ".rtf", ".pages", ".numbers", ".key"}
+ARCHIVE_EXTS = {".zip", ".apk", ".ipa", ".jar", ".whl", ".docx", ".xlsx", ".pptx"}
 TEXT_EXTS = {
     ".txt", ".md", ".markdown", ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg",
     ".conf", ".env", ".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".html",
@@ -218,7 +220,7 @@ class LocalStorageProvider:
             return True
         if sys.platform == "darwin" and ext in HEIC_EXTS:
             return True
-        if ext == ".pdf" and self._has_qlmanage():
+        if ext in DOC_THUMB_EXTS and self._has_qlmanage():
             return True
         if ext in VIDEO_EXTS:
             return self._has_ffmpeg() or (ext in QL_VIDEO_EXTS and self._has_qlmanage())
@@ -672,11 +674,11 @@ class LocalStorageProvider:
                 pass
             finally:
                 tmp_path.unlink(missing_ok=True)
-        if suffix == ".pdf":
-            pdf_thumb = self._qlmanage_thumbnail(res.real_path, max_size)
-            if pdf_thumb is not None:
-                return pdf_thumb
-            raise BadRequestError("Unable to render PDF thumbnail")
+        if suffix in DOC_THUMB_EXTS:
+            doc_thumb = self._qlmanage_thumbnail(res.real_path, max_size)
+            if doc_thumb is not None:
+                return doc_thumb
+            raise BadRequestError("Unable to render document thumbnail")
         if suffix in VIDEO_EXTS:
             ffmpeg_bin = shutil.which("ffmpeg")
             if ffmpeg_bin:
@@ -723,6 +725,33 @@ class LocalStorageProvider:
             out = io.BytesIO()
             img.save(out, format="JPEG", quality=82, optimize=True)
             return out.getvalue()
+
+    def preview_archive(self, vpath: str, limit: int = 120) -> dict[str, Any]:
+        res = self.resolve(vpath)
+        if not res.real_path.exists() or res.real_path.is_dir():
+            raise NotFoundError(f"File not found: {vpath}")
+        suffix = res.real_path.suffix.lower()
+        if suffix not in ARCHIVE_EXTS:
+            raise BadRequestError("Not a supported archive format")
+        try:
+            with zipfile.ZipFile(res.real_path, "r") as zf:
+                infos = zf.infolist()
+                items = [
+                    {
+                        "name": zi.filename,
+                        "size": 0 if zi.is_dir() else zi.file_size,
+                        "is_dir": zi.is_dir(),
+                    }
+                    for zi in infos[:limit]
+                ]
+                return {
+                    "kind": "archive",
+                    "total": len(infos),
+                    "truncated": len(infos) > limit,
+                    "entries": items,
+                }
+        except (zipfile.BadZipFile, OSError) as exc:
+            raise BadRequestError(f"Cannot inspect archive: {exc}")
 
     def _write_zip_into(self, zf: zipfile.ZipFile, vpaths: list[str]) -> None:
         for vp in vpaths:
@@ -1136,6 +1165,10 @@ class ScopedStorageProvider:
     def thumbnail(self, vpath: str, max_size: int = 320) -> bytes:
         norm, _ = self._ensure_allowed(vpath)
         return self._base.thumbnail(norm, max_size=max_size)
+
+    def preview_archive(self, vpath: str, limit: int = 120) -> dict[str, Any]:
+        norm, _ = self._ensure_allowed(vpath)
+        return self._base.preview_archive(norm, limit=limit)
 
     def _write_zip_filtered(self, zf: zipfile.ZipFile, vpaths: list[str]) -> None:
         pol = self._policy()

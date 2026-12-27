@@ -732,13 +732,14 @@ export function fileHlsUrl(side, vpath, mediaToken = '') {
   return `${API_BASE}/api/peers/${encodeURIComponent(state.selectedPeerId)}/fs/hls/playlist.m3u8?path=${p}${mt}`;
 }
 
-export function thumbUrl(side, vpath, mediaToken = '') {
+export function thumbUrl(side, vpath, mediaToken = '', maxSize = 0) {
   const p = encodeURIComponent(vpath);
   const mt = mediaToken ? `&media_token=${encodeURIComponent(mediaToken)}` : '';
+  const ms = maxSize > 0 ? `&max_size=${encodeURIComponent(String(maxSize))}` : '';
   if (side === 'mac') {
-    return `${API_BASE}/api/mac/fs/thumbnail?path=${p}${mt}`;
+    return `${API_BASE}/api/mac/fs/thumbnail?path=${p}${mt}${ms}`;
   }
-  return `${API_BASE}/api/peers/${encodeURIComponent(state.selectedPeerId)}/fs/thumbnail?path=${p}${mt}`;
+  return `${API_BASE}/api/peers/${encodeURIComponent(state.selectedPeerId)}/fs/thumbnail?path=${p}${mt}${ms}`;
 }
 
 const NB_ECDH_JWK_STORAGE_KEY = 'nb_ecdh_jwk_v1';
