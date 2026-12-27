@@ -21,6 +21,7 @@ from noborders import __version__
 from noborders.core.config import MacConfig, RootSpec
 from noborders.core.crypto import generate_ecdh_keypair
 from noborders.core.updater import (
+    ANDROID_ABI_ASSET_FILENAMES,
     PLATFORM_ASSET_FILENAMES,
     android_version_code_for_version,
     build_release_manifests,
@@ -142,6 +143,18 @@ async def test_check_for_updates_manifest_fallback_and_url_security():
                 "digest": "sha256:" + ("a" * 64),
                 "size": 12345,
             },
+            {
+                "name": "NoBorders-arm64-v8a.apk",
+                "browser_download_url": "https://github.com/devshub37/NoBorders/releases/download/v0.11.0/NoBorders-arm64-v8a.apk",
+                "digest": "sha256:" + ("b" * 64),
+                "size": 6789,
+            },
+            {
+                "name": "NoBorders-armeabi-v7a.apk",
+                "browser_download_url": "https://github.com/devshub37/NoBorders/releases/download/v0.11.0/NoBorders-armeabi-v7a.apk",
+                "digest": "sha256:" + ("c" * 64),
+                "size": 5678,
+            },
         ],
     }
 
@@ -173,6 +186,21 @@ async def test_check_for_updates_manifest_fallback_and_url_security():
             "sha256": win_sha,
             "size": len(win_zip),
         }
+        manifest_payload["assets"]["android"] = {
+            "filename": "NoBorders.apk",
+            "url": f"{base}/NoBorders.apk",
+            "sha256": "a" * 64,
+            "size": 1000,
+            "version_code": 1000,
+            "abis": {
+                "arm64-v8a": {
+                    "filename": "NoBorders-arm64-v8a.apk",
+                    "url": f"{base}/NoBorders-arm64-v8a.apk",
+                    "sha256": "b" * 64,
+                    "size": 500,
+                }
+            },
+        }
 
         # 1) Primary noborders-release.json manifest check
         res_manifest = await check_for_updates(
@@ -186,6 +214,9 @@ async def test_check_for_updates_manifest_fallback_and_url_security():
         assert res_manifest["tag"] == "v0.10.0"
         assert res_manifest["asset"]["sha256"] == win_sha
         assert res_manifest["asset"]["url"] == f"{base}/NoBorders-Windows.zip"
+        assert res_manifest["assets"]["android"]["abis"]["arm64-v8a"]["filename"] == "NoBorders-arm64-v8a.apk"
+        assert res_manifest["assets"]["android"]["abis"]["arm64-v8a"]["sha256"] == "b" * 64
+        assert res_manifest["assets"]["android"]["abis"]["arm64-v8a"]["version_code"] == 1000
 
         # 2) Fallback to GitHub Releases API JSON when manifest returns 404
         res_fallback = await check_for_updates(
@@ -199,6 +230,11 @@ async def test_check_for_updates_manifest_fallback_and_url_security():
         assert res_fallback["tag"] == "v0.11.0"
         assert res_fallback["asset"]["sha256"] == win_sha
         assert res_fallback["assets"]["android"]["version_code"] == 1100
+        assert res_fallback["assets"]["android"]["abis"]["arm64-v8a"]["filename"] == "NoBorders-arm64-v8a.apk"
+        assert res_fallback["assets"]["android"]["abis"]["arm64-v8a"]["sha256"] == "b" * 64
+        assert res_fallback["assets"]["android"]["abis"]["arm64-v8a"]["version_code"] == 1100
+        assert res_fallback["assets"]["android"]["abis"]["armeabi-v7a"]["filename"] == "NoBorders-armeabi-v7a.apk"
+        assert res_fallback["assets"]["android"]["abis"]["armeabi-v7a"]["size"] == 5678
 
         # 3) Reject insecure non-loopback http:// manifest/API URLs and asset URLs
         with pytest.raises(ValueError, match="insecure"):
@@ -353,6 +389,12 @@ def test_build_release_manifests_produces_valid_release_and_altstore(tmp_path: P
         sub = artifacts / plat
         sub.mkdir(parents=True)
         (sub / fname).write_bytes(payloads[plat])
+    abi_payloads = {
+        "arm64-v8a": b"android-arm64-apk-data",
+        "armeabi-v7a": b"android-armv7-apk-data",
+    }
+    for abi_key, abi_fname in ANDROID_ABI_ASSET_FILENAMES.items():
+        (artifacts / "android" / abi_fname).write_bytes(abi_payloads[abi_key])
 
     release_manifest, altstore = build_release_manifests(
         version="1.2.3",
@@ -372,6 +414,13 @@ def test_build_release_manifests_produces_valid_release_and_altstore(tmp_path: P
         assert asset["size"] == len(payloads[plat])
         assert asset["url"].endswith(f"/releases/download/v1.2.3/{fname}")
     assert release_manifest["assets"]["android"]["version_code"] == android_version_code_for_version("1.2.3") == 10203
+    for abi_key, abi_fname in ANDROID_ABI_ASSET_FILENAMES.items():
+        abi_asset = release_manifest["assets"]["android"]["abis"][abi_key]
+        assert abi_asset["filename"] == abi_fname
+        assert abi_asset["sha256"] == hashlib.sha256(abi_payloads[abi_key]).hexdigest()
+        assert abi_asset["size"] == len(abi_payloads[abi_key])
+        assert abi_asset["url"].endswith(f"/releases/download/v1.2.3/{abi_fname}")
+        assert abi_asset["version_code"] == 10203
 
     assert altstore["name"] == "NoBorders"
     assert altstore["identifier"] == "com.noborders.source"

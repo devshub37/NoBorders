@@ -160,6 +160,43 @@ internal class AppUpdater(
             return clean.length == 64 && clean.all { it in '0'..'9' || it in 'a'..'f' }
         }
 
+        internal val ANDROID_ABI_ASSET_FILENAMES = mapOf(
+            "arm64-v8a" to "NoBorders-arm64-v8a.apk",
+            "armeabi-v7a" to "NoBorders-armeabi-v7a.apk"
+        )
+
+        internal fun selectPreferredAbi(
+            supportedAbis: List<String>,
+            availableAbis: Set<String>
+        ): String? {
+            val normalizedAvailable = availableAbis
+                .map { it.trim().lowercase(Locale.ROOT) }
+                .filter { it.isNotEmpty() }
+                .toSet()
+            for (abi in supportedAbis) {
+                val norm = abi.trim().lowercase(Locale.ROOT)
+                if (norm in normalizedAvailable) return norm
+            }
+            return null
+        }
+
+        internal fun pickAndroidAsset(
+            universal: Triple<String?, String?, Long?>,
+            abiCandidates: Map<String, Triple<String?, String?, Long?>>,
+            supportedAbis: List<String>
+        ): Triple<String?, String?, Long?> {
+            val preferredAbi = selectPreferredAbi(supportedAbis, abiCandidates.keys) ?: return universal
+            val normalizedMap = abiCandidates.entries.associate { (k, v) ->
+                k.trim().lowercase(Locale.ROOT) to v
+            }
+            val abiAsset = normalizedMap[preferredAbi] ?: return universal
+            val (abiUrl, abiSha, abiVc) = abiAsset
+            val (_, uniSha, uniVc) = universal
+            if (abiUrl.isNullOrBlank()) return universal
+            if (isValidSha256Hex(uniSha) && !isValidSha256Hex(abiSha)) return universal
+            return Triple(abiUrl, abiSha, abiVc ?: uniVc)
+        }
+
         internal fun shouldSurfaceUpdateDialog(
             latestVersion: String,
             force: Boolean,
@@ -374,6 +411,23 @@ internal class AppUpdater(
         return Triple(validUrl, sha, vc)
     }
 
+    private fun extractAndroidAssetFields(
+        assetObj: JSONObject?,
+        lanBase: String? = null,
+        supportedAbis: List<String> = Build.SUPPORTED_ABIS?.toList().orEmpty()
+    ): Triple<String?, String?, Long?> {
+        val universal = extractAssetFields(assetObj, lanBase)
+        val abisObj = assetObj?.optJSONObject("abis") ?: return universal
+        val abiCandidates = mutableMapOf<String, Triple<String?, String?, Long?>>()
+        val keys = abisObj.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val obj = abisObj.optJSONObject(key) ?: continue
+            abiCandidates[key] = extractAssetFields(obj, lanBase)
+        }
+        return pickAndroidAsset(universal, abiCandidates, supportedAbis)
+    }
+
     private fun parseManifestUpdate(body: String): ParsedAppUpdate? {
         val root = JSONObject(body)
         val version = root.optCleanString("version")
@@ -384,7 +438,7 @@ internal class AppUpdater(
         if (version.isBlank()) return null
         val notesUrl = root.optCleanString("release_notes_url").ifBlank { null }
         val androidAsset = root.optJSONObject("assets")?.optJSONObject("android")
-        val (url, sha, vc) = extractAssetFields(androidAsset)
+        val (url, sha, vc) = extractAndroidAssetFields(androidAsset)
         return ParsedAppUpdate(version, vc, url, sha, notesUrl)
     }
 
@@ -398,27 +452,41 @@ internal class AppUpdater(
         val notesUrl = root.optCleanString("html_url").ifBlank { null }
         val assets = root.optJSONArray("assets")
         var matched: JSONObject? = null
+        val abiMatched = mutableMapOf<String, JSONObject>()
         if (assets != null) {
             for (i in 0 until assets.length()) {
                 val item = assets.optJSONObject(i) ?: continue
                 val name = item.optCleanString("name")
                 if (name == "NoBorders.apk") {
                     matched = item
-                    break
-                }
-                if (matched == null && name.equals("NoBorders.apk", ignoreCase = true)) {
+                } else if (matched == null && name.equals("NoBorders.apk", ignoreCase = true)) {
                     matched = item
+                }
+                for ((abiKey, abiFname) in ANDROID_ABI_ASSET_FILENAMES) {
+                    if (name == abiFname || (abiKey !in abiMatched && name.equals(abiFname, ignoreCase = true))) {
+                        abiMatched[abiKey] = item
+                    }
                 }
             }
         }
-        val rawUrl = matched?.optCleanString("browser_download_url")?.trim()?.ifBlank { null }
-        val validUrl = rawUrl?.takeIf { isValidUpdateDownloadUrl(it) }
-        val digest = matched?.optCleanString("digest")?.trim().orEmpty()
-        val sha = if (digest.startsWith("sha256:", ignoreCase = true)) {
-            digest.substringAfter(':').trim().lowercase(Locale.ROOT).ifBlank { null }
-        } else {
-            null
+        fun ghAssetTriple(obj: JSONObject?): Triple<String?, String?, Long?> {
+            val rawUrl = obj?.optCleanString("browser_download_url")?.trim()?.ifBlank { null }
+            val validUrl = rawUrl?.takeIf { isValidUpdateDownloadUrl(it) }
+            val digest = obj?.optCleanString("digest")?.trim().orEmpty()
+            val sha = if (digest.startsWith("sha256:", ignoreCase = true)) {
+                digest.substringAfter(':').trim().lowercase(Locale.ROOT).ifBlank { null }
+            } else {
+                null
+            }
+            return Triple(validUrl, sha, null)
         }
+        val universal = ghAssetTriple(matched)
+        val abiCandidates = abiMatched.mapValues { (_, obj) -> ghAssetTriple(obj) }
+        val (validUrl, sha, _) = pickAndroidAsset(
+            universal,
+            abiCandidates,
+            Build.SUPPORTED_ABIS?.toList().orEmpty()
+        )
         return ParsedAppUpdate(version, null, validUrl, sha, notesUrl)
     }
 
@@ -433,7 +501,7 @@ internal class AppUpdater(
         val notesUrl = root.optCleanString("release_notes_url").ifBlank { null }
         val androidAsset = root.optJSONObject("asset")
             ?: root.optJSONObject("assets")?.optJSONObject("android")
-        val (url, sha, vc) = extractAssetFields(androidAsset, lanBase)
+        val (url, sha, vc) = extractAndroidAssetFields(androidAsset, lanBase)
         return ParsedAppUpdate(version, vc, url, sha, notesUrl)
     }
 

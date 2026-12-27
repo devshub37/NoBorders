@@ -76,6 +76,21 @@ android {
     buildFeatures {
         compose = true
     }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+}
+
+// Match pre-v0.6.0 ARM-only release universal APK (splits.abi.include does not filter universal).
+androidComponents {
+    onVariants(selector().withBuildType("release")) { variant ->
+        variant.packaging.jniLibs.excludes.addAll(
+            listOf("lib/x86/**", "lib/x86_64/**")
+        )
+    }
 }
 
 dependencies {

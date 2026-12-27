@@ -38,6 +38,11 @@ PLATFORM_ASSET_FILENAMES: dict[str, str] = {
     "ios": "NoBorders-iOS-Unsigned.ipa",
 }
 
+ANDROID_ABI_ASSET_FILENAMES: dict[str, str] = {
+    "arm64-v8a": "NoBorders-arm64-v8a.apk",
+    "armeabi-v7a": "NoBorders-armeabi-v7a.apk",
+}
+
 
 def current_platform_key() -> str:
     if sys.platform == "darwin":
@@ -180,6 +185,7 @@ class ReleaseAsset:
     sha256: str = ""
     size: int = 0
     version_code: Optional[int] = None
+    abis: dict[str, "ReleaseAsset"] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -190,6 +196,8 @@ class ReleaseAsset:
         }
         if self.version_code is not None:
             out["version_code"] = self.version_code
+        if self.abis:
+            out["abis"] = {abi: asset.to_dict() for abi, asset in self.abis.items()}
         return out
 
 
@@ -225,12 +233,31 @@ def _parse_manifest_payload(data: dict[str, Any]) -> ReleaseInfo:
             if not isinstance(item, dict) or not item.get("url"):
                 continue
             vc_raw = item.get("version_code")
+            parsed_vc = int(vc_raw) if vc_raw is not None else None
+            abis: dict[str, ReleaseAsset] = {}
+            raw_abis = item.get("abis")
+            if isinstance(raw_abis, dict):
+                for abi_key, abi_item in raw_abis.items():
+                    if not isinstance(abi_item, dict) or not abi_item.get("url"):
+                        continue
+                    norm_abi = str(abi_key).strip().lower()
+                    if not norm_abi:
+                        continue
+                    abi_vc_raw = abi_item.get("version_code")
+                    abis[norm_abi] = ReleaseAsset(
+                        filename=str(abi_item.get("filename") or ANDROID_ABI_ASSET_FILENAMES.get(norm_abi, "")),
+                        url=validate_update_url(str(abi_item["url"])),
+                        sha256=str(abi_item.get("sha256") or "").strip().lower(),
+                        size=int(abi_item.get("size") or 0),
+                        version_code=int(abi_vc_raw) if abi_vc_raw is not None else parsed_vc,
+                    )
             assets[str(key)] = ReleaseAsset(
                 filename=str(item.get("filename") or PLATFORM_ASSET_FILENAMES.get(str(key), "")),
                 url=validate_update_url(str(item["url"])),
                 sha256=str(item.get("sha256") or "").strip().lower(),
                 size=int(item.get("size") or 0),
-                version_code=int(vc_raw) if vc_raw is not None else None,
+                version_code=parsed_vc,
+                abis=abis,
             )
     return ReleaseInfo(
         version=version,
@@ -260,12 +287,29 @@ def _parse_github_release_payload(data: dict[str, Any]) -> ReleaseInfo:
             continue
         digest = str(item.get("digest") or "").strip()
         sha = digest.split(":", 1)[1].lower() if digest.lower().startswith("sha256:") else ""
+        vc = android_version_code_for_version(version) if plat_key == "android" else None
+        abis: dict[str, ReleaseAsset] = {}
+        if plat_key == "android":
+            for abi_key, abi_fname in ANDROID_ABI_ASSET_FILENAMES.items():
+                abi_item = by_name.get(abi_fname)
+                if not abi_item:
+                    continue
+                abi_digest = str(abi_item.get("digest") or "").strip()
+                abi_sha = abi_digest.split(":", 1)[1].lower() if abi_digest.lower().startswith("sha256:") else ""
+                abis[abi_key] = ReleaseAsset(
+                    filename=abi_fname,
+                    url=validate_update_url(str(abi_item["browser_download_url"])),
+                    sha256=abi_sha,
+                    size=int(abi_item.get("size") or 0),
+                    version_code=vc,
+                )
         assets[plat_key] = ReleaseAsset(
             filename=fname,
             url=validate_update_url(str(item["browser_download_url"])),
             sha256=sha,
             size=int(item.get("size") or 0),
-            version_code=android_version_code_for_version(version) if plat_key == "android" else None,
+            version_code=vc,
+            abis=abis,
         )
     return ReleaseInfo(
         version=version,
@@ -603,6 +647,25 @@ def build_release_manifests(
         }
         if plat_key == "android":
             item["version_code"] = vc
+            abi_items: dict[str, dict[str, Any]] = {}
+            for abi_key, abi_fname in ANDROID_ABI_ASSET_FILENAMES.items():
+                abi_candidate = artifacts_dir / abi_fname
+                if not abi_candidate.is_file():
+                    for match in artifacts_dir.rglob(abi_fname):
+                        if match.is_file():
+                            abi_candidate = match
+                            break
+                if not abi_candidate.is_file():
+                    continue
+                abi_items[abi_key] = {
+                    "filename": abi_fname,
+                    "url": f"https://github.com/{repo}/releases/download/{clean_tag}/{abi_fname}",
+                    "sha256": _sha256_file(abi_candidate),
+                    "size": abi_candidate.stat().st_size,
+                    "version_code": vc,
+                }
+            if abi_items:
+                item["abis"] = abi_items
         assets[plat_key] = item
 
     release_manifest = {

@@ -1,6 +1,8 @@
 package com.noborders.app.network
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -121,5 +123,53 @@ class AppUpdateDecisionTest {
         assertFalse(AppUpdater.isValidSha256Hex("   "))
         assertFalse(AppUpdater.isValidSha256Hex("deadbeef"))
         assertFalse(AppUpdater.isValidSha256Hex("g".repeat(64)))
+    }
+
+    @Test
+    fun selectPreferredAbiMatchesPriorityAndReturnsNullWhenUnavailable() {
+        val available = setOf("arm64-v8a", "armeabi-v7a")
+        assertEquals("arm64-v8a", AppUpdater.selectPreferredAbi(listOf("arm64-v8a", "armeabi-v7a"), available))
+        assertEquals("armeabi-v7a", AppUpdater.selectPreferredAbi(listOf("armeabi-v7a", "armeabi"), available))
+        assertEquals("arm64-v8a", AppUpdater.selectPreferredAbi(listOf(" ARM64-V8A "), available))
+        assertNull(AppUpdater.selectPreferredAbi(listOf("x86_64", "x86"), available))
+        assertNull(AppUpdater.selectPreferredAbi(emptyList(), available))
+        assertNull(AppUpdater.selectPreferredAbi(listOf("arm64-v8a"), emptySet()))
+    }
+
+    @Test
+    fun pickAndroidAssetPrefersMatchingValidAbiAndFallsBackToUniversal() {
+        val uniSha = "a".repeat(64)
+        val arm64Sha = "b".repeat(64)
+        val armv7Sha = "c".repeat(64)
+        val universal = Triple("https://github.com/devshub37/NoBorders/releases/download/v1.0.0/NoBorders.apk", uniSha, 10000L)
+        val abis = mapOf(
+            "arm64-v8a" to Triple("https://github.com/devshub37/NoBorders/releases/download/v1.0.0/NoBorders-arm64-v8a.apk", arm64Sha, null),
+            "armeabi-v7a" to Triple("https://github.com/devshub37/NoBorders/releases/download/v1.0.0/NoBorders-armeabi-v7a.apk", armv7Sha, 10000L),
+        )
+
+        // Matching arm64-v8a inherits universal version_code when omitted
+        val pickedArm64 = AppUpdater.pickAndroidAsset(universal, abis, listOf("arm64-v8a", "armeabi-v7a"))
+        assertEquals(abis["arm64-v8a"]!!.first, pickedArm64.first)
+        assertEquals(arm64Sha, pickedArm64.second)
+        assertEquals(10000L, pickedArm64.third)
+
+        // Matching 32-bit device gets armeabi-v7a
+        val pickedV7 = AppUpdater.pickAndroidAsset(universal, abis, listOf("armeabi-v7a"))
+        assertEquals(abis["armeabi-v7a"]!!.first, pickedV7.first)
+        assertEquals(armv7Sha, pickedV7.second)
+
+        // Unmatched ABI falls back to universal APK
+        assertEquals(universal, AppUpdater.pickAndroidAsset(universal, abis, listOf("x86_64")))
+
+        // ABI missing valid URL or SHA-256 falls back to universal APK
+        val badShaAbis = mapOf(
+            "arm64-v8a" to Triple("https://github.com/devshub37/NoBorders/releases/download/v1.0.0/NoBorders-arm64-v8a.apk", "", 10000L),
+        )
+        assertEquals(universal, AppUpdater.pickAndroidAsset(universal, badShaAbis, listOf("arm64-v8a")))
+
+        val badUrlAbis = mapOf(
+            "arm64-v8a" to Triple(null, arm64Sha, 10000L),
+        )
+        assertEquals(universal, AppUpdater.pickAndroidAsset(universal, badUrlAbis, listOf("arm64-v8a")))
     }
 }
