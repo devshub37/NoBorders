@@ -300,25 +300,6 @@ jobs:
     name: Build macOS & iOS
     needs: detect-changes
     if: needs.detect-changes.outputs.apple == 'true'
-    runs-on: macos-15
-    timeout-minutes: 25
-    outputs:
-      started: ${{ steps.mark-started.outputs.started }}
-    steps:
-      - name: Mark runner acquired
-        id: mark-started
-        run: echo "started=true" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/build-apple
-
-  build-apple-fallback:
-    name: Build macOS & iOS (Intel fallback)
-    needs: [detect-changes, build-apple]
-    if: >-
-      always() &&
-      needs.detect-changes.outputs.apple == 'true' &&
-      (needs.build-apple.result == 'cancelled' || needs.build-apple.result == 'failure') &&
-      needs.build-apple.outputs.started != 'true'
     runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
@@ -326,14 +307,8 @@ jobs:
       - uses: ./.github/actions/build-apple
 
   publish-release:
-    if: >-
-      always() &&
-      startsWith(github.ref, 'refs/tags/v') &&
-      needs.test-python.result == 'success' &&
-      needs.build-windows.result == 'success' &&
-      needs.build-android.result == 'success' &&
-      (needs.build-apple.result == 'success' || needs.build-apple-fallback.result == 'success')
-    needs: [test-python, build-windows, build-android, build-apple, build-apple-fallback]
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test-python, build-windows, build-android, build-apple]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
