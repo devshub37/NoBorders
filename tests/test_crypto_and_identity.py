@@ -92,6 +92,13 @@ def test_local_tls_cert_creation(tmp_path: Path):
     assert uni_cert.exists() and uni_key.exists()
     assert len(cert_sha256_fingerprint(uni_cert)) == 64
 
+    # Hostnames > 64 chars (e.g. CI runner hostnames) must not violate X.509 CN max length (64).
+    long_dir = tmp_path / "long_host"
+    long_host = "r" * 62 + ".local"
+    long_cert, long_key = ensure_local_tls_cert(long_dir, extra_ips=["127.0.0.1"], hostname=long_host)
+    assert long_cert.exists() and long_key.exists()
+    assert len(cert_sha256_fingerprint(long_cert)) == 64
+
 
 def test_peer_readonly_persistence(tmp_path: Path):
     ident = DeviceIdentity.load_or_create(tmp_path, "TestMac", "macos")

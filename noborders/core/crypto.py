@@ -213,10 +213,11 @@ def ensure_local_tls_cert(
             pass
 
     priv = ec.generate_private_key(ec.SECP256R1())
+    common_name = (hostname or "noborders.local").strip()[:64] or "noborders.local"
     subject = issuer = x509.Name(
         [
             x509.NameAttribute(NameOID.ORGANIZATION_NAME, "NoBorders Local Hub"),
-            x509.NameAttribute(NameOID.COMMON_NAME, hostname),
+            x509.NameAttribute(NameOID.COMMON_NAME, common_name),
         ]
     )
     san_entries: list[x509.GeneralName] = []
