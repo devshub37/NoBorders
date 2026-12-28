@@ -23,7 +23,8 @@ jobs:
       python: ${{ steps.filter.outputs.python }}
       windows: ${{ steps.filter.outputs.windows }}
       android: ${{ steps.filter.outputs.android }}
-      apple: ${{ steps.filter.outputs.apple }}
+      macos: ${{ steps.filter.outputs.macos }}
+      ios: ${{ steps.filter.outputs.ios }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -42,7 +43,8 @@ jobs:
             echo "python=$1" >> "$GITHUB_OUTPUT"
             echo "windows=$1" >> "$GITHUB_OUTPUT"
             echo "android=$1" >> "$GITHUB_OUTPUT"
-            echo "apple=$1" >> "$GITHUB_OUTPUT"
+            echo "macos=$1" >> "$GITHUB_OUTPUT"
+            echo "ios=$1" >> "$GITHUB_OUTPUT"
           }
 
           # Release tags and manual dispatches always build and test every platform.
@@ -92,30 +94,31 @@ jobs:
           RUN_PYTHON=false
           RUN_WINDOWS=false
           RUN_ANDROID=false
-          RUN_APPLE=false
+          RUN_MACOS=false
+          RUN_IOS=false
 
           while IFS= read -r file; do
             case "$file" in
               .github/workflows/*|scripts/resolve_version.py)
-                RUN_PYTHON=true; RUN_WINDOWS=true; RUN_ANDROID=true; RUN_APPLE=true
-                ;;
-              .github/actions/build-apple/*)
-                RUN_APPLE=true
+                RUN_PYTHON=true; RUN_WINDOWS=true; RUN_ANDROID=true; RUN_MACOS=true; RUN_IOS=true
                 ;;
               mobile/android/*)
                 RUN_ANDROID=true
                 ;;
               noborders/mac/app/make_icon.py)
-                RUN_WINDOWS=true; RUN_APPLE=true
+                RUN_WINDOWS=true; RUN_MACOS=true
                 ;;
-              mobile/ios/*|noborders/mac/app/*|scripts/build-mac-app.sh|scripts/hub_entry.py)
-                RUN_APPLE=true
+              noborders/mac/app/*|scripts/build-mac-app.sh|scripts/hub_entry.py)
+                RUN_MACOS=true
+                ;;
+              mobile/ios/*)
+                RUN_IOS=true
                 ;;
               scripts/windows_entry.py|scripts/make_win_version_info.py|noborders/windows/*)
                 RUN_WINDOWS=true; RUN_PYTHON=true
                 ;;
               noborders/core/*|noborders/hub/*|noborders/mac/*|noborders/web/*|pyproject.toml)
-                RUN_PYTHON=true; RUN_WINDOWS=true; RUN_APPLE=true
+                RUN_PYTHON=true; RUN_WINDOWS=true; RUN_MACOS=true
                 ;;
               noborders/*|tests/*|website/*|scripts/*)
                 RUN_PYTHON=true
@@ -126,8 +129,9 @@ jobs:
           echo "python=$RUN_PYTHON" >> "$GITHUB_OUTPUT"
           echo "windows=$RUN_WINDOWS" >> "$GITHUB_OUTPUT"
           echo "android=$RUN_ANDROID" >> "$GITHUB_OUTPUT"
-          echo "apple=$RUN_APPLE" >> "$GITHUB_OUTPUT"
-          echo "Selected: python=$RUN_PYTHON windows=$RUN_WINDOWS android=$RUN_ANDROID apple=$RUN_APPLE"
+          echo "macos=$RUN_MACOS" >> "$GITHUB_OUTPUT"
+          echo "ios=$RUN_IOS" >> "$GITHUB_OUTPUT"
+          echo "Selected: python=$RUN_PYTHON windows=$RUN_WINDOWS android=$RUN_ANDROID macos=$RUN_MACOS ios=$RUN_IOS"
 
   test-python:
     needs: detect-changes
@@ -296,19 +300,105 @@ jobs:
           name: NoBorders-Android-APK
           path: dist/*.apk
 
-  build-apple:
-    name: Build macOS & iOS
+  build-macos:
+    name: Build macOS
     needs: detect-changes
-    if: needs.detect-changes.outputs.apple == 'true'
+    if: needs.detect-changes.outputs.macos == 'true'
     runs-on: macos-15-intel
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - uses: ./.github/actions/build-apple
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/pip
+          key: pip-macos-${{ runner.arch }}-${{ hashFiles('pyproject.toml') }}
+          restore-keys: pip-macos-${{ runner.arch }}-
+      - name: Resolve release version
+        run: python scripts/resolve_version.py --ref "${{ github.ref }}" --ref-name "${{ github.ref_name }}"
+      - name: Install macOS Hub build dependencies
+        run: pip install --prefer-binary . pyinstaller
+      - name: Build NoBorders.app
+        run: |
+          chmod +x scripts/build-mac-app.sh
+          ./scripts/build-mac-app.sh --no-install --standalone
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${NOBORDERS_VERSION_NAME}" NoBorders.app/Contents/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${NOBORDERS_BUNDLE_VERSION}" NoBorders.app/Contents/Info.plist
+          codesign --force --deep --sign - NoBorders.app >/dev/null 2>&1 || true
+          mkdir -p dist
+          ditto -c -k --sequesterRsrc --keepParent NoBorders.app dist/NoBorders-macOS.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NoBorders-macOS-App
+          path: dist/NoBorders-macOS.zip
+
+  build-ios:
+    name: Build & Test iOS
+    needs: detect-changes
+    if: needs.detect-changes.outputs.ios == 'true'
+    runs-on: macos-15-intel
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Resolve release version
+        run: python scripts/resolve_version.py --ref "${{ github.ref }}" --ref-name "${{ github.ref_name }}"
+      - name: Cache iOS DerivedData
+        uses: actions/cache@v4
+        with:
+          path: |
+            mobile/ios/build_test
+            mobile/ios/build_ios
+          key: ios-dd-${{ runner.arch }}-${{ hashFiles('mobile/ios/project.yml', 'mobile/ios/**/*.swift') }}
+          restore-keys: ios-dd-${{ runner.arch }}-
+      - name: Generate Xcode project
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+        run: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${NOBORDERS_VERSION_NAME}" mobile/ios/NoBorders/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${NOBORDERS_BUNDLE_VERSION}" mobile/ios/NoBorders/Info.plist
+          cd mobile/ios
+          xcodegen generate
+      - name: Run iOS unit tests on Simulator
+        working-directory: mobile/ios
+        run: |
+          SIM_ID="$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin).get("devices", {})
+          runtimes = sorted((k for k in data if "iOS" in k), reverse=True)
+          for runtime in runtimes:
+              for dev in data[runtime]:
+                  if dev.get("isAvailable", True) and "iPhone" in dev.get("name", ""):
+                      print(dev["udid"])
+                      raise SystemExit
+          ')"
+          if [ -z "$SIM_ID" ]; then
+            echo "::error::No available iPhone simulator found on this runner."
+            xcrun simctl list devices available
+            exit 1
+          fi
+          echo "Using iOS Simulator ${SIM_ID}"
+          xcodebuild test -project NoBorders.xcodeproj -scheme NoBorders -destination "platform=iOS Simulator,id=${SIM_ID}" -derivedDataPath build_test -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
+      - name: Build unsigned iOS device IPA
+        working-directory: mobile/ios
+        run: |
+          xcodebuild -jobs "$(sysctl -n hw.ncpu)" -project NoBorders.xcodeproj -scheme NoBorders -configuration Release -sdk iphoneos -derivedDataPath build_ios CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" MARKETING_VERSION="${NOBORDERS_VERSION_NAME}" CURRENT_PROJECT_VERSION="${NOBORDERS_BUNDLE_VERSION}" INFOPLIST_KEY_CFBundleShortVersionString="${NOBORDERS_VERSION_NAME}" INFOPLIST_KEY_CFBundleVersion="${NOBORDERS_BUNDLE_VERSION}" build
+          mkdir -p ../../dist Payload
+          cp -R build_ios/Build/Products/Release-iphoneos/NoBorders.app Payload/
+          zip -qry ../../dist/NoBorders-iOS-Unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NoBorders-iOS-App
+          path: dist/NoBorders-iOS-Unsigned.ipa
 
   publish-release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test-python, build-windows, build-android, build-apple]
+    needs: [test-python, build-windows, build-android, build-macos, build-ios]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

@@ -1000,3 +1000,60 @@ def test_bump_version_script_wave2_layout(tmp_path: Path):
     assert 'version = "1.0.1"' in (seq_root / "pyproject.toml").read_text(encoding="utf-8")
     seq_gradle = (seq_root / "mobile/android/app/build.gradle.kts").read_text(encoding="utf-8")
     assert "?: 10001" in seq_gradle and '?: "1.0.1"' in seq_gradle
+
+
+def test_bump_version_selective_apps_and_changed_mapping(tmp_path: Path):
+    bv = _load_script_module("bump_version_sel", "scripts/bump_version.py")
+
+    assert bv.apps_for_changed_files(["mobile/android/app/build.gradle.kts"]) == ["android"]
+    assert bv.apps_for_changed_files(["mobile/ios/NoBorders/Info.plist"]) == ["ios"]
+    assert bv.apps_for_changed_files(["noborders/web/app.js"]) == ["python", "macos"]
+    assert bv.apps_for_changed_files(["noborders/windows/app.py"]) == ["python"]
+    assert bv.apps_for_changed_files(["website/index.html"]) == ["website"]
+    assert bv.apps_for_changed_files(["noborders/mac/app/make_icon.py"]) == ["python", "macos"]
+    assert bv.apps_for_changed_files(["README.md", "docs/PROTOCOL.md"]) == []
+
+    files = {
+        "pyproject.toml": '[project]\nname = "noborders"\nversion = "1.0.0"\n',
+        "noborders/__init__.py": '__version__ = "1.0.0"\n',
+        "mobile/android/app/build.gradle.kts": (
+            'android {\n    defaultConfig {\n'
+            '        versionCode = System.getenv("NOBORDERS_VERSION_CODE")?.toIntOrNull()\n'
+            '            ?: 10000\n'
+            '        versionName = System.getenv("NOBORDERS_VERSION_NAME")?.takeIf { it.isNotBlank() }\n'
+            '            ?: "1.0.0"\n    }\n}\n'
+        ),
+        "mobile/android/app/src/main/java/com/noborders/app/network/AppUpdater.kt": (
+            'val v = info.versionName ?: "1.0.0"\n'
+            '"1.0.0" to 10000L\n'
+        ),
+        "mobile/ios/NoBorders/Info.plist": (
+            '<plist><dict>\n'
+            '  <key>CFBundleShortVersionString</key>\n  <string>1.0.0</string>\n'
+            '  <key>CFBundleVersion</key>\n  <string>10000</string>\n'
+            '</dict></plist>\n'
+        ),
+        "mobile/ios/NoBorders/Network/AppUpdater.swift": (
+            'let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0")\n'
+            'return raw.isEmpty ? "1.0.0" : raw\n'
+        ),
+        "noborders/mac/app/HubApiClient.swift": (
+            'let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.0"\n'
+            'return cleaned.isEmpty ? "1.0.0" : cleaned\n'
+        ),
+        "website/index.html": '<span data-nb-version>v1.0.0</span>\n',
+    }
+    for rel, content in files.items():
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8")
+
+    # Selective bump touches only Android, leaving all other apps at 1.0.0
+    assert bv.main(["1.0.1", "--apps", "android", "--root", str(tmp_path)]) == 0
+    assert '?: "1.0.1"' in (tmp_path / "mobile/android/app/build.gradle.kts").read_text(encoding="utf-8")
+    assert "?: 10001" in (tmp_path / "mobile/android/app/build.gradle.kts").read_text(encoding="utf-8")
+    assert 'version = "1.0.0"' in (tmp_path / "pyproject.toml").read_text(encoding="utf-8")
+    assert "<string>1.0.0</string>" in (tmp_path / "mobile/ios/NoBorders/Info.plist").read_text(encoding="utf-8")
+    assert "v1.0.0" in (tmp_path / "website/index.html").read_text(encoding="utf-8")
+    assert bv.main(["1.0.1", "--apps", "android", "--check", "--root", str(tmp_path)]) == 0
+    assert bv.main(["1.0.0", "--apps", "ios,macos,python,website", "--check", "--root", str(tmp_path)]) == 0
