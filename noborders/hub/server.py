@@ -250,7 +250,7 @@ class MacHubServer:
             )
             await self._webdav_site.start()
             self.bound_webdav_port = self._site_port(self._webdav_site, self.config.webdav_port)
-            if self.config.auto_mount_finder and self.bound_webdav_port:
+            if self.bound_webdav_port:
                 if sys.platform == "darwin":
                     await asyncio.to_thread(self._cleanup_stale_finder_mounts_sync, self.config.finder_drives_dir)
                 elif sys.platform == "win32":
@@ -1031,7 +1031,7 @@ class MacHubServer:
                 cur = self.connected_peers.get(peer_obj.peer_id)
                 if cur is not None and cur.rpc is rpc:
                     del self.connected_peers[peer_obj.peer_id]
-                    if self.config.auto_mount_finder:
+                    if self.config.auto_mount_finder or peer_obj.peer_id in self._mounted_finder_paths:
                         self._schedule_finder_unmount(peer_obj.peer_id)
                     await self._broadcast_browser_event("peers.changed", {"peers": self._peers_payload()})
         return ws
@@ -1166,7 +1166,7 @@ class MacHubServer:
             cur = self.connected_peers.get(peer_id)
             if cur is not None and cur.rpc is rpc:
                 del self.connected_peers[peer_id]
-                if self.config.auto_mount_finder:
+                if self.config.auto_mount_finder or peer_id in self._mounted_finder_paths:
                     self._schedule_finder_unmount(peer_id)
                 await self._broadcast_browser_event("peers.changed", {"peers": self._peers_payload()})
 

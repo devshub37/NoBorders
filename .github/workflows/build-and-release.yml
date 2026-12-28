@@ -302,8 +302,8 @@ jobs:
 
   build-macos:
     name: Build macOS
-    needs: detect-changes
-    if: needs.detect-changes.outputs.macos == 'true'
+    needs: [detect-changes, build-android]
+    if: always() && needs.detect-changes.outputs.macos == 'true' && (needs.build-android.result == 'success' || needs.build-android.result == 'skipped')
     runs-on: macos-15-intel
     timeout-minutes: 20
     steps:
@@ -318,6 +318,13 @@ jobs:
           restore-keys: pip-macos-${{ runner.arch }}-
       - name: Resolve release version
         run: python scripts/resolve_version.py --ref "${{ github.ref }}" --ref-name "${{ github.ref_name }}"
+      - name: Bundle Android APK into macOS Hub
+        if: needs.build-android.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: NoBorders-Android-APK
+          pattern: NoBorders.apk
+          path: noborders/web/downloads
       - name: Build NoBorders.app
         run: |
           chmod +x scripts/build-mac-app.sh

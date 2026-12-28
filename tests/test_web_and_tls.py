@@ -280,15 +280,15 @@ async def test_finder_auto_open_on_connect_and_reconnect(tmp_path: Path, monkeyp
         await agent.start()
         await agent.connected_event.wait()
 
+        pid = agent.identity.device_id
         for _ in range(40):
-            if opened_cmds:
+            if opened_cmds and pid in hub._finder_opened_once:
                 break
             await asyncio.sleep(0.05)
         assert len(opened_cmds) == 1
         assert opened_cmds[0][:3] == ["open", "-a", "Finder"]
 
         # Unmounting clears opened-once marker so next reconnect opens Finder again
-        pid = agent.identity.device_id
         await hub.unmount_peer_from_finder(pid)
         assert pid not in hub._finder_opened_once
 
@@ -859,3 +859,95 @@ async def test_browser_bridge_enrich_files_changed_ping_and_webdav_timeout(tmp_p
                     await srv_task
     finally:
         await hub.stop()
+
+
+@pytest.mark.asyncio
+async def test_manual_mount_unmounts_on_disconnect_and_cleans_stale_on_start(tmp_path: Path, monkeypatch):
+    import sys
+
+    mac_root = tmp_path / "mac_home"
+    mac_root.mkdir()
+    cleanup_calls: list[Path] = []
+    unmounted: list[Path] = []
+    scheduled: list[str] = []
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(
+        MacHubServer,
+        "_cleanup_stale_finder_mounts_sync",
+        staticmethod(lambda d: cleanup_calls.append(d)),
+    )
+    monkeypatch.setattr(
+        MacHubServer,
+        "_mount_webdav_sync",
+        staticmethod(lambda name, url, mnt, prev: (True, None)),
+    )
+    monkeypatch.setattr(
+        MacHubServer,
+        "_unmount_path_sync",
+        staticmethod(lambda mnt: unmounted.append(mnt)),
+    )
+
+    hub = MacHubServer(
+        MacConfig(
+            host="127.0.0.1",
+            port=0,
+            tls_port=-1,
+            enable_tls=False,
+            discovery_port=0,
+            webdav_port=0,
+            enable_webdav=True,
+            auto_mount_finder=False,
+            finder_drives_dir=tmp_path / "drives",
+            enable_bonjour=False,
+            enable_clipboard_sync=False,
+            device_name="ManualMountMac",
+            state_dir=tmp_path / "mac_state",
+            roots=[RootSpec(id="home", name="Home", path=mac_root)],
+        )
+    )
+    await hub.start()
+    try:
+        # Stale mount cleanup runs at startup even when auto_mount_finder=False
+        assert cleanup_calls == [tmp_path / "drives"]
+
+        base = f"http://127.0.0.1:{hub.bound_port}"
+        async with aiohttp.ClientSession() as session:
+            pin = hub.get_pairing_payload()["pin"]
+            async with session.post(
+                f"{base}/api/pair/complete",
+                json={"pin": pin, "device_id": "web_manual_1", "device_name": "Android Phone", "platform": "android", "client_type": "web"},
+            ) as r:
+                assert r.status == 200
+                paired = await r.json()
+                peer_id = paired["peer"]["peer_id"]
+                peer_token = paired["auth_token"]
+
+            orig_sched = hub._schedule_finder_unmount
+            monkeypatch.setattr(hub, "_schedule_finder_unmount", lambda pid: (scheduled.append(pid), orig_sched(pid))[1])
+
+            async with session.ws_connect(f"{base.replace('http://', 'ws://')}/ws/peer") as bws:
+                await bws.send_str(
+                    json.dumps(
+                        {
+                            "type": "peer_auth",
+                            "token": peer_token,
+                            "e2ee": False,
+                            "device_info": {"platform": "android", "device_name": "Android Phone", "client_type": "web", "browser_bridge": True},
+                        }
+                    )
+                )
+                ack = json.loads(await bws.receive_str())
+                assert ack["type"] == "peer_auth_ok"
+                await hub.mount_peer_in_finder(peer_id, open_window=False)
+                assert peer_id in hub._mounted_finder_paths
+
+            # After WS closes, manual mount must schedule unmount even with auto_mount_finder=False
+            for _ in range(40):
+                if peer_id in scheduled:
+                    break
+                await asyncio.sleep(0.05)
+            assert peer_id in scheduled
+    finally:
+        await hub.stop()
+    assert unmounted

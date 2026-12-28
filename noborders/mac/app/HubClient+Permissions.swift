@@ -92,10 +92,11 @@ extension NoBordersHubClient {
         UserDefaults.standard.set(true, forKey: initialFolderPermDefaultsKey)
 
         if isRunningAsAppBundle {
-            let center = UNUserNotificationCenter.current()
-            center.getNotificationSettings { s in
-                if s.authorizationStatus == .notDetermined {
-                    center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+            Task {
+                let center = UNUserNotificationCenter.current()
+                let settings = await center.notificationSettings()
+                if settings.authorizationStatus == .notDetermined {
+                    _ = try? await center.requestAuthorization(options: [.alert, .sound])
                 }
             }
         }

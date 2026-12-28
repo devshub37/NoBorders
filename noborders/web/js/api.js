@@ -29,6 +29,7 @@ export const state = {
   apkAvailable: false,
   peers: [],
   selectedPeerId: '',
+  lastSelectedPeerId: '',
   panes: {
     mac: { path: '', entries: [], selected: new Set(), includeHidden: false },
     phone: { path: '', entries: [], selected: new Set(), includeHidden: false },

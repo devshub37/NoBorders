@@ -424,6 +424,7 @@ export function updatePeersList(peers) {
     opt.value = '';
     opt.textContent = 'No phone linked';
     sel.appendChild(opt);
+    if (prev) state.lastSelectedPeerId = prev;
     state.selectedPeerId = '';
     updateFinderStatusUi();
     renderEmptyPhoneState();
@@ -437,10 +438,13 @@ export function updatePeersList(peers) {
     sel.appendChild(opt);
   }
 
-  if (online.some((p) => p.peer_id === prev)) {
-    state.selectedPeerId = prev;
+  const preferredId = prev || state.lastSelectedPeerId;
+  if (preferredId && online.some((p) => p.peer_id === preferredId)) {
+    state.selectedPeerId = preferredId;
+    state.lastSelectedPeerId = preferredId;
   } else {
     state.selectedPeerId = online[0].peer_id;
+    state.lastSelectedPeerId = online[0].peer_id;
     state.panes.phone.path = '';
   }
   sel.value = state.selectedPeerId;
