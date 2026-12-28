@@ -276,6 +276,33 @@ def test_windows_smoke_and_version_info(tmp_path: Path):
     assert content.startswith("OK ")
 
 
+def test_hub_smoke_and_macos_build_guards(tmp_path: Path):
+    import json
+    from noborders.hub.cli import main as hub_main
+
+    smoke_file = tmp_path / "hub-smoke.txt"
+    hub_main(["--smoke-out", str(smoke_file)])
+    assert smoke_file.exists()
+    content = smoke_file.read_text(encoding="utf-8")
+    assert content.startswith("OK ")
+    payload = json.loads(content[3:])
+    assert payload["ok"] is True
+    assert payload["port"] > 0
+    assert payload["tls_port"] > 0
+    assert payload["cryptography"]
+    assert payload["openssl"]
+
+    repo_root = Path(__file__).resolve().parent.parent
+    build_mac = (repo_root / "scripts" / "build-mac-app.sh").read_text(encoding="utf-8")
+    assert "--prefer-binary -e ." in build_mac
+    assert "--prefer-binary pyinstaller" in build_mac
+    assert "NoBordersHub\" --smoke-out" in build_mac
+
+    workflow = (repo_root / ".github" / "workflows" / "build-and-release.yml").read_text(encoding="utf-8")
+    assert "Smoke-test frozen NoBordersHub on macOS" in workflow
+    assert "NoBorders.app/Contents/Resources/hub/NoBordersHub --smoke-out" in workflow
+
+
 async def test_bidirectional_instant_unlink_closes_websocket(tmp_path: Path):
     import json
     import aiohttp

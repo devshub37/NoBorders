@@ -318,8 +318,6 @@ jobs:
           restore-keys: pip-macos-${{ runner.arch }}-
       - name: Resolve release version
         run: python scripts/resolve_version.py --ref "${{ github.ref }}" --ref-name "${{ github.ref_name }}"
-      - name: Install macOS Hub build dependencies
-        run: pip install --prefer-binary . pyinstaller
       - name: Build NoBorders.app
         run: |
           chmod +x scripts/build-mac-app.sh
@@ -327,6 +325,15 @@ jobs:
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${NOBORDERS_VERSION_NAME}" NoBorders.app/Contents/Info.plist
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${NOBORDERS_BUNDLE_VERSION}" NoBorders.app/Contents/Info.plist
           codesign --force --deep --sign - NoBorders.app >/dev/null 2>&1 || true
+      - name: Smoke-test frozen NoBordersHub on macOS
+        run: |
+          mkdir -p dist
+          NoBorders.app/Contents/Resources/hub/NoBordersHub --smoke-out dist/smoke-mac.txt
+          cat dist/smoke-mac.txt
+          grep -q '^OK ' dist/smoke-mac.txt
+          rm -f dist/smoke-mac.txt
+      - name: Package NoBorders-macOS.zip
+        run: |
           mkdir -p dist
           ditto -c -k --sequesterRsrc --keepParent NoBorders.app dist/NoBorders-macOS.zip
       - uses: actions/upload-artifact@v4

@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import os
 import signal
+import ssl
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from ..core.config import MacConfig, RootSpec, default_mac_roots, default_state_dir
-from .server import MacHubServer
+from .server import WEB_STATIC_DIR, MacHubServer
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -36,7 +39,75 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--no-bonjour", action="store_true")
     p.add_argument("--open", action="store_true", help="Open local NoBorders dashboard in browser")
     p.add_argument("--parent-pid", type=int, default=0, help=argparse.SUPPRESS)
+    p.add_argument("--smoke-test", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--smoke-out", default=None, help=argparse.SUPPRESS)
     return p.parse_args(argv)
+
+
+async def _run_smoke_test_async() -> dict[str, object]:
+    import importlib
+
+    aiohttp = importlib.import_module("aiohttp")
+    cryptography = importlib.import_module("cryptography")
+    importlib.import_module("cryptography.x509")
+    importlib.import_module("PIL.Image")
+    qrcode = importlib.import_module("qrcode")
+
+    if not WEB_STATIC_DIR.exists() or not (WEB_STATIC_DIR / "index.html").exists():
+        raise FileNotFoundError(f"Bundled web UI missing at {WEB_STATIC_DIR}")
+
+    with tempfile.TemporaryDirectory(prefix="noborders_hub_smoke_") as tmp:
+        hub = MacHubServer(
+            MacConfig(
+                host="127.0.0.1",
+                port=0,
+                tls_port=0,
+                enable_tls=True,
+                enable_webdav=False,
+                auto_mount_finder=False,
+                enable_bonjour=False,
+                state_dir=Path(tmp),
+                roots=[],
+            )
+        )
+        await hub.start()
+        try:
+            if hub.bound_port <= 0:
+                raise RuntimeError("Hub did not bind HTTP port")
+            if not hub.bound_tls_port or hub.bound_tls_port <= 0:
+                raise RuntimeError("Hub did not bind TLS port")
+            pairing = hub.get_pairing_payload()
+            pin = str(pairing.get("pin") or "")
+            if len(pin) != 6:
+                raise RuntimeError(f"Invalid pairing PIN: {pin!r}")
+            qr_img = qrcode.make(f"http://127.0.0.1:{hub.bound_port}/?pin={pin}")
+            if qr_img.size[0] <= 0:
+                raise RuntimeError("Unexpected QR image size")
+            return {
+                "ok": True,
+                "platform": sys.platform,
+                "web_dir": str(WEB_STATIC_DIR),
+                "port": hub.bound_port,
+                "tls_port": hub.bound_tls_port,
+                "aiohttp": aiohttp.__version__,
+                "cryptography": cryptography.__version__,
+                "openssl": ssl.OPENSSL_VERSION,
+            }
+        finally:
+            await hub.stop()
+
+
+def run_smoke_test(out_path: Path | None = None) -> dict[str, object]:
+    """Verify bundled imports, TLS/crypto runtime, web assets, and Hub startup."""
+    result = asyncio.run(_run_smoke_test_async())
+    line = f"OK {json.dumps(result)}\n"
+    if out_path is not None:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(line, encoding="utf-8")
+    else:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+    return result
 
 
 async def _run(args: argparse.Namespace) -> None:
@@ -155,6 +226,10 @@ async def _run(args: argparse.Namespace) -> None:
 
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
+    if args.smoke_test or args.smoke_out:
+        out_path = Path(args.smoke_out) if args.smoke_out else None
+        run_smoke_test(out_path=out_path)
+        return
     try:
         asyncio.run(_run(args))
     except KeyboardInterrupt:

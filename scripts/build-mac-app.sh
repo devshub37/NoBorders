@@ -30,9 +30,9 @@ done
 
 if [[ ! -d .venv ]]; then
   python3 -m venv .venv
-  .venv/bin/pip install -e .
+  .venv/bin/pip install --prefer-binary -e .
 elif ! .venv/bin/python -c "import noborders" >/dev/null 2>&1; then
-  .venv/bin/pip install -e .
+  .venv/bin/pip install --prefer-binary -e .
 fi
 
 APP_BUNDLE="$ROOT_DIR/NoBorders.app"
@@ -200,7 +200,7 @@ if [[ "$STANDALONE" == "1" ]]; then
     else
       echo "Installing PyInstaller into .venv..."
     fi
-    .venv/bin/pip install pyinstaller
+    .venv/bin/pip install --prefer-binary pyinstaller
   fi
 
   PYI_WORK="$ROOT_DIR/build/pyinstaller-work"
@@ -253,6 +253,23 @@ fi
 
 if command -v codesign >/dev/null 2>&1; then
   codesign --force --deep --sign - "$APP_BUNDLE" >/dev/null 2>&1 || true
+fi
+
+if [[ "$STANDALONE" == "1" ]]; then
+  echo "Smoke-testing standalone NoBordersHub..."
+  SMOKE_OUT="$(mktemp -t noborders-mac-smoke)"
+  if ! "$RESOURCES_DIR/hub/NoBordersHub" --smoke-out "$SMOKE_OUT"; then
+    echo "ERROR: Standalone NoBordersHub smoke test failed!" >&2
+    rm -f "$SMOKE_OUT"
+    exit 1
+  fi
+  cat "$SMOKE_OUT"
+  if ! grep -q '^OK ' "$SMOKE_OUT"; then
+    echo "ERROR: Unexpected standalone NoBordersHub smoke test output!" >&2
+    rm -f "$SMOKE_OUT"
+    exit 1
+  fi
+  rm -f "$SMOKE_OUT"
 fi
 
 if [[ "$NO_INSTALL" != "1" && -w /Applications ]]; then
