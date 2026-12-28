@@ -356,10 +356,16 @@ jobs:
           key: ios-dd-${{ runner.arch }}-${{ hashFiles('mobile/ios/project.yml', 'mobile/ios/**/*.swift') }}
           restore-keys: ios-dd-${{ runner.arch }}-
       - name: Generate Xcode project
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: 1
         run: |
-          command -v xcodegen >/dev/null || brew install xcodegen
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            TMP_XG="$(mktemp -d)"
+            curl -fsSL "https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip" -o "$TMP_XG/xcodegen.zip"
+            echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  $TMP_XG/xcodegen.zip" | shasum -a 256 -c -
+            unzip -q "$TMP_XG/xcodegen.zip" -d "$TMP_XG"
+            chmod +x "$TMP_XG/xcodegen/bin/xcodegen"
+            export PATH="$TMP_XG/xcodegen/bin:$PATH"
+            trap 'rm -rf "$TMP_XG"' EXIT
+          fi
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${NOBORDERS_VERSION_NAME}" mobile/ios/NoBorders/Info.plist
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${NOBORDERS_BUNDLE_VERSION}" mobile/ios/NoBorders/Info.plist
           cd mobile/ios
