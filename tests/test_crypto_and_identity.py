@@ -86,6 +86,12 @@ def test_local_tls_cert_creation(tmp_path: Path):
     assert cert2.stat().st_mtime_ns == mtime1
     assert cert_sha256_fingerprint(cert2) == fp
 
+    # Unicode punctuation in macOS computer names (e.g. Runner’s Mac) must not break TLS cert generation.
+    uni_dir = tmp_path / "unicode_host"
+    uni_cert, uni_key = ensure_local_tls_cert(uni_dir, extra_ips=["127.0.0.1"], hostname="Runner’s Mac.local")
+    assert uni_cert.exists() and uni_key.exists()
+    assert len(cert_sha256_fingerprint(uni_cert)) == 64
+
 
 def test_peer_readonly_persistence(tmp_path: Path):
     ident = DeviceIdentity.load_or_create(tmp_path, "TestMac", "macos")

@@ -46,6 +46,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 async def _run_smoke_test_async() -> dict[str, object]:
     import importlib
+    import logging
 
     aiohttp = importlib.import_module("aiohttp")
     cryptography = importlib.import_module("cryptography")
@@ -56,45 +57,59 @@ async def _run_smoke_test_async() -> dict[str, object]:
     if not WEB_STATIC_DIR.exists() or not (WEB_STATIC_DIR / "index.html").exists():
         raise FileNotFoundError(f"Bundled web UI missing at {WEB_STATIC_DIR}")
 
-    with tempfile.TemporaryDirectory(prefix="noborders_hub_smoke_") as tmp:
-        hub = MacHubServer(
-            MacConfig(
-                host="127.0.0.1",
-                port=0,
-                tls_port=0,
-                enable_tls=True,
-                enable_webdav=False,
-                auto_mount_finder=False,
-                enable_bonjour=False,
-                state_dir=Path(tmp),
-                roots=[],
+    captured_warnings: list[str] = []
+
+    class _CaptureHandler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            if record.levelno >= logging.WARNING:
+                captured_warnings.append(self.format(record))
+
+    srv_logger = logging.getLogger("noborders.hub.server")
+    cap_handler = _CaptureHandler()
+    srv_logger.addHandler(cap_handler)
+    try:
+        with tempfile.TemporaryDirectory(prefix="noborders_hub_smoke_") as tmp:
+            hub = MacHubServer(
+                MacConfig(
+                    host="127.0.0.1",
+                    port=0,
+                    tls_port=0,
+                    enable_tls=True,
+                    enable_webdav=False,
+                    auto_mount_finder=False,
+                    enable_bonjour=False,
+                    state_dir=Path(tmp),
+                    roots=[],
+                )
             )
-        )
-        await hub.start()
-        try:
-            if hub.bound_port <= 0:
-                raise RuntimeError("Hub did not bind HTTP port")
-            if not hub.bound_tls_port or hub.bound_tls_port <= 0:
-                raise RuntimeError("Hub did not bind TLS port")
-            pairing = hub.get_pairing_payload()
-            pin = str(pairing.get("pin") or "")
-            if len(pin) != 6:
-                raise RuntimeError(f"Invalid pairing PIN: {pin!r}")
-            qr_img = qrcode.make(f"http://127.0.0.1:{hub.bound_port}/?pin={pin}")
-            if qr_img.size[0] <= 0:
-                raise RuntimeError("Unexpected QR image size")
-            return {
-                "ok": True,
-                "platform": sys.platform,
-                "web_dir": str(WEB_STATIC_DIR),
-                "port": hub.bound_port,
-                "tls_port": hub.bound_tls_port,
-                "aiohttp": aiohttp.__version__,
-                "cryptography": cryptography.__version__,
-                "openssl": ssl.OPENSSL_VERSION,
-            }
-        finally:
-            await hub.stop()
+            await hub.start()
+            try:
+                if hub.bound_port <= 0:
+                    raise RuntimeError("Hub did not bind HTTP port")
+                if not hub.bound_tls_port or hub.bound_tls_port <= 0:
+                    detail = "; ".join(captured_warnings) or "no warning logged"
+                    raise RuntimeError(f"Hub did not bind TLS port ({detail})")
+                pairing = hub.get_pairing_payload()
+                pin = str(pairing.get("pin") or "")
+                if len(pin) != 6:
+                    raise RuntimeError(f"Invalid pairing PIN: {pin!r}")
+                qr_img = qrcode.make(f"http://127.0.0.1:{hub.bound_port}/?pin={pin}")
+                if qr_img.size[0] <= 0:
+                    raise RuntimeError("Unexpected QR image size")
+                return {
+                    "ok": True,
+                    "platform": sys.platform,
+                    "web_dir": str(WEB_STATIC_DIR),
+                    "port": hub.bound_port,
+                    "tls_port": hub.bound_tls_port,
+                    "aiohttp": aiohttp.__version__,
+                    "cryptography": cryptography.__version__,
+                    "openssl": ssl.OPENSSL_VERSION,
+                }
+            finally:
+                await hub.stop()
+    finally:
+        srv_logger.removeHandler(cap_handler)
 
 
 def run_smoke_test(out_path: Path | None = None) -> dict[str, object]:

@@ -175,6 +175,20 @@ def generate_token(nbytes: int = 32) -> str:
     return secrets.token_urlsafe(nbytes)
 
 
+def _safe_dns_name(raw: str) -> Optional[x509.DNSName]:
+    candidate = (raw or "").strip()
+    if not candidate:
+        return None
+    try:
+        return x509.DNSName(candidate)
+    except ValueError:
+        try:
+            ascii_name = candidate.encode("idna").decode("ascii")
+            return x509.DNSName(ascii_name)
+        except Exception:
+            return None
+
+
 def ensure_local_tls_cert(
     cert_dir: Path,
     extra_ips: list[str] | None = None,
@@ -205,7 +219,13 @@ def ensure_local_tls_cert(
             x509.NameAttribute(NameOID.COMMON_NAME, hostname),
         ]
     )
-    san_entries: list[x509.GeneralName] = [x509.DNSName(name) for name in desired_dns]
+    san_entries: list[x509.GeneralName] = []
+    seen_dns: set[str] = set()
+    for name in desired_dns:
+        dns_obj = _safe_dns_name(name)
+        if dns_obj is not None and dns_obj.value not in seen_dns:
+            seen_dns.add(dns_obj.value)
+            san_entries.append(dns_obj)
     for ip_str in desired_ips:
         try:
             san_entries.append(x509.IPAddress(ipaddress.ip_address(ip_str)))
