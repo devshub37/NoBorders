@@ -200,14 +200,25 @@ class PeerLifecycleManager:
                     broadcast=True,
                 )
 
+        async def peer_ping(params: dict[str, Any]) -> Any:
+            _ = params
+            return {"ok": True, "ts": time.time()}
+
+        async def on_peer_files_changed(params: dict[str, Any]) -> None:
+            _ = params
+            hub.webdav_bridge._invalidate_cache(peer.peer_id)
+            await hub._broadcast_browser_event("peer.files_changed", {"peer_id": peer.peer_id})
+
         async def on_peer_unlinked(params: dict[str, Any]) -> None:
             _ = params
             await self.disconnect_and_revoke_peer(peer.peer_id, notify_peer=False)
 
         rpc.on_request("device.info", device_info)
+        rpc.on_request("peer.ping", peer_ping)
         rpc.on_request("clipboard.get", clip_get)
         rpc.on_request("clipboard.set", clip_set)
         rpc.on_notify("clipboard.changed", on_clip_notify)
+        rpc.on_notify("peer.files_changed", on_peer_files_changed)
         rpc.on_notify("peer.unlinked", on_peer_unlinked)
 
     async def activate_peer_connection(

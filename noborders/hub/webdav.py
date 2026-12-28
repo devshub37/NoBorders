@@ -228,8 +228,10 @@ class WebDAVBridge:
                     headers={"Retry-After": "1"},
                 )
             rpc: RpcPeer = peer.rpc
+            is_browser = bool(getattr(peer, "device_info", None) and peer.device_info.get("browser_bridge"))
+            rpc_timeout = 10.0 if (is_browser and method in {"fs.list", "fs.stat"}) else 45.0
             try:
-                return await rpc.call(method, params, timeout=45.0)
+                return await rpc.call(method, params, timeout=rpc_timeout)
             except RpcError as exc:
                 if exc.status == 404:
                     raise web.HTTPNotFound(text=exc.message)
@@ -247,7 +249,13 @@ class WebDAVBridge:
                     headers={"Retry-After": "1"},
                 )
             except TimeoutError:
-                raise web.HTTPGatewayTimeout(text="Device timed out")
+                raise web.HTTPGatewayTimeout(
+                    text=(
+                        "Browser tab is paused or asleep — reopen NoBorders on your phone"
+                        if is_browser
+                        else "Device timed out"
+                    )
+                )
         raise web.HTTPServiceUnavailable(
             text="Device temporarily reconnecting",
             headers={"Retry-After": "1"},

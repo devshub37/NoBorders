@@ -187,26 +187,24 @@ export async function handleBrowserStorageRpc(method, params) {
     const seenDirs = new Set();
     const entries = [];
 
-    if (rootId === 'shared') {
-      for (const d of state.sharedDirs) {
-        if (d.startsWith(prefix)) {
-          const rest = d.slice(prefix.length);
-          const first = rest.split('/')[0];
-          const vp = `${norm}/${first}`;
-          if (first && !seenDirs.has(first) && isBrowserPathAllowed(vp)) {
-            seenDirs.add(first);
-            entries.push({
-              name: first,
-              path: vp,
-              is_dir: true,
-              size: 0,
-              mtime: Date.now() / 1000,
-              mime: 'inode/directory',
-              ext: '',
-              has_thumb: false,
-              editable: false,
-            });
-          }
+    for (const d of state.sharedDirs) {
+      if (d.startsWith(prefix)) {
+        const rest = d.slice(prefix.length);
+        const first = rest.split('/')[0];
+        const vp = `${norm}/${first}`;
+        if (first && !seenDirs.has(first) && isBrowserPathAllowed(vp)) {
+          seenDirs.add(first);
+          entries.push({
+            name: first,
+            path: vp,
+            is_dir: true,
+            size: 0,
+            mtime: Date.now() / 1000,
+            mime: 'inode/directory',
+            ext: '',
+            has_thumb: false,
+            editable: false,
+          });
         }
       }
     }
@@ -447,6 +445,7 @@ export async function handleBrowserStorageRpc(method, params) {
       });
       renderLocalShareLists();
       triggerBrowserDownload(name, blob);
+      notifyBrowserFilesChanged();
       toast(`Received from ${hostLabel()}: ` + name);
       return { name, path: inboxPath, is_dir: false, size: blob.size, mtime: Date.now() / 1000, mime };
     }
@@ -497,6 +496,7 @@ export async function handleBrowserStorageRpc(method, params) {
     });
     renderLocalShareLists();
     triggerBrowserDownload(name, blob);
+    notifyBrowserFilesChanged();
     return {
       name,
       path: inboxPath,
@@ -521,6 +521,7 @@ export async function handleBrowserStorageRpc(method, params) {
     } else {
       state.sharedDirs.add(norm);
     }
+    notifyBrowserFilesChanged();
     return { name: norm.split('/').pop(), path: norm, is_dir: true, size: 0, mtime: Date.now() / 1000, mime: 'inode/directory' };
   }
 
@@ -529,7 +530,9 @@ export async function handleBrowserStorageRpc(method, params) {
     assertBrowserAllowed(norm, true);
     state.sharedFiles.delete(norm);
     state.inboxFiles.delete(norm);
+    state.sharedDirs.delete(norm);
     renderLocalShareLists();
+    notifyBrowserFilesChanged();
     return { deleted: norm };
   }
 
@@ -560,10 +563,60 @@ export async function handleBrowserStorageRpc(method, params) {
 }
 
 let _bridgeConnecting = false;
+let _bridgeAuthed = false;
+let _bridgeSendMsg = null;
+let _bridgeReconnectTimer = null;
+let _bridgePingSeq = 0;
+const _bridgePingPending = new Map();
+
+function clearBridgeReconnectTimer() {
+  if (_bridgeReconnectTimer) {
+    clearTimeout(_bridgeReconnectTimer);
+    _bridgeReconnectTimer = null;
+  }
+}
+
+export function notifyBrowserFilesChanged() {
+  if (!_bridgeAuthed || !_bridgeSendMsg || !state.peerWs || state.peerWs.readyState !== 1) return;
+  try {
+    _bridgeSendMsg({ type: 'notify', method: 'peer.files_changed', params: {} }).catch(() => {});
+  } catch (_) {}
+}
+
+function probeOrReconnectBridge() {
+  if (!state.token || state.role !== 'peer') return;
+  const ws = state.peerWs;
+  if (!ws || ws.readyState > 1) {
+    clearBridgeReconnectTimer();
+    connectPhonePeerBridge();
+    return;
+  }
+  if (!_bridgeAuthed || !_bridgeSendMsg || ws.readyState !== 1) return;
+  const pingId = 'ping_' + (++_bridgePingSeq);
+  const timer = setTimeout(() => {
+    _bridgePingPending.delete(pingId);
+    if (state.peerWs === ws) {
+      try {
+        ws.close();
+      } catch (_) {}
+    }
+  }, 4000);
+  _bridgePingPending.set(pingId, timer);
+  _bridgeSendMsg({ type: 'req', id: pingId, method: 'peer.ping', params: {} }).catch(() => {
+    clearTimeout(timer);
+    _bridgePingPending.delete(pingId);
+    if (state.peerWs === ws) {
+      try {
+        ws.close();
+      } catch (_) {}
+    }
+  });
+}
 
 export function connectPhonePeerBridge() {
   if (!state.token || state.role !== 'peer') return;
   if (_bridgeConnecting || (state.peerWs && state.peerWs.readyState <= 1)) return;
+  clearBridgeReconnectTimer();
   _bridgeConnecting = true;
   _openPhonePeerBridge().finally(() => {
     _bridgeConnecting = false;
@@ -625,6 +678,12 @@ async function _openPhonePeerBridge() {
     $('bridgePill').classList.toggle('hidden', !ok);
     $('mobileBridgeBadge').textContent = text;
     $('mobileBridgeBadge').className = ok ? 'pill' : 'pill warn';
+    const statusText = $('bridgeStatusText');
+    if (statusText) {
+      statusText.textContent = ok
+        ? `Browser mode only shares files picked below · Keep this tab open for ${hostLabel()}`
+        : `Reconnecting to ${hostLabel()}…`;
+    }
   };
 
   const sendBridgeMsg = (payload) => {
@@ -640,6 +699,7 @@ async function _openPhonePeerBridge() {
     });
     return sendChain;
   };
+  _bridgeSendMsg = sendBridgeMsg;
 
   ws.onopen = () => {
     const ident = clientIdentityPayload();
@@ -692,6 +752,7 @@ async function _openPhonePeerBridge() {
               recvSeq = 0;
             }
             authed = true;
+            _bridgeAuthed = true;
             const pol = msg.access_policy && typeof msg.access_policy === 'object' ? msg.access_policy : null;
             state.peerReadonly =
               pol && typeof pol.readonly === 'boolean'
@@ -701,6 +762,9 @@ async function _openPhonePeerBridge() {
                   : true;
             applyPeerAccessUi();
             setBadge(state.peerReadonly ? 'View Only' : 'Phone Linked', true);
+            if (state.sharedFiles.size > 0 || state.writableDirHandles.size > 0) {
+              notifyBrowserFilesChanged();
+            }
           } else {
             ws.close();
           }
@@ -717,6 +781,11 @@ async function _openPhonePeerBridge() {
           msg = dec.payload;
         }
 
+        if (msg.type === 'res' && msg.id && _bridgePingPending.has(msg.id)) {
+          clearTimeout(_bridgePingPending.get(msg.id));
+          _bridgePingPending.delete(msg.id);
+          return;
+        }
         if (msg.type === 'notify' && msg.method === 'peer.access_changed') {
           const params = msg.params || {};
           const pol = params.access_policy && typeof params.access_policy === 'object' ? params.access_policy : null;
@@ -767,9 +836,17 @@ async function _openPhonePeerBridge() {
   };
 
   ws.onclose = () => {
+    for (const t of _bridgePingPending.values()) clearTimeout(t);
+    _bridgePingPending.clear();
+    if (state.peerWs === ws) {
+      _bridgeAuthed = false;
+      _bridgeSendMsg = null;
+      state.peerWs = null;
+    }
     setBadge('Reconnecting…', false);
-    state.peerWs = null;
-    setTimeout(() => {
+    clearBridgeReconnectTimer();
+    _bridgeReconnectTimer = setTimeout(() => {
+      _bridgeReconnectTimer = null;
       if (state.token && state.role === 'peer') connectPhonePeerBridge();
     }, 3000);
   };
@@ -794,8 +871,14 @@ export function addPickedPhoneFiles(fileList) {
     count++;
   }
   renderLocalShareLists();
-  toast(`Shared ${count} item(s) to ${hostLabel()} — refresh host Phone pane!`);
-  if (state.role === 'peer') connectPhonePeerBridge();
+  toast(`Shared ${count} item(s) to ${hostLabel()} — keep this tab open while browsing`);
+  if (state.role === 'peer') {
+    if (state.peerWs && state.peerWs.readyState === 1 && _bridgeAuthed) {
+      notifyBrowserFilesChanged();
+    } else {
+      connectPhonePeerBridge();
+    }
+  }
 }
 
 export function renderLocalShareLists() {
@@ -849,6 +932,7 @@ export function bindBrowserBridgeEvents() {
         const id = 'dir_' + (state.writableDirHandles.size + 1);
         state.writableDirHandles.set(id, { name: handle.name, handle });
         renderLocalShareLists();
+        notifyBrowserFilesChanged();
         toast(`Shared writable folder "${handle.name}" to Mac!`);
         return;
       } catch (err) {
@@ -877,6 +961,13 @@ export function bindBrowserBridgeEvents() {
     state.sharedDirs.clear();
     state.writableDirHandles.clear();
     renderLocalShareLists();
+    notifyBrowserFilesChanged();
     toast('Cleared shared phone items');
   };
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') probeOrReconnectBridge();
+  });
+  window.addEventListener('pageshow', probeOrReconnectBridge);
+  window.addEventListener('online', probeOrReconnectBridge);
 }

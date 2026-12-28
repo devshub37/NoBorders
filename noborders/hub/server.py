@@ -995,6 +995,7 @@ class MacHubServer:
             self.pair_store.enrich_peer(
                 peer_obj.peer_id,
                 name=dev_info.get("device_name"),
+                platform=dev_info.get("platform"),
                 hardware_id=dev_info.get("hardware_id"),
                 device_model=dev_info.get("device_model"),
                 client_type=dev_info.get("client_type") or ("web" if dev_info.get("browser_bridge") else None),
@@ -1138,6 +1139,7 @@ class MacHubServer:
             self.pair_store.enrich_peer(
                 peer.peer_id,
                 name=dev_info.get("device_name"),
+                platform=dev_info.get("platform"),
                 hardware_id=dev_info.get("hardware_id"),
                 device_model=dev_info.get("device_model"),
                 client_type=dev_info.get("client_type") or ("web" if dev_info.get("browser_bridge") else None),

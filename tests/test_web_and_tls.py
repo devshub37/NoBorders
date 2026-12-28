@@ -695,3 +695,167 @@ async def test_access_control_endpoints_dedup_and_clear_offline(tmp_path: Path):
             assert len(hub.pair_store.list_peers()) == 0
     finally:
         await hub.stop()
+
+
+@pytest.mark.asyncio
+async def test_browser_bridge_enrich_files_changed_ping_and_webdav_timeout(tmp_path: Path):
+    mac_root = tmp_path / "mac_home"
+    mac_root.mkdir()
+    hub = MacHubServer(
+        MacConfig(
+            host="127.0.0.1",
+            port=0,
+            tls_port=-1,
+            enable_tls=False,
+            discovery_port=0,
+            webdav_port=0,
+            enable_webdav=True,
+            auto_mount_finder=False,
+            enable_bonjour=False,
+            enable_clipboard_sync=False,
+            device_name="BridgeMac",
+            state_dir=tmp_path / "mac_state",
+            roots=[RootSpec(id="home", name="Home", path=mac_root)],
+        )
+    )
+    await hub.start()
+    try:
+        base = f"http://127.0.0.1:{hub.bound_port}"
+        wd_base = f"http://127.0.0.1:{hub.bound_webdav_port}/webdav"
+        async with aiohttp.ClientSession() as session:
+            async with session.get(f"{base}/api/local/bootstrap") as r:
+                admin_token = (await r.json())["token"]
+
+            pin = hub.get_pairing_payload()["pin"]
+            async with session.post(
+                f"{base}/api/pair/complete",
+                json={
+                    "pin": pin,
+                    "device_id": "web_test_android",
+                    "device_name": "Linux armv81",
+                    "platform": "web",
+                    "client_type": "web",
+                },
+            ) as r:
+                assert r.status == 200
+                paired = await r.json()
+                peer_id = paired["peer"]["peer_id"]
+                peer_token = paired["auth_token"]
+
+            async with session.ws_connect(f"{base.replace('http://', 'ws://')}/ws/client?token={admin_token}") as cws:
+                _init = json.loads(await cws.receive_str())
+                assert _init["event"] == "init"
+
+                async with session.ws_connect(f"{base.replace('http://', 'ws://')}/ws/peer") as bws:
+                    await bws.send_str(
+                        json.dumps(
+                            {
+                                "type": "peer_auth",
+                                "token": peer_token,
+                                "e2ee": False,
+                                "device_info": {
+                                    "platform": "android",
+                                    "device_name": "Android Phone",
+                                    "device_model": "Android Web",
+                                    "client_type": "web",
+                                    "browser_bridge": True,
+                                },
+                            }
+                        )
+                    )
+                    ack = json.loads(await bws.receive_str())
+                    assert ack["type"] == "peer_auth_ok"
+
+                    # enrich_peer upgrades placeholder "Linux armv81"/"web" -> "Android Phone"/"android"
+                    p = hub.pair_store.get_peer(peer_id)
+                    assert p is not None
+                    assert p.name == "Android Phone"
+                    assert p.platform == "android"
+
+                    # peer.enrich must NOT clobber a custom user-chosen name
+                    assert hub.pair_store.enrich_peer(peer_id, name="My Vivo") is True
+                    assert hub.pair_store.enrich_peer(peer_id, name="Android Phone") is False
+                    assert hub.pair_store.get_peer(peer_id).name == "My Vivo"
+
+                    # peer.ping RPC returns ok
+                    await bws.send_str(json.dumps({"type": "req", "id": "p1", "method": "peer.ping", "params": {}}))
+                    pong = json.loads(await bws.receive_str())
+                    assert pong["type"] == "res" and pong["id"] == "p1" and pong["result"]["ok"] is True
+
+                    # Seed WebDAV stat cache, then verify peer.files_changed invalidates it and notifies client WS
+                    hub.webdav_bridge._cache_stat(peer_id, "shared", {"name": "shared", "is_dir": True})
+                    assert hub.webdav_bridge._get_cached_stat(peer_id, "shared") is not None
+                    await bws.send_str(json.dumps({"type": "notify", "method": "peer.files_changed", "params": {}}))
+
+                    got_event = False
+                    for _ in range(10):
+                        ev = json.loads(await asyncio.wait_for(cws.receive_str(), timeout=3.0))
+                        if ev.get("event") == "peer.files_changed" and ev.get("data", {}).get("peer_id") == peer_id:
+                            got_event = True
+                            break
+                    assert got_event is True
+                    assert hub.webdav_bridge._get_cached_stat(peer_id, "shared") is None
+
+                    # Simulate frozen browser tab timing out on WebDAV PROPFIND (fast 504 with clear message)
+                    async def _fake_call(method, params, timeout=45.0):
+                        assert timeout == 10.0
+                        raise TimeoutError("tab asleep")
+
+                    orig_call = hub.connected_peers[peer_id].rpc.call
+                    hub.connected_peers[peer_id].rpc.call = _fake_call
+                    try:
+                        async with session.request("PROPFIND", f"{wd_base}/{peer_id}/", headers={"Depth": "1"}) as r:
+                            assert r.status == 504
+                            body = await r.text()
+                            assert "Browser tab is paused or asleep" in body
+                    finally:
+                        hub.connected_peers[peer_id].rpc.call = orig_call
+
+                    # Also confirm WebDAV fs.list works once peer responds
+                    hub.webdav_bridge._stat_cache.clear()
+                    # stat cache miss triggers fs.stat then fs.list; serve both
+                    async def _serve_stat_and_list():
+                        for _ in range(2):
+                            req = json.loads(await bws.receive_str())
+                            if req["method"] == "fs.stat":
+                                await bws.send_str(
+                                    json.dumps(
+                                        {
+                                            "type": "res",
+                                            "id": req["id"],
+                                            "result": {"name": "shared", "path": "shared", "is_dir": True, "mtime": 1700000000},
+                                        }
+                                    )
+                                )
+                            elif req["method"] == "fs.list":
+                                await bws.send_str(
+                                    json.dumps(
+                                        {
+                                            "type": "res",
+                                            "id": req["id"],
+                                            "result": {
+                                                "path": "shared",
+                                                "name": "shared",
+                                                "entries": [
+                                                    {
+                                                        "name": "photo.jpg",
+                                                        "path": "shared/photo.jpg",
+                                                        "is_dir": False,
+                                                        "size": 5,
+                                                        "mtime": 1700000000,
+                                                        "mime": "image/jpeg",
+                                                    }
+                                                ],
+                                            },
+                                        }
+                                    )
+                                )
+
+                    srv_task = asyncio.create_task(_serve_stat_and_list())
+                    async with session.request("PROPFIND", f"{wd_base}/{peer_id}/shared/", headers={"Depth": "1"}) as r:
+                        assert r.status == 207
+                        xml_body = await r.text()
+                        assert "photo.jpg" in xml_body
+                    await srv_task
+    finally:
+        await hub.stop()

@@ -28,6 +28,16 @@ from .crypto import (
 
 _UNSET: Any = object()
 _GENERIC_PEER_NAMES = {"", "phone", "device", "iphone", "ipad", "android", "android phone", "web browser", "browser", "unknown"}
+_PLATFORM_PLACEHOLDER_NAMES = {
+    "linux armv81",
+    "linux armv8l",
+    "linux armv7l",
+    "linux aarch64",
+    "linux x86_64",
+    "linux i686",
+    "win32",
+    "macintel",
+}
 
 
 def _hash_token(token: str) -> str:
@@ -107,7 +117,12 @@ def _normalize_str_list(values: Optional[list[str]]) -> list[str]:
 
 
 def _is_generic_name(name: Optional[str]) -> bool:
-    return (name or "").strip().lower() in _GENERIC_PEER_NAMES
+    low = (name or "").strip().lower()
+    return low in _GENERIC_PEER_NAMES or low in _PLATFORM_PLACEHOLDER_NAMES
+
+
+def _is_placeholder_platform_name(name: Optional[str]) -> bool:
+    return (name or "").strip().lower() in _PLATFORM_PLACEHOLDER_NAMES
 
 
 @dataclass
@@ -784,6 +799,7 @@ class PairStore:
         peer_id: str,
         *,
         name: Optional[str] = None,
+        platform: Optional[str] = None,
         hardware_id: Optional[str] = None,
         device_model: Optional[str] = None,
         client_type: Optional[str] = None,
@@ -796,8 +812,22 @@ class PairStore:
             return False
         changed = False
         clean_name = (name or "").strip()
-        if clean_name and not _is_generic_name(clean_name) and peer.name != clean_name:
-            peer.name = clean_name
+        if clean_name and peer.name != clean_name:
+            if not _is_generic_name(clean_name) or (
+                _is_placeholder_platform_name(peer.name)
+                and not _is_placeholder_platform_name(clean_name)
+                and clean_name.lower() not in {"", "unknown"}
+            ):
+                peer.name = clean_name
+                changed = True
+        clean_plat = (platform or "").strip().lower()
+        if (
+            clean_plat
+            and clean_plat not in {"unknown", "web"}
+            and (not peer.platform or peer.platform.strip().lower() in {"unknown", "web"})
+            and peer.platform != clean_plat
+        ):
+            peer.platform = clean_plat
             changed = True
         for attr, val in (
             ("hardware_id", hardware_id),

@@ -70,6 +70,11 @@ function onAuthenticated() {
   } catch (_) {}
   connectWebSocket({
     onPeersChanged: (peers) => updatePeersList(peers),
+    onPeerFilesChanged: (peerId) => {
+      if (state.role !== 'peer' && peerId && peerId === state.selectedPeerId) {
+        loadPane('phone', state.panes.phone.path, { restoreScroll: true });
+      }
+    },
     onClipboardChanged: (clip) => renderClipboard(clip),
     onSettingsChanged: () => updateSettingsSummaries(),
   });
@@ -83,9 +88,7 @@ function onAuthenticated() {
   if (state.role === 'peer') {
     connectPhonePeerBridge();
   }
-  if (!IS_MOBILE_UA) {
-    renderLocalShareLists();
-  }
+  renderLocalShareLists();
   if (state.wantsGetApp) {
     state.wantsGetApp = false;
     const shareTab = document.querySelector('.m-tab[data-tab="share"]');

@@ -54,6 +54,15 @@ struct PeerRowView: View {
                                     verticalPadding: 3
                                 )
                             }
+                            if peer.isBrowserBridge {
+                                NBBadgePill(
+                                    "Browser",
+                                    fg: NBTheme.brown,
+                                    bg: NBTheme.brownSoft,
+                                    horizontalPadding: 8,
+                                    verticalPadding: 3
+                                )
+                            }
                             if peer.readonly {
                                 ViewOnlyBadge()
                             }
@@ -71,6 +80,13 @@ struct PeerRowView: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                 }
+            }
+
+            if peer.isBrowserBridge {
+                Text("Browser mode only shows files picked in the phone’s Share tab (keep that tab open). Use the NoBorders Android app for full phone storage.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(NBTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             if let err = peer.mountError, !err.isEmpty {

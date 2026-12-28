@@ -3,8 +3,18 @@
 const relayMatch = location.pathname.match(/^(\/r\/[^/]+)/);
 export const API_BASE = relayMatch ? relayMatch[1] : '';
 export const IS_RELAY = Boolean(relayMatch);
-export const IS_MOBILE_UA = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-export const IS_ANDROID_UA = /Android/i.test(navigator.userAgent);
+function isAndroidPlatform() {
+  const ua = navigator.userAgent || '';
+  if (/Android/i.test(ua)) return true;
+  if (navigator.userAgentData && /^android$/i.test(navigator.userAgentData.platform || '')) return true;
+  // Android Chrome "Desktop site" mode often spoofs Linux armv81/aarch64 with touch support
+  const plat = navigator.platform || '';
+  if (/^Linux\s+(armv8|armv7|aarch64)/i.test(plat) && Number(navigator.maxTouchPoints || 0) > 0) return true;
+  return false;
+}
+
+export const IS_ANDROID_UA = isAndroidPlatform();
+export const IS_MOBILE_UA = IS_ANDROID_UA || /iPhone|iPad|iPod/i.test(navigator.userAgent);
 
 export const state = {
   token: null,
@@ -130,21 +140,25 @@ export function getBrowserDeviceModel() {
   if (/iPhone/i.test(ua)) return 'iPhone Web';
   if (/iPad/i.test(ua)) return 'iPad Web';
   const m = ua.match(/Android\s+[^;)]*;\s*([^;)]+)/i);
-  if (m && m[1]) return m[1].trim().slice(0, 48);
-  if (/Android/i.test(ua)) return 'Android Web';
+  if (m && m[1]) {
+    const model = m[1].trim().slice(0, 48);
+    if (model && model !== 'K') return model;
+    return 'Android Web';
+  }
+  if (isAndroidPlatform()) return 'Android Web';
   return (navigator.platform || 'Desktop') + ' Browser';
 }
 
 export function defaultDeviceLabel() {
   if (/iPhone/i.test(navigator.userAgent)) return 'iPhone';
   if (/iPad/i.test(navigator.userAgent)) return 'iPad';
-  if (/Android/i.test(navigator.userAgent)) return 'Android Phone';
+  if (isAndroidPlatform()) return 'Android Phone';
   return navigator.platform || 'Web Browser';
 }
 
 export function detectedPlatform() {
   if (/iPhone|iPad|iPod/i.test(navigator.userAgent)) return 'ios';
-  if (/Android/i.test(navigator.userAgent)) return 'android';
+  if (isAndroidPlatform()) return 'android';
   return 'web';
 }
 
@@ -957,6 +971,8 @@ export function connectWebSocket(handlers = {}) {
         if (handlers.onSettingsChanged) handlers.onSettingsChanged(msg.data);
       } else if (msg.event === 'peers.changed') {
         if (handlers.onPeersChanged) handlers.onPeersChanged((msg.data && msg.data.peers) || []);
+      } else if (msg.event === 'peer.files_changed' && msg.data && msg.data.peer_id) {
+        if (handlers.onPeerFilesChanged) handlers.onPeerFilesChanged(msg.data.peer_id);
       } else if (msg.event === 'clipboard.changed' && msg.data && msg.data.history) {
         state.clipboard.history = msg.data.history;
         state.clipboard.latest = msg.data.entry;
