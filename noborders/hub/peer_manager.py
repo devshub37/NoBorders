@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import sys
 import time
@@ -12,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 from ..core.identity import PairedPeer
 from ..core.rpc import RpcError, RpcPeer, register_storage_handlers
 from .relay_client import RelayTunnelTransport
+from .routes.access import _canonical_access_changed_payload
 
 if TYPE_CHECKING:
     from .server import MacHubServer
@@ -228,6 +230,8 @@ class PeerLifecycleManager:
         transport: str,
         device_info: Optional[dict[str, Any]] = None,
         close_fn: Optional[Callable[[], Any]] = None,
+        ack_payload: Optional[dict[str, Any]] = None,
+        send_ack: Optional[Callable[[str], Any]] = None,
     ) -> ConnectedPhonePeer:
         hub = self._hub
         pending_unmount = hub._finder_unmount_tasks.pop(peer.peer_id, None)
@@ -247,6 +251,17 @@ class PeerLifecycleManager:
         hub.pair_store.touch_peer(peer.peer_id, transport)
         self.register_mac_rpc_handlers(rpc, peer)
 
+        sent_policy: Optional[dict[str, Any]] = None
+        if ack_payload is not None and send_ack is not None:
+            fresh_peer = hub.pair_store.get_peer(peer.peer_id) or peer
+            sent_policy = fresh_peer.access_policy_dict()
+            ack_out = dict(ack_payload)
+            ack_out["readonly"] = bool(sent_policy["readonly"])
+            ack_out["access_policy"] = dict(sent_policy)
+            res = send_ack(json.dumps(ack_out))
+            if asyncio.iscoroutine(res):
+                await res
+
         conn = ConnectedPhonePeer(
             peer_id=peer.peer_id,
             name=peer.name,
@@ -257,6 +272,22 @@ class PeerLifecycleManager:
             close_fn=close_fn,
         )
         self.connected_peers[peer.peer_id] = conn
+        if sent_policy is not None:
+            latest_peer = hub.pair_store.get_peer(peer.peer_id)
+            if latest_peer is not None:
+                latest_policy = latest_peer.access_policy_dict()
+                if latest_policy != sent_policy:
+                    try:
+                        await conn.rpc.notify(
+                            "peer.access_changed",
+                            _canonical_access_changed_payload(latest_policy),
+                        )
+                    except Exception as exc:
+                        logger.debug(
+                            "Failed to push post-auth access update to peer=%s: %s",
+                            peer.peer_id,
+                            exc,
+                        )
         await hub._broadcast_browser_event("peers.changed", {"peers": self.peers_payload()})
         if hub.config.auto_mount_finder and hub.bound_webdav_port and sys.platform in {"darwin", "win32"}:
             asyncio.create_task(hub._auto_mount_peer_task(peer.peer_id))

@@ -19,7 +19,7 @@ import urllib.parse
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from aiohttp import web
+from aiohttp import web, web_fileresponse
 
 from ..core.config import MacConfig
 from ..core.crypto import (
@@ -43,8 +43,17 @@ from .transfer_manager import TransferOrchestrator, _PendingStream
 from .webdav import WebDAVBridge
 from .webdav_mounts import WebDAVMountManager
 
-mimetypes.add_type("application/javascript", ".js")
-mimetypes.add_type("application/javascript", ".mjs")
+for _ext, _mime in (
+    (".js", "application/javascript"),
+    (".mjs", "application/javascript"),
+    (".css", "text/css"),
+    (".svg", "image/svg+xml"),
+    (".json", "application/json"),
+):
+    mimetypes.add_type(_mime, _ext)
+    # aiohttp.web_fileresponse maintains its own MimeTypes instance separate from mimetypes._db;
+    # without this, Windows registries mapping .js -> text/plain break ES modules under nosniff.
+    web_fileresponse.CONTENT_TYPES.add_type(_mime, _ext)
 
 logger = logging.getLogger("noborders.hub.server")
 
@@ -880,9 +889,17 @@ class MacHubServer:
         transport: str,
         device_info: Optional[dict[str, Any]] = None,
         close_fn: Optional[Callable[[], Any]] = None,
+        ack_payload: Optional[dict[str, Any]] = None,
+        send_ack: Optional[Callable[[str], Any]] = None,
     ) -> ConnectedPhonePeer:
         return await self._peer_manager.activate_peer_connection(
-            peer, rpc, transport, device_info=device_info, close_fn=close_fn
+            peer,
+            rpc,
+            transport,
+            device_info=device_info,
+            close_fn=close_fn,
+            ack_payload=ack_payload,
+            send_ack=send_ack,
         )
 
     def _negotiate_e2ee_rpc(
@@ -986,8 +1003,6 @@ class MacHubServer:
                 await ws.close(code=4003, message=b"Invalid ephemeral key")
                 return ws
 
-            await ws.send_str(json.dumps(ack_payload))
-
             async def _close_ws() -> None:
                 if not ws.closed:
                     await ws.close(code=4003, message=b"Unlinked")
@@ -1008,6 +1023,8 @@ class MacHubServer:
                 transport="lan",
                 device_info=dev_info,
                 close_fn=_close_ws,
+                ack_payload=ack_payload,
+                send_ack=ws.send_str,
             )
 
             async for msg in ws:
@@ -1133,7 +1150,6 @@ class MacHubServer:
             rpc.peer_id = peer.peer_id
             self._relay_sessions[session_id] = (transport, rpc, peer.peer_id)
 
-            await transport.send_text(json.dumps(ack_payload))
             raw_dev_info = auth_msg.get("device_info")
             dev_info = raw_dev_info if isinstance(raw_dev_info, dict) else {}
             self.pair_store.enrich_peer(
@@ -1151,6 +1167,8 @@ class MacHubServer:
                 transport="relay",
                 device_info=dev_info,
                 close_fn=transport.close,
+                ack_payload=ack_payload,
+                send_ack=transport.send_text,
             )
             return
 

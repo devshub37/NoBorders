@@ -98,6 +98,7 @@ class RelayTunnelClient:
         self._ws: Optional[aiohttp.ClientWebSocketResponse] = None
         self._send_lock = asyncio.Lock()
         self._browser_ws_tasks: dict[str, tuple[aiohttp.ClientWebSocketResponse, asyncio.Task[None]]] = {}
+        self._browser_ws_pending: dict[str, list[str]] = {}
         self._incoming_http_streams: dict[str, asyncio.Queue[Optional[bytes]]] = {}
 
     def ws_endpoint(self) -> str:
@@ -122,6 +123,7 @@ class RelayTunnelClient:
             task.cancel()
             await bws.close()
         self._browser_ws_tasks.clear()
+        self._browser_ws_pending.clear()
         if self._ws is not None and not self._ws.closed:
             await self._ws.close()
         if self._task is not None:
@@ -220,6 +222,7 @@ class RelayTunnelClient:
                     except Exception as exc:
                         logger.debug("Error closing browser WS session=%s during relay teardown: %s", sid, exc)
                 self._browser_ws_tasks.clear()
+                self._browser_ws_pending.clear()
                 for q in list(self._incoming_http_streams.values()):
                     q.put_nowait(None)
                 self._incoming_http_streams.clear()
@@ -269,6 +272,8 @@ class RelayTunnelClient:
                 await q.put(None)
 
         elif mtype == "browser_ws_open":
+            sid = msg["session_id"]
+            self._browser_ws_pending[sid] = []
             asyncio.create_task(self._open_browser_ws(session, msg))
 
         elif mtype == "browser_ws_frame":
@@ -278,9 +283,14 @@ class RelayTunnelClient:
                 bws, _ = pair
                 if not bws.closed:
                     await bws.send_str(msg["payload"])
+            elif sid in self._browser_ws_pending:
+                pending = self._browser_ws_pending[sid]
+                if len(pending) < 256:
+                    pending.append(msg["payload"])
 
         elif mtype == "browser_ws_close":
             sid = msg["session_id"]
+            self._browser_ws_pending.pop(sid, None)
             pair = self._browser_ws_tasks.pop(sid, None)
             if pair is not None:
                 bws, task = pair
@@ -395,9 +405,27 @@ class RelayTunnelClient:
                     except Exception as exc:
                         logger.debug("Failed to send browser_ws_close for session=%s: %s", sid, exc)
 
-            task = asyncio.create_task(_pump())
-            self._browser_ws_tasks[sid] = (bws, task)
+            # Flush any frames (such as peer_auth) that arrived while ws_connect() was opening,
+            # preserving FIFO order and honoring early browser_ws_close.
+            while True:
+                pending = self._browser_ws_pending.get(sid)
+                if pending is None:
+                    await bws.close()
+                    return
+                if not pending:
+                    self._browser_ws_pending.pop(sid, None)
+                    task = asyncio.create_task(_pump())
+                    self._browser_ws_tasks[sid] = (bws, task)
+                    break
+                batch = list(pending)
+                pending.clear()
+                for payload in batch:
+                    if bws.closed:
+                        self._browser_ws_pending.pop(sid, None)
+                        return
+                    await bws.send_str(payload)
         except Exception as exc:
+            self._browser_ws_pending.pop(sid, None)
             logger.debug("Failed to open local browser WS session=%s: %s", sid, exc)
             try:
                 await self._send_json({"type": "browser_ws_close", "session_id": sid})

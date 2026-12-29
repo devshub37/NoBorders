@@ -467,7 +467,19 @@ class BrowserPage:
             if last_val:
                 return last_val
             await asyncio.sleep(interval)
-        raise AssertionError(f"Timed out waiting for JS condition: {js_expr} (last={last_val!r})")
+        diag: list[str] = []
+        if self.exceptions:
+            diag.append(f"exceptions={self.exceptions}")
+        if self.console_errors:
+            diag.append(f"console_errors={self.console_errors}")
+        if self.log_errors:
+            diag.append(f"log_errors={self.log_errors}")
+        if self.network_errors:
+            diag.append(f"network_errors={self.network_errors}")
+        suffix = f" [{'; '.join(diag)}]" if diag else ""
+        raise AssertionError(
+            f"Timed out waiting for JS condition: {js_expr} (last={last_val!r}){suffix}"
+        )
 
     async def scroll_to(self, y: float) -> None:
         await self.eval(

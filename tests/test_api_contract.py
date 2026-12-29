@@ -62,10 +62,20 @@ def test_mac_compatibility_shims_and_no_reverse_imports():
     # Ensure JS/MJS MIME types are registered for ES modules
     assert mimetypes.guess_type("app.js")[0] in {"application/javascript", "text/javascript"}
     assert mimetypes.guess_type("mod.mjs")[0] in {"application/javascript", "text/javascript"}
-    # Explicitly verify registration performed in hub_server
+    # Explicitly verify registration performed in hub_server (both stdlib mimetypes and aiohttp FileResponse)
+    from aiohttp import web_fileresponse
+
+    # Simulate a Windows registry mapping .js/.mjs -> text/plain before reload
+    web_fileresponse.CONTENT_TYPES.add_type("text/plain", ".js")
+    web_fileresponse.CONTENT_TYPES.add_type("text/plain", ".mjs")
     importlib.reload(hub_server)
     assert mimetypes.types_map.get(".js") == "application/javascript"
     assert mimetypes.types_map.get(".mjs") == "application/javascript"
+    assert web_fileresponse.CONTENT_TYPES.guess_type("app.js")[0] == "application/javascript"
+    assert web_fileresponse.CONTENT_TYPES.guess_type("mod.mjs")[0] == "application/javascript"
+    assert web_fileresponse.CONTENT_TYPES.guess_type("app.css")[0] == "text/css"
+    assert web_fileresponse.CONTENT_TYPES.guess_type("icon.svg")[0] == "image/svg+xml"
+    assert web_fileresponse.CONTENT_TYPES.guess_type("manifest.json")[0] == "application/json"
 
 
 def test_paired_peer_public_dict_canonical_access_policy(tmp_path: Path):

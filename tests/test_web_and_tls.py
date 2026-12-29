@@ -951,3 +951,164 @@ async def test_manual_mount_unmounts_on_disconnect_and_cleans_stale_on_start(tmp
     finally:
         await hub.stop()
     assert unmounted
+
+
+@pytest.mark.asyncio
+async def test_peer_auth_ok_refreshes_access_and_pushes_concurrent_change(tmp_path: Path):
+    """Verify peer_auth_ok uses fresh access policy and pushes concurrent updates without dropping them."""
+    from noborders.core.rpc import RpcPeer
+
+    mac_root = tmp_path / "mac"
+    mac_root.mkdir()
+    hub = MacHubServer(
+        MacConfig(
+            state_dir=tmp_path / "state",
+            host="127.0.0.1",
+            port=0,
+            webdav_port=0,
+            enable_tls=False,
+            enable_webdav=False,
+            enable_bonjour=False,
+            roots=[RootSpec(id="home", name="Home", path=mac_root, readonly=False)],
+        )
+    )
+    await hub.start()
+    try:
+        ch = hub.pair_store.create_pairing_challenge(ttl_seconds=120)
+        peer, _ = hub.pair_store.complete_pairing(
+            pin=ch.pin,
+            peer_id="peer_race_1",
+            peer_name="Race Test",
+            peer_platform="windows",
+            client_type="web",
+        )
+        assert peer.readonly is True
+
+        # Static asset served via aiohttp FileResponse must carry JS Content-Type (fixes Windows nosniff)
+        base = f"http://127.0.0.1:{hub.bound_port}"
+        async with aiohttp.ClientSession() as session:
+            async with session.get(f"{base}/static/app.js") as r:
+                assert r.status == 200
+                assert r.headers.get("X-Content-Type-Options") == "nosniff"
+                assert "javascript" in r.headers.get("Content-Type", "").lower()
+
+        # Case 1: Stale ack_payload built when readonly=True, access flipped to False before send_ack
+        stale_ack = {"type": "peer_auth_ok", "peer_id": peer.peer_id, "readonly": True}
+        sent_frames: list[dict] = []
+
+        async def _send_raw(raw: str) -> None:
+            sent_frames.append(json.loads(raw))
+
+        async def _send_ack_with_concurrent_flip(raw: str) -> None:
+            sent_frames.append(json.loads(raw))
+            # Simulate POST /api/peers/{id}/access landing during the await send_ack() window
+            hub.pair_store.set_peer_access(peer.peer_id, readonly=True)
+
+        hub.pair_store.set_peer_access(peer.peer_id, readonly=False)
+        rpc = RpcPeer(_send_raw, e2ee_key=None, peer_id=peer.peer_id)
+        await hub._activate_peer_connection(
+            peer,
+            rpc,
+            transport="relay",
+            ack_payload=stale_ack,
+            send_ack=_send_ack_with_concurrent_flip,
+        )
+
+        # First frame MUST be peer_auth_ok with refreshed readonly=False and canonical access_policy
+        assert sent_frames[0]["type"] == "peer_auth_ok"
+        assert sent_frames[0]["readonly"] is False
+        assert sent_frames[0]["access_policy"]["readonly"] is False
+        # Concurrent flip during send_ack MUST be pushed immediately as peer.access_changed
+        assert len(sent_frames) >= 2
+        assert sent_frames[1]["type"] == "notify"
+        assert sent_frames[1]["method"] == "peer.access_changed"
+        assert sent_frames[1]["params"]["readonly"] is True
+        assert sent_frames[1]["params"]["access_policy"]["readonly"] is True
+    finally:
+        await hub.stop()
+
+
+@pytest.mark.asyncio
+async def test_relay_client_buffers_early_browser_ws_frames_and_early_close(tmp_path: Path):
+    """Verify RelayTunnelClient delivers frames arriving before loopback ws_connect finishes."""
+    from noborders.core.identity import DeviceIdentity
+    from noborders.hub.relay_client import RelayTunnelClient
+
+    received: list[str] = []
+    closed_flag = asyncio.Event()
+    connect_gate = asyncio.Event()
+    sent_events: list[dict] = []
+
+    class _FakeWs:
+        def __init__(self) -> None:
+            self.closed = False
+
+        async def send_str(self, data: str) -> None:
+            received.append(data)
+
+        async def close(self) -> None:
+            self.closed = True
+            closed_flag.set()
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            await closed_flag.wait()
+            raise StopAsyncIteration
+
+    fake_ws_list: list[_FakeWs] = []
+
+    class _FakeSession:
+        async def ws_connect(self, *_a, **_kw):
+            await connect_gate.wait()
+            ws = _FakeWs()
+            fake_ws_list.append(ws)
+            return ws
+
+    ident = DeviceIdentity.load_or_create(tmp_path, "RelayMac", "macos")
+    client = RelayTunnelClient(
+        relay_url="http://127.0.0.1:1",
+        identity=ident,
+        local_http_port=8765,
+        internal_relay_secret="sec",
+        on_peer_session_open=lambda *_: None,
+        on_peer_session_frame=lambda *_: None,
+        on_peer_session_close=lambda *_: None,
+        on_pair_code_request=lambda *_: {},
+    )
+
+    async def _fake_send_json(payload: dict) -> None:
+        sent_events.append(payload)
+
+    client._send_json = _fake_send_json  # type: ignore[method-assign]
+    sess = _FakeSession()
+
+    # Case 1: peer_auth frame arrives before ws_connect() finishes
+    await client._handle_message(sess, {"type": "browser_ws_open", "session_id": "s1", "path": "/ws/peer"})
+    await client._handle_message(sess, {"type": "browser_ws_frame", "session_id": "s1", "payload": '{"type":"peer_auth"}'})
+    await asyncio.sleep(0)
+    connect_gate.set()
+    for _ in range(20):
+        if received:
+            break
+        await asyncio.sleep(0.01)
+    assert received == ['{"type":"peer_auth"}']
+    assert "s1" in client._browser_ws_tasks
+    assert "s1" not in client._browser_ws_pending
+    await client._handle_message(sess, {"type": "browser_ws_close", "session_id": "s1"})
+    await asyncio.sleep(0.01)
+    assert "s1" not in client._browser_ws_tasks
+
+    # Case 2: browser_ws_close arrives before ws_connect() finishes -> closes cleanly without registering
+    connect_gate.clear()
+    await client._handle_message(sess, {"type": "browser_ws_open", "session_id": "s2", "path": "/ws/peer"})
+    await client._handle_message(sess, {"type": "browser_ws_frame", "session_id": "s2", "payload": "early"})
+    await client._handle_message(sess, {"type": "browser_ws_close", "session_id": "s2"})
+    await asyncio.sleep(0)
+    connect_gate.set()
+    await asyncio.sleep(0.02)
+    assert "s2" not in client._browser_ws_tasks
+    assert "s2" not in client._browser_ws_pending
+    assert fake_ws_list[-1].closed is True
+    assert received == ['{"type":"peer_auth"}']

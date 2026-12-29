@@ -9,12 +9,13 @@ import json
 import os
 import platform
 import plistlib
+import queue
 import re
-import selectors
 import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -53,9 +54,35 @@ def _require_darwin() -> None:
 
 def _venv_bin_dir() -> Path:
     exe_dir = Path(sys.executable).resolve().parent
-    if (exe_dir / "noborders-hub").exists():
-        return exe_dir
-    return REPO_ROOT / ".venv" / "bin"
+    candidates = (
+        [exe_dir, REPO_ROOT / ".venv" / "Scripts", REPO_ROOT / ".venv" / "bin"]
+        if sys.platform == "win32"
+        else [exe_dir, REPO_ROOT / ".venv" / "bin"]
+    )
+    suffixes = (".exe", ".cmd", ".bat", "") if sys.platform == "win32" else ("",)
+    for cand in candidates:
+        if any((cand / f"noborders-hub{sfx}").is_file() for sfx in suffixes):
+            return cand
+    return candidates[1]
+
+
+def _cli_path(name: str) -> Path:
+    bin_dir = _venv_bin_dir()
+    suffixes = (".exe", ".cmd", ".bat", "") if sys.platform == "win32" else ("",)
+    for sfx in suffixes:
+        candidate = bin_dir / f"{name}{sfx}"
+        if candidate.is_file():
+            return candidate
+    found = shutil.which(name)
+    if found:
+        return Path(found)
+    return bin_dir / (f"{name}.exe" if sys.platform == "win32" else name)
+
+
+def _is_clean_exit(rc: int) -> bool:
+    if sys.platform == "win32":
+        return rc in (0, 1, 15)
+    return rc in (0, -signal.SIGTERM)
 
 
 def _read_pyproject_version() -> str:
@@ -100,13 +127,16 @@ def _poll_http_json(url: str, proc: subprocess.Popen[str], timeout: float = 12.0
 
 def _terminate_proc(proc: subprocess.Popen[str], timeout: float = 10.0) -> int:
     if proc.poll() is None:
-        proc.send_signal(signal.SIGTERM)
+        if sys.platform == "win32":
+            proc.terminate()
+        else:
+            proc.send_signal(signal.SIGTERM)
         try:
             return proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait(timeout=5)
-            raise AssertionError("Subprocess did not terminate cleanly on SIGTERM")
+            raise AssertionError("Subprocess did not terminate cleanly on terminate/SIGTERM")
     return proc.returncode
 
 
@@ -116,30 +146,35 @@ def _wait_proc_output_match(
     timeout: float = 15.0,
 ) -> tuple[re.Match[str] | None, str]:
     assert proc.stdout is not None
-    fd = proc.stdout.fileno()
-    sel = selectors.DefaultSelector()
-    sel.register(fd, selectors.EVENT_READ)
+    chunks: queue.Queue[str | None] = queue.Queue()
+
+    def _reader() -> None:
+        assert proc.stdout is not None
+        try:
+            for line in proc.stdout:
+                chunks.put(line)
+        finally:
+            chunks.put(None)
+
+    threading.Thread(target=_reader, daemon=True).start()
     buf = ""
     compiled = re.compile(pattern)
     deadline = time.monotonic() + timeout
-    try:
-        while time.monotonic() < deadline:
-            m = compiled.search(buf)
-            if m:
-                return m, buf
-            remaining = max(0.05, deadline - time.monotonic())
-            events = sel.select(timeout=min(0.25, remaining))
-            if events:
-                chunk = os.read(fd, 4096)
-                if not chunk:
-                    break
-                buf += chunk.decode("utf-8", errors="replace")
-            elif proc.poll() is not None:
-                break
+    while time.monotonic() < deadline:
         m = compiled.search(buf)
-        return m, buf
-    finally:
-        sel.close()
+        if m:
+            return m, buf
+        remaining = max(0.05, deadline - time.monotonic())
+        try:
+            item = chunks.get(timeout=min(0.25, remaining))
+        except queue.Empty:
+            if proc.poll() is not None:
+                break
+            continue
+        if item is None:
+            break
+        buf += item
+    return compiled.search(buf), buf
 
 
 class _MacPasteboardSnapshot:
@@ -408,8 +443,7 @@ def test_standalone_macos_app_bundle(tmp_path: Path) -> None:
 
 def test_cli_entrypoints_smoke_and_help(tmp_path: Path) -> None:
     """Verify console script entrypoints and macOS/relay shell launchers."""
-    bin_dir = _venv_bin_dir()
-    hub_cli = bin_dir / "noborders-hub"
+    hub_cli = _cli_path("noborders-hub")
     assert hub_cli.is_file(), f"Missing CLI entrypoint: {hub_cli}"
 
     smoke_out = tmp_path / "cli_hub_smoke.txt"
@@ -427,7 +461,7 @@ def test_cli_entrypoints_smoke_and_help(tmp_path: Path) -> None:
     assert json.loads(smoke_text[3:]).get("ok") is True
 
     for name in ("noborders-mac", "noborders-relay", "noborders-phone"):
-        exe = bin_dir / name
+        exe = _cli_path(name)
         assert exe.is_file(), f"Missing CLI entrypoint: {exe}"
         res = subprocess.run([str(exe), "--help"], capture_output=True, text=True, timeout=15)
         assert res.returncode == 0, f"{name} --help failed: {res.stderr}"
@@ -449,8 +483,7 @@ def test_cli_entrypoints_smoke_and_help(tmp_path: Path) -> None:
 
 
 def test_live_noborders_hub_and_relay_subprocesses(tmp_path: Path) -> None:
-    """Spawn live noborders-hub and noborders-relay subprocesses, verify health, and SIGTERM cleanly."""
-    bin_dir = _venv_bin_dir()
+    """Spawn live noborders-hub and noborders-relay subprocesses, verify health, and terminate cleanly."""
     env = os.environ.copy()
     env["NOBORDERS_STATE_DIR"] = str(tmp_path / "env_state")
     env["PYTHONUNBUFFERED"] = "1"
@@ -459,7 +492,7 @@ def test_live_noborders_hub_and_relay_subprocesses(tmp_path: Path) -> None:
     hub_state = tmp_path / "live_hub_state"
     hub_proc = subprocess.Popen(
         [
-            str(bin_dir / "noborders-hub"),
+            str(_cli_path("noborders-hub")),
             "--host", "127.0.0.1",
             "--port", "0",
             "--no-tls",
@@ -484,12 +517,12 @@ def test_live_noborders_hub_and_relay_subprocesses(tmp_path: Path) -> None:
         assert health.get("ok") is True
     finally:
         rc = _terminate_proc(hub_proc)
-        assert rc in (0, -signal.SIGTERM)
+        assert _is_clean_exit(rc), f"Unexpected noborders-hub exit code: {rc}"
 
     # 2. Live noborders-relay subprocess
     relay_proc = subprocess.Popen(
         [
-            str(bin_dir / "noborders-relay"),
+            str(_cli_path("noborders-relay")),
             "--host", "127.0.0.1",
             "--port", "0",
         ],
@@ -511,7 +544,7 @@ def test_live_noborders_hub_and_relay_subprocesses(tmp_path: Path) -> None:
         assert r_health.get("service") == "noborders-relay"
     finally:
         rc = _terminate_proc(relay_proc)
-        assert rc in (0, -signal.SIGTERM)
+        assert _is_clean_exit(rc), f"Unexpected noborders-relay exit code: {rc}"
 
 
 # ---------------------------------------------------------------------------
