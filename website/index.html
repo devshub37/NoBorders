@@ -1,6 +1,16 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-launch-state="animating">
 <head>
+  <script>
+    (function () {
+      window.__nbLaunchStart = (window.performance && window.performance.now) ? window.performance.now() : Date.now();
+      var rm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      var sy = window.scrollY || window.pageYOffset || 0;
+      if (rm || sy > 2 || (window.location && window.location.hash && window.location.hash.length > 1)) {
+        document.documentElement.setAttribute('data-launch-state', 'complete');
+      }
+    })();
+  </script>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#141923" />
@@ -19,6 +29,23 @@
 </head>
 <body>
   <a class="skip-link" href="#hero-stage">Skip to content</a>
+
+  <!-- R3 Opening Landing Atmospheric Drafting Veil (pointer-events: none, never blocks interaction or shifts hero geometry) -->
+  <div class="site-launch-veil" id="siteLaunchVeil" aria-hidden="true">
+    <div class="site-launch-sweep"></div>
+    <div class="site-launch-frame">
+      <span class="site-launch-rule site-launch-rule-h"></span>
+      <span class="site-launch-rule site-launch-rule-v"></span>
+      <div class="site-launch-emblem">
+        <svg class="site-launch-svg" width="64" height="64" viewBox="0 0 128 128" aria-hidden="true">
+          <rect x="6" y="6" width="116" height="116" rx="28" fill="#110F0D" stroke="#C69A72" stroke-width="5" />
+          <rect x="24" y="36" width="46" height="48" rx="10" fill="#F8F5F0" />
+          <rect x="58" y="42" width="46" height="48" rx="10" fill="#7D4E2D" stroke="#110F0D" stroke-width="4" />
+          <rect x="44" y="57" width="40" height="14" rx="7" fill="#F8F5F0" />
+        </svg>
+      </div>
+    </div>
+  </div>
 
   <!-- Floating Top Navigation Pill + Top-Right GitHub Repo Link -->
   <header class="top-nav" id="topNav">
@@ -63,7 +90,7 @@
   <!-- Full-Screen Pastel Pink Menu Drawer -->
   <div class="menu-drawer" id="menuDrawer" aria-hidden="true">
     <div class="menu-drawer-top">
-      <div class="drawer-brand">NOBORDERS · <span data-nb-version data-nb-version-prefix="v">v0.6.3</span></div>
+      <div class="drawer-brand">NOBORDERS · <span data-nb-version data-nb-version-prefix="v">v0.6.4</span></div>
       <button type="button" class="pill-btn pill-lime menu-close" id="menuCloseBtn">
         <span>CLOSE</span>
         <span aria-hidden="true">×</span>
@@ -139,7 +166,7 @@
         <p class="drawer-tagline">Your phone in Finder or Explorer. Your Mac or Windows PC in your pocket. Zero cables, zero cloud limits.</p>
 
         <div class="drawer-sub-links">
-          <a href="https://github.com/devshub37/NoBorders/releases/latest" target="_blank" rel="noopener noreferrer">Latest Release (<span data-nb-version data-nb-version-prefix="v">v0.6.3</span>)</a>
+          <a href="https://github.com/devshub37/NoBorders/releases/latest" target="_blank" rel="noopener noreferrer">Latest Release (<span data-nb-version data-nb-version-prefix="v">v0.6.4</span>)</a>
           <a href="https://github.com/devshub37/NoBorders" target="_blank" rel="noopener noreferrer">GitHub Repository</a>
           <a href="#how-to-use" data-drawer-link>Quick Setup</a>
           <a href="#install-guide" data-drawer-link>Safety &amp; Install Guide</a>
@@ -291,7 +318,7 @@
             <span class="chrome-label cl-tl">4-QUADRANT PARTITION</span>
             <span class="chrome-label cl-tr">METAL FENCE BARRIER</span>
             <span class="chrome-label cl-bl">SCROLL TO BREAK FENCE</span>
-            <span class="chrome-label cl-br">NO BORDERS · <span data-nb-version data-nb-version-prefix="V" data-nb-version-upper="1">V0.6.3</span></span>
+            <span class="chrome-label cl-br">NO BORDERS · <span data-nb-version data-nb-version-prefix="V" data-nb-version-upper="1">V0.6.4</span></span>
           </div>
 
           <!-- Compact Left-Aligned Editorial Intro Copy (clean bare typography, no AI blur box) -->
@@ -1136,7 +1163,7 @@
               <span class="dl-file-tag">.zip · 25.6 MB</span>
             </div>
             <h3>MACOS APP</h3>
-            <div class="dl-version"><span data-nb-version data-nb-version-prefix="v">v0.6.3</span> · macOS 13+</div>
+            <div class="dl-version"><span data-nb-version data-nb-version-prefix="v">v0.6.4</span> · macOS 13+</div>
             <ul class="dl-list">
               <li>Auto-mounts inside Finder</li>
               <li>Media Player &amp; Quick Guide</li>
@@ -1167,7 +1194,7 @@
               <span class="dl-file-tag">.zip · 32.4 MB</span>
             </div>
             <h3>WINDOWS APP</h3>
-            <div class="dl-version"><span data-nb-version data-nb-version-prefix="v">v0.6.3</span> · Win 10 / 11</div>
+            <div class="dl-version"><span data-nb-version data-nb-version-prefix="v">v0.6.4</span> · Win 10 / 11</div>
             <ul class="dl-list">
               <li>Phone drive in File Explorer</li>
               <li>Media Player &amp; Quick Guide</li>
@@ -1199,7 +1226,7 @@
               <span class="dl-file-tag">.apk · 94.2 MB</span>
             </div>
             <h3>ANDROID APP</h3>
-            <div class="dl-version"><span data-nb-version data-nb-version-prefix="v">v0.6.3</span> · Android 8+</div>
+            <div class="dl-version"><span data-nb-version data-nb-version-prefix="v">v0.6.4</span> · Android 8+</div>
             <ul class="dl-list">
               <li>QR scan, PIN &amp; Quick Guide</li>
               <li>Runs locked in background</li>
@@ -1227,7 +1254,7 @@
               <span class="dl-file-tag">.ipa · Safari</span>
             </div>
             <h3>IPHONE &amp; IPAD</h3>
-            <div class="dl-version"><span data-nb-version data-nb-version-prefix="v">v0.6.3</span> · 974 KB / Safari</div>
+            <div class="dl-version"><span data-nb-version data-nb-version-prefix="v">v0.6.4</span> · 974 KB / Safari</div>
             <ul class="dl-list">
               <li>Instant Safari mode via Camera</li>
               <li>Media Player &amp; Quick Guide</li>

@@ -29,7 +29,7 @@ import {
 } from './api.js';
 import { openPeerAccessModal } from './access-modal.js';
 import { copyTextToDevice } from './clipboard.js';
-import { loadPane, renderEmptyPhoneState, updateFinderStatusUi } from './explorer.js';
+import { loadPane, renderEmptyPhoneState, renderUnpairedState, updateFinderStatusUi } from './explorer.js';
 
 export async function completePairRequest(payload, onAuthenticated) {
   const bodyPayload = Object.assign({}, payload);
@@ -161,6 +161,7 @@ export async function initAuth(onAuthenticated) {
     } catch (_) {}
   }
 
+  enterUnpairedState();
   showPairModal(false);
   if (state.wantsGetApp) {
     toast(
@@ -169,6 +170,24 @@ export async function initAuth(onAuthenticated) {
         : 'Enter the 6-digit PIN shown on your hub to open Mobile Web'
     );
   }
+}
+
+export function enterUnpairedState() {
+  state.token = null;
+  state.role = null;
+  state.peerId = '';
+  state.selectedPeerId = '';
+  state.panes.mac.path = '';
+  state.panes.mac.entries = [];
+  state.panes.mac.selected.clear();
+  state.panes.phone.path = '';
+  state.panes.phone.entries = [];
+  state.panes.phone.selected.clear();
+  const ws = $('workspace');
+  if (ws) ws.classList.remove('with-player', 'with-clipboard');
+  if ($('settingsUnlinkRow')) $('settingsUnlinkRow').classList.add('hidden');
+  if (hooks.applyWorkspaceRole) hooks.applyWorkspaceRole();
+  renderUnpairedState();
 }
 
 export function showPairModal(isPairedView, triggerEl = null) {
@@ -466,11 +485,16 @@ export function bindPairingEvents(onAuthenticated) {
   }
   $('btnSignOut').onclick = () => {
     localStorage.removeItem(storageKey('session'));
-    state.token = null;
-    state.role = null;
-    if (state.ws) state.ws.close();
-    if (state.peerWs) state.peerWs.close();
+    if (state.ws) {
+      try { state.ws.close(); } catch (_) {}
+      state.ws = null;
+    }
+    if (state.peerWs) {
+      try { state.peerWs.close(); } catch (_) {}
+      state.peerWs = null;
+    }
     closeModal('settingsModal');
+    enterUnpairedState();
     showPairModal(false, $('btnOpenPair'));
   };
 

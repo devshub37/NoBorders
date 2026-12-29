@@ -33,19 +33,58 @@ MAX_PENDING_HTTP_STREAMS_PER_MAC = 128
 MAX_PENDING_HTTP_STREAMS_TOTAL = 512
 
 _ROOT_SCRIPT = """
+    (() => {
+      const rootEl = document.documentElement;
+      const card = document.querySelector('.card');
+      let done = false;
+      const finishLaunch = () => {
+        if (done) return;
+        done = true;
+        rootEl.setAttribute('data-launch-state', 'complete');
+      };
+      if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        finishLaunch();
+      } else {
+        if (card) {
+          card.addEventListener('animationend', (ev) => {
+            if (ev.target === card) finishLaunch();
+          });
+        }
+        setTimeout(finishLaunch, 560);
+        ['pointerdown', 'keydown'].forEach((evt) => {
+          document.addEventListener(evt, finishLaunch, { once: true, passive: true });
+        });
+      }
+    })();
+
     document.getElementById('f').addEventListener('submit', async (e) => {
       e.preventDefault();
       const id = document.getElementById('macId').value.trim();
       const err = document.getElementById('err');
+      const btn = e.currentTarget.querySelector('button[type="submit"]');
       err.textContent = '';
       if (!id) return;
-      const r = await fetch('/api/relay/mac/' + encodeURIComponent(id) + '/online');
-      const d = await r.json();
-      if (!d.online) {
-        err.textContent = 'That device is not connected to this relay right now.';
-        return;
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Checking…';
       }
-      location.href = '/r/' + encodeURIComponent(id) + '/';
+      try {
+        const r = await fetch('/api/relay/mac/' + encodeURIComponent(id) + '/online');
+        const d = await r.json();
+        if (!d.online) {
+          err.textContent = 'That device is not connected to this relay right now.';
+          return;
+        }
+        if (btn) btn.textContent = 'Opening…';
+        await new Promise((res) => setTimeout(res, 50));
+        location.href = '/r/' + encodeURIComponent(id) + '/';
+      } finally {
+        if (btn && !err.textContent) return;
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = 'Open Device Workspace';
+        }
+      }
     });
   """
 _ROOT_SCRIPT_HASH = base64.b64encode(
@@ -664,29 +703,45 @@ class RelayServer:
 
     async def handle_root(self, request: web.Request) -> web.Response:
         html = f"""<!doctype html>
-<html lang="en">
+<html lang="en" data-launch-state="animating">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <meta name="theme-color" content="#110F0D" />
   <title>NoBorders Relay</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23110F0D'/%3E%3Crect x='5' y='8' width='15' height='11' rx='2.2' fill='none' stroke='%23FFFFFF' stroke-width='2'/%3E%3Crect x='19' y='13' width='8' height='13' rx='2' fill='%237D4E2D' stroke='%23FFFFFF' stroke-width='1.8'/%3E%3C/svg%3E" />
   <style>
     :root {{ color-scheme: light; }}
+    * {{ box-sizing: border-box; }}
     body {{ margin:0; font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
-      background:#F8F5F0; color:#14110E; display:grid; place-items:center; min-height:100vh; padding:20px; }}
+      background:#F8F5F0; color:#14110E; display:grid; place-items:center; min-height:100vh; min-height:100dvh; padding:20px; }}
     .card {{ width:100%; max-width:420px; background:#FFFFFF; border:1px solid #E4DDD3;
-      border-radius:16px; padding:26px; box-shadow:0 18px 48px rgba(17,15,13,.08); }}
-    .brand {{ display:inline-block; font-size:11px; font-weight:700; letter-spacing:.08em; text-transform:uppercase;
-      color:#7D4E2D; background:rgba(125,78,45,.1); border-radius:999px; padding:4px 10px; margin-bottom:10px; }}
+      border-radius:16px; padding:26px; box-shadow:0 18px 48px rgba(17,15,13,.08);
+      animation: nbRelayCardIn 420ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }}
+    .brand {{ display:inline-flex; align-items:center; gap:6px; font-size:11px; font-weight:700; letter-spacing:.08em; text-transform:uppercase;
+      color:#7D4E2D; background:rgba(125,78,45,.1); border-radius:999px; padding:4px 10px; margin-bottom:10px;
+      animation: nbRelayBadgeIn 420ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }}
     h1 {{ margin:0 0 8px; font-size:21px; color:#110F0D; }}
     p {{ margin:0 0 18px; color:#6F6256; font-size:14px; line-height:1.5; }}
     label {{ display:block; font-size:12px; font-weight:600; color:#6F6256; margin-bottom:6px; }}
-    input {{ width:100%; box-sizing:border-box; padding:11px 12px; border-radius:10px;
-      border:1px solid #CFC4B4; background:#F8F5F0; color:#14110E; font-size:15px; margin-bottom:14px; }}
+    input {{ width:100%; padding:11px 12px; border-radius:10px;
+      border:1px solid #CFC4B4; background:#F8F5F0; color:#14110E; font-size:16px; margin-bottom:14px; }}
     input:focus {{ outline:none; border-color:#7D4E2D; background:#FFFFFF; }}
     button {{ width:100%; padding:12px; border:0; border-radius:10px; background:#110F0D;
       color:#FFFFFF; font-weight:700; font-size:15px; cursor:pointer; }}
     button:hover {{ background:#7D4E2D; }}
     .err {{ color:#9B2C2C; font-size:13px; margin-top:10px; min-height:18px; }}
+    @keyframes nbRelayCardIn {{
+      from {{ opacity: 0; transform: translateY(12px) scale(0.98); }}
+      to {{ opacity: 1; transform: translateY(0) scale(1); }}
+    }}
+    @keyframes nbRelayBadgeIn {{
+      from {{ opacity: 0; transform: translateY(4px); }}
+      to {{ opacity: 1; transform: translateY(0); }}
+    }}
+    @media (prefers-reduced-motion: reduce) {{
+      .card, .brand {{ animation: none !important; opacity: 1 !important; transform: none !important; }}
+    }}
   </style>
 </head>
 <body>

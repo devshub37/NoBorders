@@ -9,6 +9,7 @@ import {
   fileUrl,
   formatBytes,
   guessMimeByName,
+  hooks,
   hostLabel,
   markFreqInstant,
   state,
@@ -94,6 +95,35 @@ export function syncMediaDrawerFromFolder(side = activeFolderSide()) {
   }
 }
 
+function syncMediaDrawerViewportLayout() {
+  const panel = $('mediaPlayerPanel');
+  if (!panel) return;
+  const isMobileViewport = window.matchMedia && window.matchMedia('(max-width: 900px)').matches;
+  if (drawerOpen && isMobileViewport) {
+    ['paneMac', 'panePhone', 'paneShare', 'clipboardPanel'].forEach((id) => {
+      const el = $(id);
+      if (el) el.classList.remove('active-mobile');
+    });
+    panel.classList.add('active-mobile');
+  } else {
+    panel.classList.remove('active-mobile');
+    if (state.token) {
+      const tab = state.mobileTab || (state.role === 'peer' ? 'mac' : 'phone');
+      const tabPaneMap = {
+        mac: 'paneMac',
+        phone: 'panePhone',
+        share: 'paneShare',
+        clipboard: 'clipboardPanel',
+      };
+      const targetId = tabPaneMap[tab] || (state.role === 'peer' ? 'paneMac' : 'panePhone');
+      Object.entries(tabPaneMap).forEach(([k, id]) => {
+        const el = $(id);
+        if (el) el.classList.toggle('active-mobile', id === targetId);
+      });
+    }
+  }
+}
+
 export function setMediaDrawerOpen(open) {
   drawerOpen = Boolean(open);
   const ws = $('workspace');
@@ -116,6 +146,7 @@ export function setMediaDrawerOpen(open) {
       renderDrawerQueue();
     }
   }
+  syncMediaDrawerViewportLayout();
 }
 
 export function isMediaDrawerOpen() {
@@ -145,6 +176,10 @@ export function bindMediaDrawerEvents() {
   const openBtn = $('btnOpenMediaPlayer');
   if (openBtn) {
     openBtn.onclick = () => {
+      if (!state.token) {
+        if (hooks.showPairModal) hooks.showPairModal(false, openBtn);
+        return;
+      }
       markFreqInstant('toggle_player', 2);
       setMediaDrawerOpen(!drawerOpen);
     };
@@ -170,5 +205,15 @@ export function bindMediaDrawerEvents() {
         setMediaDrawerOpen(false);
       }
     });
+  }
+  if (window.matchMedia) {
+    const mq = window.matchMedia('(max-width: 900px)');
+    const onMqChange = () => {
+      if (drawerOpen || $('mediaPlayerPanel')?.classList.contains('active-mobile')) {
+        syncMediaDrawerViewportLayout();
+      }
+    };
+    if (mq.addEventListener) mq.addEventListener('change', onMqChange);
+    else if (mq.addListener) mq.addListener(onMqChange);
   }
 }

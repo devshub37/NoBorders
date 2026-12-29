@@ -6,6 +6,7 @@ import {
   base64ToBytes,
   escapeHtml,
   formatTime,
+  hooks,
   hostLabel,
   markFreqInstant,
   pulseConfirmButton,
@@ -131,6 +132,10 @@ export async function copyTextToDevice(text, triggerBtn = null) {
 
 export function bindClipboardEvents() {
   $('btnOpenClipboard').onclick = () => {
+    if (!state.token) {
+      if (hooks.showPairModal) hooks.showPairModal(false, $('btnOpenClipboard'));
+      return;
+    }
     markFreqInstant('toggle_clipboard', 2);
     state.clipboardOpen = !state.clipboardOpen;
     if (state.clipboardOpen) $('workspace').classList.remove('with-player');

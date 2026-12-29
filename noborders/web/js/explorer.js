@@ -3,6 +3,7 @@
 import {
   $,
   API_BASE,
+  IS_ANDROID_UA,
   announceStatus,
   api,
   apiFetch,
@@ -385,6 +386,42 @@ export function renderEmptyPhoneState() {
   if (moreBtn) moreBtn.onclick = () => hooks.showPairModal && hooks.showPairModal(true, moreBtn);
 }
 
+export function renderUnpairedState() {
+  const pane = $('paneMac');
+  if (pane) pane.classList.add('is-empty');
+  const crumb = $('crumbMac');
+  if (crumb) crumb.innerHTML = '';
+  const list = $('listMac');
+  if (!list) return;
+  list.removeAttribute('aria-busy');
+  list.classList.remove('is-grid', 'has-selection');
+  const hostTitle = state.macName || hostLabel() || 'Device';
+  const showApk = Boolean(state.apkAvailable && (IS_ANDROID_UA || state.wantsGetApp));
+  const apkHtml = showApk
+    ? `<a class="btn btn-sm" id="btnUnpairedDownloadApk" href="${escapeHtml(API_BASE)}/download/NoBorders.apk" download="NoBorders.apk">Download Android APK</a>`
+    : '';
+  list.innerHTML = `
+    <div class="onboard-card unpaired-card">
+      <div class="pane-icon" style="width:48px;height:48px;border-radius:14px;" aria-hidden="true">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="2" y="4" width="14" height="10" rx="2" stroke="#FFFFFF" />
+          <path d="M6 18h6" stroke="#C69A72" />
+          <rect x="15" y="9" width="7" height="12" rx="1.8" fill="#8B5A34" stroke="#FFFFFF" stroke-width="1.7" />
+        </svg>
+      </div>
+      <div>
+        <h3>Connect to ${escapeHtml(hostTitle)}</h3>
+        <p>Enter the 6-digit PIN shown on your computer or scan its QR code to browse files and sync clipboard.</p>
+      </div>
+      <div class="onboard-actions">
+        <button class="btn btn-brown" id="btnUnpairedConnect" type="button">Connect / Enter 6-Digit PIN</button>
+        ${apkHtml}
+      </div>
+    </div>`;
+  const btn = document.getElementById('btnUnpairedConnect');
+  if (btn) btn.onclick = () => hooks.showPairModal && hooks.showPairModal(false, btn);
+}
+
 export async function loadPane(side, vpath, opts = {}) {
   closeAllMenus();
   const restoreScroll = Boolean(opts.restoreScroll);
@@ -395,6 +432,10 @@ export async function loadPane(side, vpath, opts = {}) {
   if (side === 'phone' && !state.selectedPeerId) {
     renderEmptyPhoneState();
     return;
+  }
+  if (side === 'mac') {
+    const pane = $('paneMac');
+    if (pane) pane.classList.remove('is-empty');
   }
   if (side === 'phone') setPhonePaneEmpty(false);
   const pState = state.panes[side];

@@ -18,6 +18,7 @@ import { bindExplorerEvents, closeAllMenus, closePreviewModal, loadPane, saveEdi
 import { bindMediaDrawerEvents } from './js/media-drawer.js';
 import {
   bindPairingEvents,
+  enterUnpairedState,
   hidePairModal,
   initAuth,
   loadNetworkInfo,
@@ -27,21 +28,63 @@ import {
 } from './js/pairing.js';
 import { bindSettingsEvents, renderRecentChips, updateSettingsSummaries } from './js/settings.js';
 
+function initLaunchAnimation() {
+  const rootEl = document.documentElement;
+  const overlay = $('nbLaunchOverlay');
+  let completed = false;
+  let timerId = null;
+
+  const completeLaunch = () => {
+    if (completed) return;
+    completed = true;
+    if (timerId) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
+    rootEl.setAttribute('data-launch-state', 'complete');
+    if (overlay) {
+      overlay.classList.add('is-complete');
+      overlay.setAttribute('aria-hidden', 'true');
+    }
+  };
+
+  hooks.completeLaunch = completeLaunch;
+
+  if (prefersReducedMotion() || document.body.classList.contains('nb-modal-open')) {
+    completeLaunch();
+    return;
+  }
+
+  if (overlay) {
+    overlay.addEventListener('animationend', (e) => {
+      if (e.target === overlay) completeLaunch();
+    });
+  }
+  timerId = setTimeout(completeLaunch, 750);
+  ['pointerdown', 'click', 'keydown'].forEach((evt) => {
+    document.addEventListener(evt, completeLaunch, { once: true, passive: true });
+  });
+}
+
 function applyWorkspaceRole() {
+  const isUnpaired = !state.token;
   const isPeer = state.role === 'peer';
   const ws = $('workspace');
   if (ws) {
-    ws.classList.toggle('role-peer', isPeer);
-    ws.classList.toggle('role-admin', !isPeer);
+    ws.classList.toggle('role-unpaired', isUnpaired);
+    ws.classList.toggle('role-peer', !isUnpaired && isPeer);
+    ws.classList.toggle('role-admin', !isUnpaired && !isPeer);
   }
   const macTab = document.querySelector('.m-tab[data-tab="mac"]');
   const phoneTab = document.querySelector('.m-tab[data-tab="phone"]');
   const shareTab = document.querySelector('.m-tab[data-tab="share"]');
-  if (macTab) macTab.classList.toggle('hidden', !isPeer);
-  if (shareTab) shareTab.classList.toggle('hidden', !isPeer);
-  if (phoneTab) phoneTab.classList.toggle('hidden', isPeer);
+  const clipTab = document.querySelector('.m-tab[data-tab="clipboard"]');
+  if (macTab) macTab.classList.toggle('hidden', !isUnpaired && !isPeer);
+  if (shareTab) shareTab.classList.toggle('hidden', isUnpaired || !isPeer);
+  if (clipTab) clipTab.classList.toggle('hidden', isUnpaired);
+  if (phoneTab) phoneTab.classList.toggle('hidden', isUnpaired || isPeer);
 
-  const defaultTab = isPeer ? 'mac' : 'phone';
+  const defaultTab = isUnpaired || isPeer ? 'mac' : 'phone';
   const targetBtn = document.querySelector(`.m-tab[data-tab="${defaultTab}"]`);
   if (targetBtn) {
     state.mobileTab = defaultTab;
@@ -55,6 +98,7 @@ function applyWorkspaceRole() {
     $('panePhone').classList.toggle('active-mobile', defaultTab === 'phone');
     $('paneShare').classList.toggle('active-mobile', defaultTab === 'share');
     $('clipboardPanel').classList.toggle('active-mobile', defaultTab === 'clipboard');
+    if ($('mediaPlayerPanel')) $('mediaPlayerPanel').classList.remove('active-mobile');
     requestAnimationFrame(() => updateMobileTabIndicator(targetBtn, true));
   }
 }
@@ -157,6 +201,7 @@ function bindShellEvents() {
       $('panePhone').classList.toggle('active-mobile', tab === 'phone');
       $('paneShare').classList.toggle('active-mobile', tab === 'share');
       $('clipboardPanel').classList.toggle('active-mobile', tab === 'clipboard');
+      if ($('mediaPlayerPanel')) $('mediaPlayerPanel').classList.remove('active-mobile');
       if (tab === 'clipboard') $('clipBadge').classList.add('hidden');
     };
   });
@@ -214,13 +259,19 @@ function bindShellEvents() {
   if (shareScroll) attachRubberBand(shareScroll);
 }
 
-hooks.onAuthRequired = () => showPairModal(false);
+hooks.onAuthRequired = () => {
+  enterUnpairedState();
+  showPairModal(false);
+};
 hooks.showPairModal = (isPairedView, triggerEl) => showPairModal(isPairedView, triggerEl);
 hooks.refreshPeers = () => refreshPeers();
 hooks.loadNetworkInfo = () => loadNetworkInfo();
 hooks.updateSettingsSummaries = () => updateSettingsSummaries();
 hooks.onRecentUpdated = () => renderRecentChips();
+hooks.applyWorkspaceRole = () => applyWorkspaceRole();
+hooks.enterUnpairedState = () => enterUnpairedState();
 
+initLaunchAnimation();
 bindShellEvents();
 bindPairingEvents(onAuthenticated);
 bindExplorerEvents();

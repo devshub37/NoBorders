@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-launch-state="animating">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
@@ -14,6 +14,19 @@
   <link rel="stylesheet" href="static/player.css" />
 </head>
 <body>
+  <div id="nbLaunchOverlay" class="nb-launch-overlay" aria-hidden="true">
+    <div class="nb-launch-inner">
+      <div class="nb-launch-emblem">
+        <span class="nb-launch-ring" aria-hidden="true"></span>
+        <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="2" y="4" width="14" height="10" rx="2" stroke="#FFFFFF" />
+          <path d="M6 18h6" stroke="#C69A72" />
+          <rect x="15" y="9" width="7" height="12" rx="1.8" fill="#8B5A34" stroke="#FFFFFF" stroke-width="1.7" />
+        </svg>
+      </div>
+      <div class="nb-launch-wordmark">NoBorders</div>
+    </div>
+  </div>
   <div id="app" class="app-shell">
     <!-- Top Header -->
     <header class="topbar">

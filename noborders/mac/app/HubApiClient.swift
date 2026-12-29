@@ -94,12 +94,12 @@ final class HubApiClient {
     private var wsReconnectTask: Task<Void, Never>? = nil
 
     static var currentAppVersion: String {
-        let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.6.3"
+        let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.6.4"
         let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleaned.hasPrefix("v") || cleaned.hasPrefix("V") {
             return String(cleaned.dropFirst())
         }
-        return cleaned.isEmpty ? "0.6.3" : cleaned
+        return cleaned.isEmpty ? "0.6.4" : cleaned
     }
 
     init(port: Int) {

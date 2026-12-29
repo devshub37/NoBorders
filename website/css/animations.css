@@ -1,4 +1,151 @@
 /* =========================================================
+   R3: OPENING LANDING DRAFTING VEIL & EMBLEM SWEEP
+   ========================================================= */
+.site-launch-veil {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  pointer-events: none !important;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  background:
+    radial-gradient(circle at 50% 45%, rgba(34, 20, 9, 0.72) 0%, rgba(17, 15, 13, 0.9) 74%);
+  opacity: 0;
+}
+
+html[data-launch-state="animating"] .site-launch-veil {
+  animation: siteLaunchVeilOut 600ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+html[data-launch-state="complete"] .site-launch-veil,
+.site-launch-veil[hidden] {
+  display: none !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+.site-launch-sweep {
+  position: absolute;
+  inset: -15% -40%;
+  pointer-events: none !important;
+  background: linear-gradient(
+    112deg,
+    transparent 24%,
+    rgba(198, 154, 114, 0.16) 46%,
+    rgba(248, 245, 240, 0.24) 50%,
+    rgba(198, 154, 114, 0.14) 54%,
+    transparent 76%
+  );
+  transform: translate3d(-45%, 0, 0);
+}
+
+html[data-launch-state="animating"] .site-launch-sweep {
+  animation: siteLaunchSweep 560ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.site-launch-frame {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  pointer-events: none !important;
+}
+
+.site-launch-rule {
+  position: absolute;
+  pointer-events: none !important;
+  background: linear-gradient(90deg, transparent, rgba(198, 154, 114, 0.55), rgba(248, 245, 240, 0.72), rgba(198, 154, 114, 0.55), transparent);
+}
+
+.site-launch-rule-h {
+  left: 0;
+  right: 0;
+  top: 41.5%;
+  height: 1px;
+  transform: scaleX(0);
+}
+
+.site-launch-rule-v {
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  background: linear-gradient(180deg, transparent, rgba(198, 154, 114, 0.5), rgba(248, 245, 240, 0.65), rgba(198, 154, 114, 0.5), transparent);
+  transform: scaleY(0);
+}
+
+html[data-launch-state="animating"] .site-launch-rule-h {
+  animation: siteLaunchRuleX 440ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+html[data-launch-state="animating"] .site-launch-rule-v {
+  animation: siteLaunchRuleY 440ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.site-launch-emblem {
+  position: relative;
+  z-index: 2;
+  width: 88px;
+  height: 88px;
+  border-radius: 26px;
+  display: grid;
+  place-items: center;
+  background: rgba(17, 15, 13, 0.92);
+  border: 1.5px solid rgba(198, 154, 114, 0.58);
+  box-shadow: 0 0 0 1px rgba(248, 245, 240, 0.14), 0 22px 54px rgba(17, 15, 13, 0.65);
+  pointer-events: none !important;
+  transform: scale(0.86);
+  opacity: 0;
+}
+
+html[data-launch-state="animating"] .site-launch-emblem {
+  animation: siteLaunchEmblem 560ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes siteLaunchVeilOut {
+  0% { opacity: 1; }
+  58% { opacity: 0.92; }
+  100% { opacity: 0; }
+}
+
+@keyframes siteLaunchSweep {
+  0% { transform: translate3d(-45%, 0, 0); opacity: 0.2; }
+  45% { opacity: 1; }
+  100% { transform: translate3d(45%, 0, 0); opacity: 0; }
+}
+
+@keyframes siteLaunchRuleX {
+  0% { transform: scaleX(0); opacity: 0.9; }
+  65% { transform: scaleX(1); opacity: 0.85; }
+  100% { transform: scaleX(1); opacity: 0; }
+}
+
+@keyframes siteLaunchRuleY {
+  0% { transform: scaleY(0); opacity: 0.85; }
+  65% { transform: scaleY(1); opacity: 0.75; }
+  100% { transform: scaleY(1); opacity: 0; }
+}
+
+@keyframes siteLaunchEmblem {
+  0% { opacity: 0; transform: scale(0.84); }
+  32% { opacity: 1; transform: scale(1.04); }
+  66% { opacity: 1; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1.06); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .site-launch-veil,
+  #siteLaunchVeil {
+    display: none !important;
+    opacity: 0 !important;
+    pointer-events: none !important;
+    animation: none !important;
+  }
+}
+
+/* =========================================================
    INTERACTION, CHARACTER & SECTION KEYFRAME ANIMATIONS
    ========================================================= */
 

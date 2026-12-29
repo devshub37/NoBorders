@@ -803,10 +803,9 @@ async function _openPhonePeerBridge() {
         }
         if (msg.type === 'notify' && msg.method === 'peer.unlinked') {
           toast('Device unlinked');
-          state.token = null;
-          state.role = null;
           localStorage.removeItem(storageKey('session'));
           ws.close();
+          if (hooks.enterUnpairedState) hooks.enterUnpairedState();
           if (hooks.showPairModal) hooks.showPairModal(false);
           return;
         }

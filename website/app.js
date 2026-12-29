@@ -1,6 +1,81 @@
 (() => {
   const root = document.documentElement;
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const launchVeil = document.getElementById('siteLaunchVeil');
+  let launchCompleted = false;
+  let launchTimer = null;
+  let teardownLaunchListeners = null;
+
+  function completeLaunch() {
+    if (launchCompleted) return;
+    launchCompleted = true;
+    if (launchTimer !== null) {
+      clearTimeout(launchTimer);
+      launchTimer = null;
+    }
+    if (teardownLaunchListeners) {
+      teardownLaunchListeners();
+      teardownLaunchListeners = null;
+    }
+    root.setAttribute('data-launch-state', 'complete');
+    if (launchVeil) {
+      launchVeil.hidden = true;
+    }
+  }
+
+  function initLaunchSequence() {
+    const startScrollY = window.scrollY || window.pageYOffset || 0;
+    const hasHash = Boolean(window.location && window.location.hash && window.location.hash.length > 1);
+    if (reducedMotion || startScrollY > 2 || hasHash || !launchVeil) {
+      completeLaunch();
+      return;
+    }
+
+    const nowMs = (window.performance && window.performance.now) ? window.performance.now() : Date.now();
+    const startMs = typeof window.__nbLaunchStart === 'number' ? window.__nbLaunchStart : nowMs;
+    const elapsedMs = Math.max(0, nowMs - startMs);
+    if (elapsedMs >= 680) {
+      completeLaunch();
+      return;
+    }
+
+    root.setAttribute('data-launch-state', 'animating');
+    launchVeil.hidden = false;
+
+    const onAnimationEnd = (event) => {
+      if (event.target === launchVeil && event.animationName === 'siteLaunchVeilOut') {
+        completeLaunch();
+      }
+    };
+    const onScrollSnap = () => {
+      if ((window.scrollY || window.pageYOffset || 0) > 2) {
+        completeLaunch();
+      }
+    };
+    const onInputSnap = () => completeLaunch();
+
+    teardownLaunchListeners = () => {
+      launchVeil.removeEventListener('animationend', onAnimationEnd);
+      window.removeEventListener('scroll', onScrollSnap);
+      window.removeEventListener('wheel', onInputSnap);
+      window.removeEventListener('touchstart', onInputSnap);
+      window.removeEventListener('pointerdown', onInputSnap);
+      window.removeEventListener('keydown', onInputSnap);
+    };
+
+    launchVeil.addEventListener('animationend', onAnimationEnd);
+    window.addEventListener('scroll', onScrollSnap, { passive: true });
+    window.addEventListener('wheel', onInputSnap, { passive: true });
+    window.addEventListener('touchstart', onInputSnap, { passive: true });
+    window.addEventListener('pointerdown', onInputSnap, { passive: true });
+    window.addEventListener('keydown', onInputSnap, { passive: true });
+
+    // Bounded fallback (<= 850ms from launch start) so completion never stalls in background tabs
+    const remainingFallbackMs = Math.max(50, Math.round(760 - elapsedMs));
+    launchTimer = setTimeout(completeLaunch, remainingFallbackMs);
+  }
+
+  initLaunchSequence();
 
   const navPill = document.getElementById('navPill');
   const menuOpenBtn = document.getElementById('menuOpenBtn');

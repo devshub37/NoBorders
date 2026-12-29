@@ -28,13 +28,53 @@ async function ensureHubToken() {
         return hubToken;
       }
     }
-    const r = await fetch(apiBase + '/api/local/bootstrap');
-    if (r.ok) {
-      const j = await r.json();
-      hubToken = j.token || '';
+    const isLoopback = location.hostname === '127.0.0.1' || location.hostname === 'localhost';
+    if (!apiBase && isLoopback) {
+      const r = await fetch('/api/local/bootstrap');
+      if (r.ok) {
+        const j = await r.json();
+        hubToken = j.token || '';
+      }
     }
   } catch (_) {}
   return hubToken;
+}
+
+function initPlayerLaunchAnimation() {
+  const rootEl = document.documentElement;
+  const overlay = document.getElementById('nbpLaunchOverlay');
+  let completed = false;
+  let timerId = null;
+
+  const completeLaunch = () => {
+    if (completed) return;
+    completed = true;
+    if (timerId) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
+    rootEl.setAttribute('data-launch-state', 'complete');
+    if (overlay) {
+      overlay.classList.add('is-complete');
+      overlay.setAttribute('aria-hidden', 'true');
+    }
+  };
+
+  const reduced = Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  if (reduced) {
+    completeLaunch();
+    return;
+  }
+
+  if (overlay) {
+    overlay.addEventListener('animationend', (e) => {
+      if (e.target === overlay) completeLaunch();
+    });
+  }
+  timerId = setTimeout(completeLaunch, 620);
+  ['pointerdown', 'click', 'keydown'].forEach((evt) => {
+    document.addEventListener(evt, completeLaunch, { once: true, passive: true });
+  });
 }
 
 async function mintMediaToken(apiBase, token, side, peerId, vpath) {
@@ -166,6 +206,8 @@ async function browseLibrary(drawerEl, onPickQueue) {
 
   await loadDir(initialPath);
 }
+
+initPlayerLaunchAnimation();
 
 const inst = NoBordersPlayer.mount(document.getElementById('playerMount'), {
   standalone: true,

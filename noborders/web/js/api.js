@@ -61,6 +61,9 @@ export const hooks = {
   loadNetworkInfo: null,
   updateSettingsSummaries: null,
   onRecentUpdated: null,
+  applyWorkspaceRole: null,
+  enterUnpairedState: null,
+  completeLaunch: null,
 };
 
 export const $ = (id) => document.getElementById(id);
@@ -401,6 +404,9 @@ export function syncModalFocus() {
     return el && !el.classList.contains('hidden');
   });
   document.body.classList.toggle('nb-modal-open', anyOpen);
+  if (anyOpen && hooks.completeLaunch) {
+    hooks.completeLaunch();
+  }
 }
 
 export function openModalFrom(overlayId, triggerEl, freqKey) {
@@ -414,10 +420,16 @@ export function openModalFrom(overlayId, triggerEl, freqKey) {
   const tr = triggerEl.getBoundingClientRect();
   const mr = modal.getBoundingClientRect();
   if (!tr.width || !mr.width) return;
-  const dx = tr.left + tr.width / 2 - (mr.left + mr.width / 2);
-  const dy = tr.top + tr.height / 2 - (mr.top + mr.height / 2);
   const sx = Math.max(0.24, Math.min(0.95, tr.width / mr.width));
   const sy = Math.max(0.18, Math.min(0.95, tr.height / mr.height));
+  const mcx = mr.left + mr.width / 2;
+  const halfW = (mr.width * sx) / 2;
+  const minTcx = halfW + 8;
+  const maxTcx = Math.max(minTcx, window.innerWidth - 8 - halfW);
+  const rawTcx = tr.left + tr.width / 2;
+  const clampedTcx = Math.max(minTcx, Math.min(maxTcx, rawTcx));
+  const dx = clampedTcx - mcx;
+  const dy = tr.top + tr.height / 2 - (mr.top + mr.height / 2);
   modal.style.transition = 'none';
   modal.style.opacity = '0.78';
   modal.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(${sx}, ${sy})`;

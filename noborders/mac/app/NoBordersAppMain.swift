@@ -1,5 +1,7 @@
 import AppKit
 import Combine
+import Darwin
+import Foundation
 import SwiftUI
 import UserNotifications
 
@@ -355,11 +357,178 @@ final class NoBordersAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
 enum NoBordersLauncher {
     @MainActor
     static func main() {
-        let args = CommandLine.arguments
+        let args = Array(CommandLine.arguments.dropFirst())
+        if let smokeMode = parseSmokeMode(args: args) {
+            runSmokeTest(outputPath: smokeMode.outputPath)
+        }
+
         let startBg = args.contains("--background")
         let app = NSApplication.shared
         let delegate = NoBordersAppDelegate(startInBackground: startBg)
         app.delegate = delegate
         app.run()
+    }
+
+    private struct SmokeModeRequest {
+        let outputPath: String?
+    }
+
+    private static func writeStderr(_ message: String) {
+        let line = message.hasSuffix("\n") ? message : "\(message)\n"
+        FileHandle.standardError.write(Data(line.utf8))
+    }
+
+    private static func failSmoke(_ message: String) -> Never {
+        writeStderr("ERROR: \(message)")
+        Darwin.exit(1)
+    }
+
+    private static func parseSmokeMode(args: [String]) -> SmokeModeRequest? {
+        var idx = 0
+        var hasSmokeTest = false
+        var smokeOutPath: String? = nil
+
+        while idx < args.count {
+            let arg = args[idx]
+            if arg == "--smoke-out" {
+                guard idx + 1 < args.count else {
+                    failSmoke("--smoke-out requires a file path argument")
+                }
+                let next = args[idx + 1].trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !next.isEmpty, !next.hasPrefix("--") else {
+                    failSmoke("--smoke-out requires a non-empty file path argument")
+                }
+                smokeOutPath = args[idx + 1]
+                idx += 2
+                continue
+            }
+            if arg.hasPrefix("--smoke-out=") {
+                let value = String(arg.dropFirst("--smoke-out=".count))
+                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else {
+                    failSmoke("--smoke-out requires a non-empty file path argument")
+                }
+                smokeOutPath = value
+                idx += 1
+                continue
+            }
+            if arg == "--smoke-test" {
+                hasSmokeTest = true
+            }
+            idx += 1
+        }
+
+        if let smokeOutPath {
+            return SmokeModeRequest(outputPath: smokeOutPath)
+        }
+        if hasSmokeTest {
+            return SmokeModeRequest(outputPath: nil)
+        }
+        return nil
+    }
+
+    @MainActor
+    private static func runSmokeTest(outputPath: String?) -> Never {
+        do {
+            let emptyDefaults = try JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8))
+            guard emptyDefaults.autoMountFinder == true, emptyDefaults.allowPermanentDelete == false else {
+                failSmoke("AppSettings default decode validation failed")
+            }
+
+            var custom = AppSettings()
+            custom.relayUrl = "https://relay.example.com"
+            custom.publicRelayUrl = "https://public.example.com"
+            custom.deviceName = "Test Mac"
+            custom.autoMountFinder = false
+            custom.allowPermanentDelete = true
+            custom.customRoots = [SavedRoot(id: "r1", name: "Projects", path: "/Users/test/Projects")]
+            custom.recentlyUsedOptions = ["play"]
+            let encoded = try JSONEncoder().encode(custom)
+            let decoded = try JSONDecoder().decode(AppSettings.self, from: encoded)
+            guard decoded == custom else {
+                failSmoke("AppSettings JSON roundtrip validation failed")
+            }
+
+            let defaultPolicy = DeviceAccessPolicy.from(dict: nil)
+            let emptyPolicy = DeviceAccessPolicy.from(dict: [:])
+            let nestedPolicy = DeviceAccessPolicy.from(dict: [
+                "readonly": false,
+                "access_policy": ["readonly": true],
+            ])
+            guard defaultPolicy.readonly, emptyPolicy.readonly, nestedPolicy.readonly else {
+                failSmoke("DeviceAccessPolicy readonly default validation failed")
+            }
+            let toggled = defaultPolicy.toggle(
+                vpath: "docs/private",
+                isRoot: false,
+                allRootIds: ["docs"],
+                currentlyAllowed: true
+            )
+            guard defaultPolicy.isPathAllowed("docs/private/file.txt"),
+                  !toggled.isPathAllowed("docs/private/file.txt") else {
+                failSmoke("DeviceAccessPolicy path enforcement validation failed")
+            }
+
+            _ = try HubApiClient.validateUpdateURL("https://example.com/release.json")
+            _ = try HubApiClient.validateUpdateURL("http://127.0.0.1:8765/release.json")
+            var rejectedInsecure = false
+            do {
+                _ = try HubApiClient.validateUpdateURL("http://example.com/release.json")
+            } catch {
+                rejectedInsecure = true
+            }
+            var rejectedMalformed = false
+            do {
+                _ = try HubApiClient.validateUpdateURL("not a url")
+            } catch {
+                rejectedMalformed = true
+            }
+            guard rejectedInsecure,
+                  rejectedMalformed,
+                  HubApiClient.isNewerVersion(current: "0.6.3", candidate: "0.6.4"),
+                  !HubApiClient.isNewerVersion(current: "0.6.3", candidate: "0.6.3") else {
+                failSmoke("HubApiClient update URL / version guard validation failed")
+            }
+
+            guard NBMediaPlayerCore.isVideoFile("sample.mkv"),
+                  NBMediaPlayerCore.isAudioFile("track.flac"),
+                  NBMediaPlayerCore.isMediaFile("clip.mp4"),
+                  !NBMediaPlayerCore.isMediaFile("notes.txt"),
+                  NBMediaPlayerCore.isSubtitleFile("subtitles.srt"),
+                  NBMediaPlayerCore.isSubtitleFile("subtitles.vtt"),
+                  NBMediaPlayerCore.millisToString(65_000) == "01:05",
+                  abs(NBMediaPlayerCore.speedProgressToRate(100) - 1.0) < 0.001 else {
+                failSmoke("NBMediaPlayerCore validation failed")
+            }
+
+            let payload: [String: Any] = [
+                "ok": true,
+                "version": HubApiClient.currentAppVersion,
+                "settings_roundtrip": true,
+                "access_policy_default_readonly": true,
+                "update_url_guard": true,
+                "media_core_ok": true,
+                "bundle_id": Bundle.main.bundleIdentifier ?? "",
+            ]
+            let jsonData = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+            guard let jsonText = String(data: jsonData, encoding: .utf8) else {
+                failSmoke("Could not encode smoke test JSON as UTF-8")
+            }
+            let line = "OK \(jsonText)\n"
+
+            if let outputPath {
+                let outURL = URL(fileURLWithPath: outputPath)
+                let parentDir = outURL.deletingLastPathComponent()
+                if !parentDir.path.isEmpty {
+                    try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
+                }
+                try line.write(to: outURL, atomically: true, encoding: .utf8)
+            } else {
+                FileHandle.standardOutput.write(Data(line.utf8))
+            }
+            Darwin.exit(0)
+        } catch {
+            failSmoke(error.localizedDescription)
+        }
     }
 }

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-launch-state="animating">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
@@ -9,6 +9,17 @@
   <link rel="stylesheet" href="player.css" />
 </head>
 <body style="margin:0;background:#110F0D;overflow:hidden;">
+  <div id="nbpLaunchOverlay" class="nbp-launch-overlay" aria-hidden="true">
+    <div class="nbp-launch-inner">
+      <div class="nbp-launch-emblem">
+        <span class="nbp-launch-ring" aria-hidden="true"></span>
+        <svg width="32" height="32" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <polygon points="7 4 20 12 7 20 7 4" />
+        </svg>
+      </div>
+      <div class="nbp-launch-wordmark">NoBorders Player</div>
+    </div>
+  </div>
   <div id="playerMount"></div>
   <script type="module" src="js/player-standalone.js"></script>
 </body>
