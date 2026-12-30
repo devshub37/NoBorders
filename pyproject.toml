@@ -33,7 +33,7 @@ noborders-phone = "noborders.phone.agent:main"
 include = ["noborders*"]
 
 [tool.setuptools.package-data]
-noborders = ["web/*", "web/js/*", "web/downloads/*"]
+noborders = ["web/**/*"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

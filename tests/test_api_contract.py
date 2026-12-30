@@ -7,6 +7,7 @@ import importlib
 import io
 import mimetypes
 import tarfile
+import tomllib
 from pathlib import Path
 
 import aiohttp
@@ -382,3 +383,38 @@ async def test_setup_tarball_and_termux_script_contract(tmp_path: Path):
                 )
     finally:
         await hub.stop()
+
+
+def test_pyproject_package_data_covers_all_web_assets():
+    repo_root = Path(__file__).resolve().parent.parent
+    pyproject = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
+    patterns = pyproject["tool"]["setuptools"]["package-data"]["noborders"]
+    assert patterns
+
+    pkg_dir = repo_root / "noborders"
+    covered = {
+        p.relative_to(pkg_dir).as_posix()
+        for pattern in patterns
+        for p in pkg_dir.glob(pattern)
+        if p.is_file()
+    }
+
+    web_dir = pkg_dir / "web"
+    expected_web_files = {
+        p.relative_to(pkg_dir).as_posix()
+        for p in web_dir.rglob("*")
+        if p.is_file() and p.name != ".DS_Store" and p.suffix != ".pyc"
+    }
+    assert expected_web_files, "Expected web assets under noborders/web"
+    missing = sorted(expected_web_files - covered)
+    assert not missing, f"Web assets missing from [tool.setuptools.package-data].noborders: {missing}"
+
+    for required_asset in (
+        "web/app.js",
+        "web/player.js",
+        "web/js/player/player-utils.js",
+        "web/js/player/player-panels.js",
+        "web/js/player/player-audio-eq.js",
+    ):
+        assert (pkg_dir / required_asset).is_file(), f"Missing required asset {required_asset}"
+        assert required_asset in covered, f"Required asset not covered by package-data: {required_asset}"
