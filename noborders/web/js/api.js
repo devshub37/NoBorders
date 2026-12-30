@@ -38,7 +38,8 @@ export const state = {
   ws: null,
   peerWs: null,
   editorTarget: null,
-  mobileTab: 'mac',
+  mobileTab: 'share',
+  peerView: 'home',
   clipboardOpen: false,
   peerReadonly: true,
   defaultAccessPolicy: { readonly: true, allowed_roots: null, allowed_paths: null, denied_paths: [] },
@@ -64,6 +65,8 @@ export const hooks = {
   applyWorkspaceRole: null,
   enterUnpairedState: null,
   completeLaunch: null,
+  setPeerView: null,
+  updateConnectedHero: null,
 };
 
 export const $ = (id) => document.getElementById(id);
@@ -189,6 +192,7 @@ export function hostLabel() {
 
 export function applyHostLabels() {
   const label = hostLabel();
+  const displayName = state.macName || label;
   const paneTitle = $('hostPaneTitle');
   if (paneTitle) paneTitle.textContent = label;
   const copyBtn = $('phoneToMacCopy');
@@ -197,6 +201,12 @@ export function applyHostLabels() {
   if (moveBtn) moveBtn.textContent = `← Move to ${label}`;
   const shareTitle = $('shareToHostTitle');
   if (shareTitle) shareTitle.textContent = `Share to ${label}`;
+  const howTo = $('shareHowToLine');
+  if (howTo) howTo.textContent = `Tap Share Files — view on ${label} under Phone → Shared.`;
+  const connectedName = $('connectedHostName');
+  if (connectedName) connectedName.textContent = displayName;
+  const viewBtnLbl = $('btnViewHostStorageLabel');
+  if (viewBtnLbl) viewBtnLbl.textContent = `View ${label} Storage`;
   const fromPrefix = $('fromHostPrefix');
   if (fromPrefix) fromPrefix.textContent = `From ${label}`;
   const autoSync = $('autoSyncHostLabel');
@@ -994,6 +1004,8 @@ export function connectWebSocket(handlers = {}) {
         if (badge) badge.classList.remove('hidden');
       } else if (msg.event === 'transfer.progress' && msg.data && msg.data.done) {
         toast('Transferred: ' + String(msg.data.src || '').split('/').pop());
+      } else if (msg.event === 'web_ota.updated' && msg.data) {
+        if (handlers.onWebOtaUpdated) handlers.onWebOtaUpdated(msg.data);
       }
     } catch (_) {}
   };

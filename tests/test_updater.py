@@ -1057,3 +1057,167 @@ def test_bump_version_selective_apps_and_changed_mapping(tmp_path: Path):
     assert "v1.0.0" in (tmp_path / "website/index.html").read_text(encoding="utf-8")
     assert bv.main(["1.0.1", "--apps", "android", "--check", "--root", str(tmp_path)]) == 0
     assert bv.main(["1.0.0", "--apps", "ios,macos,python,website", "--check", "--root", str(tmp_path)]) == 0
+
+
+@pytest.mark.asyncio
+async def test_web_ota_bundle_build_apply_serve_security_and_reset(tmp_path: Path):
+    """End-to-end test for OTA web bundle packaging, SHA-256 verification, live serving, fallback, and reset."""
+    import shutil
+    import zipfile
+
+    from noborders.core.updater import build_web_bundle, resolve_active_web_dir
+    from noborders.hub.server import WEB_STATIC_DIR
+
+    # Copy real noborders/web/ into a temp bundle source and customize a marker
+    bundle_src = tmp_path / "web_src"
+    shutil.copytree(WEB_STATIC_DIR, bundle_src)
+    index_html = bundle_src / "index.html"
+    index_html.write_text(
+        index_html.read_text(encoding="utf-8").replace(
+            "<title>NoBorders — Cross-Device Files &amp; Clipboard</title>",
+            "<title>NoBorders OTA TEST BUILD</title>",
+        ),
+        encoding="utf-8",
+    )
+    app_js = bundle_src / "app.js"
+    app_js.write_text(
+        app_js.read_text(encoding="utf-8") + "\n// NB_OTA_MARKER_2026\n",
+        encoding="utf-8",
+    )
+    # Drop a fake .apk to confirm build_web_bundle excludes APKs
+    (bundle_src / "downloads").mkdir(exist_ok=True)
+    (bundle_src / "downloads" / "NoBorders.apk").write_bytes(b"FAKEAPK")
+
+    out_zip = tmp_path / "noborders-web-bundle.zip"
+    out_manifest = tmp_path / "noborders-web-manifest.json"
+    mock_app = web.Application()
+
+    async def _serve_manifest(_req: web.Request) -> web.Response:
+        return web.FileResponse(out_manifest)
+
+    async def _serve_zip(_req: web.Request) -> web.Response:
+        return web.FileResponse(out_zip)
+
+    mock_app.router.add_get("/noborders-web-manifest.json", _serve_manifest)
+    mock_app.router.add_get("/noborders-web-bundle.zip", _serve_zip)
+    mock_runner = web.AppRunner(mock_app)
+    await mock_runner.setup()
+    mock_site = web.TCPSite(mock_runner, "127.0.0.1", 0)
+    await mock_site.start()
+    mock_port = mock_site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+    mock_base = f"http://127.0.0.1:{mock_port}"
+
+    manifest = build_web_bundle(
+        bundle_src,
+        out_zip,
+        out_manifest,
+        version="2026.12.30-test1",
+        url=f"{mock_base}/noborders-web-bundle.zip",
+        min_hub_version=__version__,
+        base_hub_version=__version__,
+        notes="Unit test OTA bundle",
+    )
+    assert manifest["version"] == "2026.12.30-test1"
+    with zipfile.ZipFile(out_zip, "r") as zf:
+        names = zf.namelist()
+        assert "index.html" in names and "js/player/player-utils.js" in names
+        assert not any(n.endswith(".apk") for n in names)
+
+    state_dir = tmp_path / "hub_state"
+    hub = MacHubServer(
+        MacConfig(
+            state_dir=state_dir,
+            host="127.0.0.1",
+            port=0,
+            enable_tls=False,
+            enable_webdav=False,
+            enable_bonjour=False,
+            discovery_port=0,
+            web_ota_enabled=False,
+            web_ota_manifest_url=f"{mock_base}/noborders-web-manifest.json",
+            roots=[RootSpec(id="home", name="Home", path=tmp_path)],
+        )
+    )
+    await hub.start()
+    try:
+        base = f"http://127.0.0.1:{hub.bound_port}"
+        async with aiohttp.ClientSession() as session:
+            tok = (await (await session.get(f"{base}/api/local/bootstrap")).json())["token"]
+            hdrs = {"Authorization": f"Bearer {tok}"}
+
+            # Initial state serves bundled web UI
+            async with session.get(f"{base}/api/health") as r:
+                health = await r.json()
+                assert health["web_source"] == "bundled"
+
+            # Check detects update available
+            async with session.post(f"{base}/api/web-ota/check", headers=hdrs, json={}) as r:
+                assert r.status == 200
+                chk = await r.json()
+                assert chk["compatible"] is True
+                assert chk["update_available"] is True
+                assert chk["available"]["version"] == "2026.12.30-test1"
+
+            # Traversal static path (raw and percent-encoded) is rejected safely
+            async with session.get(f"{base}/static/../../etc/passwd") as r:
+                assert r.status in (400, 401, 403, 404)
+            async with session.get(f"{base}/static/%2e%2e/%2e%2e/etc/passwd") as r:
+                assert r.status in (400, 401, 403, 404)
+
+            # Peer role cannot trigger apply or reset
+            pin = hub.get_pairing_payload()["pin"]
+            async with session.post(
+                f"{base}/api/pair/complete",
+                json={"pin": pin, "device_id": "ota_peer_1", "device_name": "Phone", "platform": "android"},
+            ) as r:
+                peer_tok = (await r.json())["auth_token"]
+            async with session.post(f"{base}/api/web-ota/apply", headers={"Authorization": f"Bearer {peer_tok}"}) as r:
+                assert r.status == 403
+
+            # Apply OTA bundle atomically and verify live serving with no-cache
+            async with session.post(f"{base}/api/web-ota/apply", headers=hdrs, json={}) as r:
+                assert r.status == 200
+                applied = await r.json()
+                assert applied["active"]["source"] == "ota"
+                assert applied["active"]["version"] == "2026.12.30-test1"
+
+            async with session.get(f"{base}/") as r:
+                assert r.status == 200
+                assert r.headers.get("Cache-Control") == "no-cache"
+                assert "NoBorders OTA TEST BUILD" in await r.text()
+            async with session.get(f"{base}/static/app.js") as r:
+                assert r.status == 200
+                assert r.headers.get("Cache-Control") == "no-cache"
+                assert "NB_OTA_MARKER_2026" in await r.text()
+                assert "javascript" in r.headers.get("Content-Type", "").lower()
+
+            # Second check reports already up to date
+            async with session.post(f"{base}/api/web-ota/check", headers=hdrs, json={}) as r:
+                assert r.status == 200
+                chk2 = await r.json()
+                assert chk2["update_available"] is False
+
+            # Upgrading Hub strictly past base_hub_version automatically falls back to bundled
+            fb_dir, fb_meta = resolve_active_web_dir(state_dir, WEB_STATIC_DIR, hub_version="99.0.0")
+            assert fb_dir == WEB_STATIC_DIR
+            assert fb_meta["source"] == "bundled"
+
+            # Reset reverts immediately to bundled UI
+            async with session.post(f"{base}/api/web-ota/reset", headers=hdrs, json={}) as r:
+                assert r.status == 200
+                assert (await r.json())["active"]["source"] == "bundled"
+            async with session.get(f"{base}/") as r:
+                assert "NoBorders OTA TEST BUILD" not in await r.text()
+
+            # Tampered SHA-256 fails closed without activating
+            bad_manifest = json.loads(out_manifest.read_text(encoding="utf-8"))
+            bad_manifest["sha256"] = "f" * 64
+            out_manifest.write_text(json.dumps(bad_manifest), encoding="utf-8")
+            async with session.post(f"{base}/api/web-ota/apply", headers=hdrs, json={}) as r:
+                assert r.status == 400
+            async with session.get(f"{base}/api/web-ota/status", headers=hdrs) as r:
+                assert r.status == 200
+                assert (await r.json())["active"]["source"] == "bundled"
+    finally:
+        await hub.stop()
+        await mock_runner.cleanup()

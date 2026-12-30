@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import secrets
@@ -24,6 +25,10 @@ GITHUB_REPO = "devshub37/NoBorders"
 DEFAULT_MANIFEST_URL = (
     os.environ.get("NOBORDERS_UPDATE_MANIFEST_URL")
     or f"https://github.com/{GITHUB_REPO}/releases/latest/download/noborders-release.json"
+)
+DEFAULT_WEB_OTA_MANIFEST_URL = (
+    os.environ.get("NOBORDERS_WEB_OTA_MANIFEST_URL")
+    or f"https://github.com/{GITHUB_REPO}/releases/download/web-ota/noborders-web-manifest.json"
 )
 DEFAULT_RELEASES_API_URL = (
     os.environ.get("NOBORDERS_RELEASES_API_URL")
@@ -707,3 +712,378 @@ def build_release_manifests(
         ],
     }
     return release_manifest, altstore_source
+
+
+# ---------------------------------------------------------------------------
+# OTA Web Bundle Updater (noborders/web/ hot updates without app version bump)
+# ---------------------------------------------------------------------------
+
+WEB_OTA_REQUIRED_FILES: tuple[str, ...] = (
+    "index.html",
+    "app.js",
+    "app.css",
+    "player.html",
+    "js/api.js",
+)
+_WEB_BUNDLE_ID_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_WEB_OTA_MAX_BYTES = 32 * 1024 * 1024
+
+
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(262_144), b""):
+            h.update(chunk)
+    return h.hexdigest().lower()
+
+
+@dataclass
+class WebBundleInfo:
+    version: str
+    url: str
+    sha256: str
+    size: int = 0
+    min_hub_version: str = ""
+    base_hub_version: str = ""
+    published_at: str = ""
+    notes: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "version": self.version,
+            "url": self.url,
+            "sha256": self.sha256,
+            "size": self.size,
+            "min_hub_version": self.min_hub_version,
+            "base_hub_version": self.base_hub_version,
+            "published_at": self.published_at,
+            "notes": self.notes,
+        }
+
+
+def _safe_bundle_dir_name(version: str, sha256: str) -> str:
+    slug = _WEB_BUNDLE_ID_RE.sub("-", (version or "bundle").strip()).strip(".-")[:40] or "bundle"
+    return f"{slug}-{sha256[:12]}"
+
+
+def _web_ota_root(state_dir: Path) -> Path:
+    return state_dir.expanduser().resolve() / "web_ota"
+
+
+def _parse_web_bundle_manifest(data: dict[str, Any]) -> WebBundleInfo:
+    version = str(data.get("version") or "").strip().lstrip("vV")
+    url = str(data.get("url") or "").strip()
+    sha = str(data.get("sha256") or "").strip().lower()
+    if not version:
+        raise ValueError("Web OTA manifest missing version")
+    if not url:
+        raise ValueError("Web OTA manifest missing url")
+    if not re.fullmatch(r"[0-9a-f]{64}", sha):
+        raise ValueError("Web OTA manifest missing or invalid 64-hex sha256")
+    safe_url = validate_update_url(url)
+    min_hub = str(data.get("min_hub_version") or "").strip().lstrip("vV")
+    base_hub = str(data.get("base_hub_version") or "").strip().lstrip("vV")
+    return WebBundleInfo(
+        version=version,
+        url=safe_url,
+        sha256=sha,
+        size=int(data.get("size") or 0),
+        min_hub_version=min_hub,
+        base_hub_version=base_hub,
+        published_at=str(data.get("published_at") or ""),
+        notes=str(data.get("notes") or ""),
+    )
+
+
+def validate_web_bundle_dir(bundle_dir: Path) -> bool:
+    """Return True only when bundle_dir contains a complete, safe NoBorders web bundle."""
+    try:
+        root = bundle_dir.expanduser().resolve()
+    except OSError:
+        return False
+    if not root.is_dir():
+        return False
+    for rel in WEB_OTA_REQUIRED_FILES:
+        target = root / rel
+        if not target.is_file() or target.is_symlink():
+            return False
+        try:
+            resolved = target.resolve()
+        except OSError:
+            return False
+        if resolved != root and root not in resolved.parents:
+            return False
+    return True
+
+
+def resolve_active_web_dir(
+    state_dir: Path,
+    bundled_dir: Path,
+    *,
+    hub_version: Optional[str] = None,
+) -> tuple[Path, dict[str, Any]]:
+    """Return (active_web_dir, metadata), falling back to bundled_dir if OTA is missing/stale/incompatible."""
+    cur_hub = (hub_version or __version__).strip().lstrip("vV")
+    fallback_meta: dict[str, Any] = {
+        "source": "bundled",
+        "version": cur_hub,
+        "bundled_version": cur_hub,
+        "sha256": "",
+        "min_hub_version": "",
+        "base_hub_version": cur_hub,
+        "installed_at": 0.0,
+    }
+    ota_root = _web_ota_root(state_dir)
+    active_file = ota_root / "active.json"
+    if not active_file.is_file():
+        return bundled_dir, fallback_meta
+    try:
+        raw = json.loads(active_file.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return bundled_dir, fallback_meta
+        bundle_name = str(raw.get("bundle_name") or "").strip()
+        if not bundle_name or "/" in bundle_name or "\\" in bundle_name or bundle_name in {".", ".."}:
+            return bundled_dir, fallback_meta
+        bundles_root = (ota_root / "bundles").resolve()
+        bundle_dir = (bundles_root / bundle_name).resolve()
+        if bundles_root not in bundle_dir.parents:
+            return bundled_dir, fallback_meta
+        if not validate_web_bundle_dir(bundle_dir):
+            return bundled_dir, fallback_meta
+        min_hub = str(raw.get("min_hub_version") or "").strip().lstrip("vV")
+        if min_hub and is_newer_version(cur_hub, min_hub):
+            return bundled_dir, fallback_meta
+        base_hub = str(raw.get("base_hub_version") or "").strip().lstrip("vV")
+        installed_for_hub = str(raw.get("installed_for_hub") or "").strip().lstrip("vV")
+        # If the user upgraded the native app beyond the hub version this OTA targeted,
+        # prefer the newer bundled web assets so upgrades never regress UI.
+        if base_hub and is_newer_version(base_hub, cur_hub):
+            return bundled_dir, fallback_meta
+        if not base_hub and installed_for_hub and is_newer_version(installed_for_hub, cur_hub):
+            return bundled_dir, fallback_meta
+        return bundle_dir, {
+            "source": "ota",
+            "version": str(raw.get("version") or "ota"),
+            "bundled_version": cur_hub,
+            "sha256": str(raw.get("sha256") or ""),
+            "min_hub_version": min_hub,
+            "base_hub_version": base_hub,
+            "installed_at": float(raw.get("installed_at") or 0.0),
+            "notes": str(raw.get("notes") or ""),
+            "bundle_name": bundle_name,
+        }
+    except Exception:
+        return bundled_dir, fallback_meta
+
+
+async def fetch_web_bundle_manifest(
+    *,
+    manifest_url: Optional[str] = None,
+    session: Optional[aiohttp.ClientSession] = None,
+) -> WebBundleInfo:
+    m_url = validate_update_url(
+        manifest_url or os.environ.get("NOBORDERS_WEB_OTA_MANIFEST_URL") or DEFAULT_WEB_OTA_MANIFEST_URL
+    )
+    own_session = session is None
+    sess = session or aiohttp.ClientSession(headers={"User-Agent": f"NoBorders/{__version__}"})
+    try:
+        timeout = aiohttp.ClientTimeout(total=12.0)
+        async with sess.get(m_url, timeout=timeout, allow_redirects=True) as resp:
+            if resp.status != 200:
+                raise RuntimeError(f"Web OTA manifest fetch failed (HTTP {resp.status})")
+            payload = await resp.json(content_type=None)
+            if not isinstance(payload, dict):
+                raise ValueError("Invalid Web OTA manifest payload")
+            return _parse_web_bundle_manifest(payload)
+    finally:
+        if own_session:
+            await sess.close()
+
+
+async def check_web_bundle_update(
+    state_dir: Path,
+    bundled_dir: Path,
+    *,
+    hub_version: Optional[str] = None,
+    manifest_url: Optional[str] = None,
+    session: Optional[aiohttp.ClientSession] = None,
+) -> dict[str, Any]:
+    cur_hub = (hub_version or __version__).strip().lstrip("vV")
+    _, active = resolve_active_web_dir(state_dir, bundled_dir, hub_version=cur_hub)
+    info = await fetch_web_bundle_manifest(manifest_url=manifest_url, session=session)
+    compatible = True
+    incompatible_reason = ""
+    if info.min_hub_version and is_newer_version(cur_hub, info.min_hub_version):
+        compatible = False
+        incompatible_reason = f"Requires Hub {info.min_hub_version} or newer (current: {cur_hub})"
+    elif info.base_hub_version and is_newer_version(info.base_hub_version, cur_hub):
+        compatible = False
+        incompatible_reason = f"Bundled UI for Hub {cur_hub} is newer than OTA target {info.base_hub_version}"
+
+    same_as_active = active.get("source") == "ota" and active.get("sha256") == info.sha256
+    update_available = compatible and not same_as_active
+    return {
+        "ok": True,
+        "checked_at": time.time(),
+        "compatible": compatible,
+        "incompatible_reason": incompatible_reason,
+        "update_available": update_available,
+        "active": active,
+        "available": info.to_dict(),
+    }
+
+
+async def install_web_bundle_update(
+    state_dir: Path,
+    bundled_dir: Path,
+    *,
+    manifest_url: Optional[str] = None,
+    bundle_info: Optional[WebBundleInfo] = None,
+    hub_version: Optional[str] = None,
+    session: Optional[aiohttp.ClientSession] = None,
+) -> dict[str, Any]:
+    cur_hub = (hub_version or __version__).strip().lstrip("vV")
+    info = bundle_info or await fetch_web_bundle_manifest(manifest_url=manifest_url, session=session)
+    if info.min_hub_version and is_newer_version(cur_hub, info.min_hub_version):
+        raise ValueError(f"Web bundle {info.version} requires Hub {info.min_hub_version}+ (current: {cur_hub})")
+    if info.base_hub_version and is_newer_version(info.base_hub_version, cur_hub):
+        raise ValueError(f"Installed Hub {cur_hub} is newer than Web bundle target {info.base_hub_version}")
+
+    ota_root = _web_ota_root(state_dir)
+    downloads_dir = ota_root / "downloads"
+    bundles_root = ota_root / "bundles"
+    bundles_root.mkdir(parents=True, exist_ok=True)
+    bundle_name = _safe_bundle_dir_name(info.version, info.sha256)
+    target_dir = (bundles_root / bundle_name).resolve()
+    if bundles_root.resolve() not in target_dir.parents:
+        raise ValueError("Invalid web bundle target path")
+
+    zip_path = downloads_dir / f"{bundle_name}.zip"
+    if not target_dir.exists() or not validate_web_bundle_dir(target_dir):
+        await download_verified_asset(
+            info.url,
+            zip_path,
+            expected_sha256=info.sha256,
+            require_sha256=True,
+            max_bytes=_WEB_OTA_MAX_BYTES,
+            session=session,
+        )
+        tmp_extract = bundles_root / f".tmp.{bundle_name}.{os.getpid()}.{secrets.token_hex(4)}"
+        old_target = bundles_root / f".old.{bundle_name}.{os.getpid()}.{secrets.token_hex(4)}"
+        try:
+            safe_extract_zip(zip_path, tmp_extract)
+            src_root = tmp_extract
+            if not validate_web_bundle_dir(src_root) and validate_web_bundle_dir(tmp_extract / "web"):
+                src_root = tmp_extract / "web"
+            if not validate_web_bundle_dir(src_root):
+                missing = [r for r in WEB_OTA_REQUIRED_FILES if not (src_root / r).is_file()]
+                raise ValueError(f"Web OTA bundle missing required files: {missing}")
+            if target_dir.exists():
+                os.replace(target_dir, old_target)
+            os.replace(src_root, target_dir)
+        finally:
+            if tmp_extract.exists():
+                shutil.rmtree(tmp_extract, ignore_errors=True)
+            if old_target.exists():
+                shutil.rmtree(old_target, ignore_errors=True)
+            zip_path.unlink(missing_ok=True)
+
+    active_file = ota_root / "active.json"
+    tmp_active = ota_root / f".active.tmp.{os.getpid()}.{secrets.token_hex(4)}"
+    record = {
+        "bundle_name": bundle_name,
+        "version": info.version,
+        "sha256": info.sha256,
+        "size": info.size,
+        "min_hub_version": info.min_hub_version,
+        "base_hub_version": info.base_hub_version,
+        "installed_for_hub": cur_hub,
+        "notes": info.notes,
+        "installed_at": time.time(),
+    }
+    try:
+        tmp_active.write_text(json.dumps(record, indent=2), encoding="utf-8")
+        try:
+            os.chmod(tmp_active, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp_active, active_file)
+    finally:
+        if tmp_active.exists():
+            tmp_active.unlink(missing_ok=True)
+
+    candidates = [
+        p for p in bundles_root.iterdir()
+        if p.is_dir() and not p.name.startswith(".") and p.name != bundle_name
+    ]
+    candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    for stale in candidates[1:]:
+        shutil.rmtree(stale, ignore_errors=True)
+
+    _, active_meta = resolve_active_web_dir(state_dir, bundled_dir, hub_version=cur_hub)
+    return {"ok": True, "updated": True, "active": active_meta}
+
+
+def reset_web_bundle_to_bundled(
+    state_dir: Path,
+    bundled_dir: Path,
+    *,
+    hub_version: Optional[str] = None,
+) -> dict[str, Any]:
+    ota_root = _web_ota_root(state_dir)
+    active_file = ota_root / "active.json"
+    active_file.unlink(missing_ok=True)
+    _, active_meta = resolve_active_web_dir(state_dir, bundled_dir, hub_version=hub_version)
+    return {"ok": True, "reset": True, "active": active_meta}
+
+
+def build_web_bundle(
+    web_dir: Path,
+    out_zip: Path,
+    out_manifest: Path,
+    *,
+    version: str,
+    url: str,
+    min_hub_version: str = "",
+    base_hub_version: Optional[str] = None,
+    notes: str = "",
+) -> dict[str, Any]:
+    """Package noborders/web/ (excluding APK binaries and dotfiles) into a verified OTA zip + manifest."""
+    src_root = web_dir.expanduser().resolve()
+    if not validate_web_bundle_dir(src_root):
+        raise ValueError(f"Source directory is not a valid NoBorders web bundle: {src_root}")
+    out_zip = out_zip.expanduser().resolve()
+    out_manifest = out_manifest.expanduser().resolve()
+    out_zip.parent.mkdir(parents=True, exist_ok=True)
+    out_manifest.parent.mkdir(parents=True, exist_ok=True)
+
+    files = sorted(
+        p for p in src_root.rglob("*")
+        if p.is_file()
+        and not p.is_symlink()
+        and not any(part.startswith(".") for part in p.relative_to(src_root).parts)
+        and p.suffix.lower() != ".apk"
+    )
+    with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for file_path in files:
+            rel = file_path.relative_to(src_root).as_posix()
+            zinfo = zipfile.ZipInfo(rel, date_time=(2026, 1, 1, 0, 0, 0))
+            zinfo.compress_type = zipfile.ZIP_DEFLATED
+            zinfo.external_attr = 0o644 << 16
+            zf.writestr(zinfo, file_path.read_bytes())
+
+    digest = _file_sha256(out_zip)
+    size = out_zip.stat().st_size
+    manifest = {
+        "version": version.strip().lstrip("vV"),
+        "url": url.strip(),
+        "sha256": digest,
+        "size": size,
+        "min_hub_version": min_hub_version.strip().lstrip("vV"),
+        "base_hub_version": (base_hub_version or __version__).strip().lstrip("vV"),
+        "published_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "notes": notes.strip(),
+        "file_count": len(files),
+    }
+    out_manifest.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    return manifest

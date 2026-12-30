@@ -1,0 +1,57 @@
+name: Publish Web OTA Bundle
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "noborders/web/**"
+      - "scripts/build_web_bundle.py"
+      - "noborders/core/updater.py"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: web-ota-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  publish-web-ota:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install --prefer-binary -e . pytest pytest-asyncio pyflakes
+      - name: Verify web & packaging contracts
+        run: |
+          python -m pyflakes noborders/core/updater.py scripts/build_web_bundle.py
+          pytest -q tests/test_api_contract.py
+      - name: Build OTA web bundle
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          BUNDLE_VER="$(date -u +%Y.%m.%d)-${SHORT_SHA}"
+          APP_VER="$(python -c 'import noborders; print(noborders.__version__)')"
+          COMMIT_MSG="$(git log -1 --pretty=%s)"
+          python scripts/build_web_bundle.py \
+            --version "${BUNDLE_VER}" \
+            --min-hub-version "${APP_VER}" \
+            --base-hub-version "${APP_VER}" \
+            --notes "${COMMIT_MSG}" \
+            --out-zip dist/noborders-web-bundle.zip \
+            --out-manifest dist/noborders-web-manifest.json
+      - name: Publish to moving web-ota release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: web-ota
+          name: NoBorders Web OTA Bundle
+          prerelease: true
+          make_latest: "false"
+          body: "Automated SHA-256-verified web UI bundle for installed NoBorders Hubs. Updated from main without bumping native app versions."
+          files: |
+            dist/noborders-web-bundle.zip
+            dist/noborders-web-manifest.json

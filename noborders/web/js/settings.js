@@ -19,7 +19,6 @@ import {
   toast,
 } from './api.js';
 import { openBrowserAccessModal, openDefaultAccessModal } from './access-modal.js';
-import { renderLocalShareLists } from './browser-bridge.js';
 import { copyTextToDevice } from './clipboard.js';
 import { loadPane } from './explorer.js';
 import { refreshPeers, showPairModal } from './pairing.js';
@@ -55,14 +54,9 @@ export async function refreshBrowserPermissionsStatus() {
     } catch (_) {}
   }
   rows.push({
-    name: 'Shared Folders',
-    status: state.writableDirHandles.size > 0 || state.sharedFiles.size > 0 ? 'ok' : 'warn',
-    label:
-      state.writableDirHandles.size > 0
-        ? `${state.writableDirHandles.size} writable`
-        : state.sharedFiles.size > 0
-          ? `${state.sharedFiles.size} file(s)`
-          : 'None yet',
+    name: 'Shared Files',
+    status: state.sharedFiles.size > 0 ? 'ok' : 'warn',
+    label: state.sharedFiles.size > 0 ? `${state.sharedFiles.size} file(s)` : 'None yet',
   });
   list.innerHTML = rows
     .map(
@@ -76,6 +70,7 @@ export function updateSettingsSummaries() {
   const isAdmin = state.role === 'mac_admin';
   $('settingsAdminAccessRow').classList.toggle('hidden', !isAdmin);
   $('settingsDevicesCard').classList.toggle('hidden', !isAdmin);
+  if ($('settingsWebOtaRow')) $('settingsWebOtaRow').classList.toggle('hidden', !isAdmin);
   if ($('settingsPermDeleteRow')) $('settingsPermDeleteRow').classList.toggle('hidden', !isAdmin);
   if ($('settingsAllowPermDelete')) $('settingsAllowPermDelete').checked = Boolean(state.allowPermanentDelete);
   $('settingsPeerAccessRow').classList.toggle('hidden', isAdmin || !state.token);
@@ -262,17 +257,74 @@ export function openSettingsModal(triggerEl) {
         await navigator.clipboard.readText();
       } catch (_) {}
     }
-    if (window.showDirectoryPicker && state.role === 'peer' && state.writableDirHandles.size === 0) {
-      try {
-        const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
-        state.writableDirHandles.set('dir_' + (state.writableDirHandles.size + 1), { name: handle.name, handle });
-        renderLocalShareLists();
-      } catch (_) {}
-    }
     await refreshBrowserPermissionsStatus();
     renderRecentChips();
     toast('Permissions checked');
   };
+
+  const refreshWebOtaStatus = async () => {
+    if (state.role !== 'mac_admin' || !$('settingsWebOtaRow')) return;
+    try {
+      const data = await apiFetch('/api/web-ota/status');
+      const active = data.active || {};
+      const isOta = active.source === 'ota';
+      const label = isOta
+        ? `OTA ${active.version || 'active'}`
+        : `Bundled ${active.bundled_version || active.version || ''}`.trim();
+      if ($('settingsWebOtaSummary')) $('settingsWebOtaSummary').textContent = label;
+      if ($('btnResetWebOta')) $('btnResetWebOta').classList.toggle('hidden', !isOta);
+      const avail = data.last_check && data.last_check.update_available ? data.last_check.available : null;
+      if ($('btnApplyWebOta')) $('btnApplyWebOta').classList.toggle('hidden', !avail);
+    } catch (_) {}
+  };
+  if ($('btnCheckWebOta')) {
+    $('btnCheckWebOta').onclick = async () => {
+      try {
+        const res = await apiFetch('/api/web-ota/check', { method: 'POST', body: JSON.stringify({}) });
+        if (res.update_available && res.available) {
+          if ($('settingsWebOtaSummary')) $('settingsWebOtaSummary').textContent = `Update ready: ${res.available.version}`;
+          if ($('btnApplyWebOta')) $('btnApplyWebOta').classList.remove('hidden');
+          toast(`Web UI update ${res.available.version} available`);
+        } else if (!res.compatible) {
+          if ($('settingsWebOtaSummary')) $('settingsWebOtaSummary').textContent = res.incompatible_reason || 'Incompatible update';
+          toast(res.incompatible_reason || 'Update requires a newer app version');
+        } else {
+          if ($('settingsWebOtaSummary')) {
+            const act = res.active || {};
+            $('settingsWebOtaSummary').textContent = act.source === 'ota' ? `Up to date (OTA ${act.version})` : `Up to date (Bundled ${act.version})`;
+          }
+          if ($('btnApplyWebOta')) $('btnApplyWebOta').classList.add('hidden');
+          toast('Web UI is up to date');
+        }
+      } catch (err) {
+        toast('Web UI check failed: ' + err.message);
+      }
+    };
+  }
+  if ($('btnApplyWebOta')) {
+    $('btnApplyWebOta').onclick = async () => {
+      try {
+        const res = await apiFetch('/api/web-ota/apply', { method: 'POST', body: JSON.stringify({}) });
+        const ver = res.active?.version || 'latest';
+        toast(`Applied Web UI ${ver} — reloading…`);
+        setTimeout(() => location.reload(), 600);
+      } catch (err) {
+        toast('Web UI update failed: ' + err.message);
+      }
+    };
+  }
+  if ($('btnResetWebOta')) {
+    $('btnResetWebOta').onclick = async () => {
+      try {
+        await apiFetch('/api/web-ota/reset', { method: 'POST', body: JSON.stringify({}) });
+        toast('Reverted to bundled Web UI — reloading…');
+        setTimeout(() => location.reload(), 600);
+      } catch (err) {
+        toast('Reset failed: ' + err.message);
+      }
+    };
+  }
+  refreshWebOtaStatus();
 
   openModalFrom('settingsModal', triggerEl, 'modal_settings');
 }

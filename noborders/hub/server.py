@@ -35,6 +35,7 @@ from ..core.mkv_hls import MkvHlsCache
 from ..core.ratelimit import SlidingWindowRateLimiter
 from ..core.rpc import RpcError, RpcPeer
 from ..core.storage import AccessPolicy, LocalStorageProvider, ScopedStorageProvider, StorageError, normalize_vpath
+from ..core.updater import check_web_bundle_update, install_web_bundle_update, resolve_active_web_dir
 from .clipboard import ClipboardEntry, ClipboardManager
 from .peer_manager import ConnectedPhonePeer, PeerLifecycleManager
 from .relay_client import RelayTunnelClient, RelayTunnelTransport
@@ -162,6 +163,9 @@ class MacHubServer:
         self.webdav_app = self._build_webdav_app()
         self._update_cache: Optional[dict[str, Any]] = None
         self._update_cache_ts: float = 0.0
+        self._web_ota_last_check: Optional[dict[str, Any]] = None
+        self._web_ota_last_check_ts: float = 0.0
+        self._web_ota_bg_task: Optional[asyncio.Task[None]] = None
         self._runner: Optional[web.AppRunner] = None
         self._tls_runner: Optional[web.AppRunner] = None
         self._webdav_runner: Optional[web.AppRunner] = None
@@ -183,6 +187,48 @@ class MacHubServer:
     @_mount_status_cache.setter
     def _mount_status_cache(self, value: tuple[float, dict[str, str]]) -> None:
         self._mount_manager.mount_status_cache = value
+
+    def active_web_dir(self) -> Path:
+        active_dir, _ = resolve_active_web_dir(self.config.state_dir, WEB_STATIC_DIR)
+        return active_dir
+
+    def web_ota_info(self) -> dict[str, Any]:
+        _, meta = resolve_active_web_dir(self.config.state_dir, WEB_STATIC_DIR)
+        return meta
+
+    async def _auto_check_web_ota(self) -> None:
+        try:
+            manifest_url = self.config.web_ota_manifest_url or os.environ.get("NOBORDERS_WEB_OTA_MANIFEST_URL") or None
+            check = await check_web_bundle_update(
+                self.config.state_dir,
+                WEB_STATIC_DIR,
+                manifest_url=manifest_url,
+            )
+            self._web_ota_last_check = check
+            self._web_ota_last_check_ts = time.time()
+            if check.get("update_available"):
+                res = await install_web_bundle_update(
+                    self.config.state_dir,
+                    WEB_STATIC_DIR,
+                    manifest_url=manifest_url,
+                )
+                self._web_ota_last_check = {**check, "update_available": False, "active": res["active"]}
+                await self._broadcast_browser_event("web_ota.updated", {"active": res["active"]})
+                logger.info("Applied Web OTA bundle version=%s", res["active"].get("version"))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("Web OTA auto-check skipped/failed: %s", exc)
+
+    def _should_auto_check_web_ota(self) -> bool:
+        if not getattr(self.config, "web_ota_enabled", True):
+            return False
+        if os.environ.get("NOBORDERS_WEB_OTA_AUTO") == "0":
+            return False
+        explicit_url = self.config.web_ota_manifest_url or os.environ.get("NOBORDERS_WEB_OTA_MANIFEST_URL")
+        if self.config.host == "127.0.0.1" and self.config.port == 0 and not explicit_url:
+            return False
+        return True
 
     def _hub_settings_path(self) -> Path:
         return self.config.state_dir / "hub_settings.json"
@@ -300,7 +346,17 @@ class MacHubServer:
             )
             await self.relay_client.start()
 
+        if self._should_auto_check_web_ota():
+            self._web_ota_bg_task = asyncio.create_task(self._auto_check_web_ota())
+
     async def stop(self) -> None:
+        if self._web_ota_bg_task is not None:
+            self._web_ota_bg_task.cancel()
+            try:
+                await self._web_ota_bg_task
+            except (asyncio.CancelledError, Exception):
+                pass
+            self._web_ota_bg_task = None
         if self.relay_client is not None:
             await self.relay_client.stop()
         if self._udp_discovery is not None:

@@ -139,6 +139,8 @@ class MacConfig:
     enable_clipboard_sync: bool = True
     enable_bonjour: bool = True
     allow_permanent_delete: bool = False
+    web_ota_enabled: bool = True
+    web_ota_manifest_url: Optional[str] = None
 
 
 @dataclass

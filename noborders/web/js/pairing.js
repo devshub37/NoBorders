@@ -172,10 +172,26 @@ export async function initAuth(onAuthenticated) {
   }
 }
 
+export function updateConnectedHero() {
+  const nameEl = $('connectedHostName');
+  if (nameEl) nameEl.textContent = state.macName || 'Device Hub';
+  const subEl = $('connectedTransportSub');
+  if (subEl) subEl.textContent = `${IS_RELAY ? 'Private Relay' : 'Same Wi-Fi'} · Connected`;
+  const roEl = $('connectedReadonlyBadge');
+  if (roEl) roEl.classList.toggle('hidden', !state.peerReadonly);
+  const viewLbl = $('btnViewHostStorageLabel');
+  if (viewLbl) {
+    const label = state.hostPlatform === 'windows' ? 'PC' : state.hostPlatform === 'macos' ? 'Mac' : 'Device';
+    viewLbl.textContent = `View ${label} Storage`;
+  }
+}
+hooks.updateConnectedHero = updateConnectedHero;
+
 export function enterUnpairedState() {
   state.token = null;
   state.role = null;
   state.peerId = '';
+  state.peerView = 'home';
   state.selectedPeerId = '';
   state.panes.mac.path = '';
   state.panes.mac.entries = [];
@@ -483,7 +499,7 @@ export function bindPairingEvents(onAuthenticated) {
       if (livePin) copyTextToDevice(livePin, $('btnCopyActivePin'));
     };
   }
-  $('btnSignOut').onclick = () => {
+  const performSignOut = () => {
     localStorage.removeItem(storageKey('session'));
     if (state.ws) {
       try { state.ws.close(); } catch (_) {}
@@ -497,6 +513,8 @@ export function bindPairingEvents(onAuthenticated) {
     enterUnpairedState();
     showPairModal(false, $('btnOpenPair'));
   };
+  $('btnSignOut').onclick = performSignOut;
+  if ($('btnConnectedUnlink')) $('btnConnectedUnlink').onclick = performSignOut;
 
   $('qrEndpointSelect').onchange = (e) => {
     state.qrBaseUrl = e.target.value;

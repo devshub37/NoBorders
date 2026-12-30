@@ -868,7 +868,7 @@ export function renderEntries(side, opts = {}) {
       const banner = document.createElement('div');
       banner.className = 'browser-banner';
       banner.innerHTML =
-        `<span>Browser link · Only files picked in the phone’s Share tab appear here</span>` +
+        `<span>Browser link · Only files picked in Share Files on the phone appear here</span>` +
         (state.apkAvailable
           ? `<a class="icon-btn" href="${escapeHtml(API_BASE)}/download/NoBorders.apk" download="NoBorders.apk">Get APK</a>`
           : '');
@@ -909,7 +909,7 @@ export function renderEntries(side, opts = {}) {
     } else if (side === 'phone' && pState.path === 'shared') {
       card.innerHTML =
         `<strong>Nothing shared yet</strong>` +
-        `<p>Open the Share tab on your phone’s browser and tap Share Files — or install the NoBorders Android app for full storage access.</p>`;
+        `<p>Open your phone’s Home tab and tap Share Files — or install the NoBorders Android app for full storage access.</p>`;
     } else {
       const canAdd = pState.path && !(side === 'mac' && state.role === 'peer' && state.peerReadonly);
       card.innerHTML =

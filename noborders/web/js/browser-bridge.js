@@ -3,7 +3,6 @@
 import {
   $,
   API_BASE,
-  IS_ANDROID_UA,
   apiFetch,
   base64ToBytes,
   bytesToBase64,
@@ -676,13 +675,17 @@ async function _openPhonePeerBridge() {
   const setBadge = (text, ok) => {
     $('bridgePill').textContent = text;
     $('bridgePill').classList.toggle('hidden', !ok);
-    $('mobileBridgeBadge').textContent = text;
-    $('mobileBridgeBadge').className = ok ? 'pill' : 'pill warn';
+    const mobileBadge = $('mobileBridgeBadge');
+    if (mobileBadge) {
+      mobileBadge.textContent = ok ? 'Ready' : text;
+      mobileBadge.className = ok ? 'pill share-ready-pill' : 'pill share-ready-pill warn';
+    }
+    const dot = $('connectedStatusDot');
+    if (dot) dot.classList.toggle('reconnecting', !ok);
+    if (hooks.updateConnectedHero) hooks.updateConnectedHero();
     const statusText = $('bridgeStatusText');
     if (statusText) {
-      statusText.textContent = ok
-        ? `Browser mode only shares files picked below · Keep this tab open for ${hostLabel()}`
-        : `Reconnecting to ${hostLabel()}…`;
+      statusText.textContent = ok ? '' : `Reconnecting to ${hostLabel()}…`;
     }
   };
 
@@ -924,32 +927,6 @@ export function renderLocalShareLists() {
 }
 
 export function bindBrowserBridgeEvents() {
-  $('btnSharePhoneFolder').onclick = async () => {
-    if (window.showDirectoryPicker) {
-      try {
-        const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
-        const id = 'dir_' + (state.writableDirHandles.size + 1);
-        state.writableDirHandles.set(id, { name: handle.name, handle });
-        renderLocalShareLists();
-        notifyBrowserFilesChanged();
-        toast(`Shared writable folder "${handle.name}" to Mac!`);
-        return;
-      } catch (err) {
-        if (err && err.name === 'AbortError') return;
-      }
-    }
-    if (IS_ANDROID_UA) {
-      toast('Android Chrome limits folder picking — use Share Files / Photos or install NoBorders.apk for full folder access.');
-      return;
-    }
-    $('inputSharePhoneDir').click();
-  };
-
-  $('inputSharePhoneDir').onchange = (e) => {
-    addPickedPhoneFiles(e.target.files);
-    e.target.value = '';
-  };
-
   $('inputSharePhoneFiles').onchange = (e) => {
     addPickedPhoneFiles(e.target.files);
     e.target.value = '';
@@ -961,7 +938,7 @@ export function bindBrowserBridgeEvents() {
     state.writableDirHandles.clear();
     renderLocalShareLists();
     notifyBrowserFilesChanged();
-    toast('Cleared shared phone items');
+    toast('Cleared shared files');
   };
 
   document.addEventListener('visibilitychange', () => {

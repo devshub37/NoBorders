@@ -959,11 +959,43 @@ exec python3 -m noborders.phone.agent --name "$(getprop ro.product.model || echo
 """
         return web.Response(text=script, content_type="text/plain")
 
-    async def handle_index(request: web.Request) -> web.Response:
-        index_path = WEB_STATIC_DIR / "index.html"
-        if not index_path.exists():
+    _WEB_NO_CACHE_EXTS = {".html", ".js", ".mjs", ".css", ".json"}
+
+    async def handle_index(request: web.Request) -> web.StreamResponse:
+        active_dir = hub.active_web_dir()
+        index_path = active_dir / "index.html"
+        if not index_path.is_file():
+            index_path = WEB_STATIC_DIR / "index.html"
+        if not index_path.is_file():
             return web.Response(text="NoBorders Web UI not built yet.", content_type="text/plain")
-        return web.FileResponse(index_path)
+        resp = web.FileResponse(index_path)
+        resp.headers["Cache-Control"] = "no-cache"
+        return resp
+
+    def _resolve_static_file(base_dir: Path, rel_tail: str) -> Path | None:
+        parts = [p for p in rel_tail.replace("\\", "/").split("/") if p]
+        if not parts or any(p in {".", ".."} or p.startswith(".") for p in parts):
+            return None
+        root = base_dir.resolve()
+        candidate = (root / "/".join(parts)).resolve()
+        if candidate != root and root not in candidate.parents:
+            return None
+        if not candidate.is_file() or candidate.is_symlink():
+            return None
+        return candidate
+
+    async def handle_static(request: web.Request) -> web.StreamResponse:
+        tail = request.match_info.get("tail", "")
+        active_dir = hub.active_web_dir()
+        target = _resolve_static_file(active_dir, tail)
+        if target is None and active_dir != WEB_STATIC_DIR:
+            target = _resolve_static_file(WEB_STATIC_DIR, tail)
+        if target is None:
+            raise web.HTTPNotFound()
+        resp = web.FileResponse(target)
+        if target.suffix.lower() in _WEB_NO_CACHE_EXTS:
+            resp.headers["Cache-Control"] = "no-cache"
+        return resp
 
     async def handle_manifest(request: web.Request) -> web.Response:
         manifest = {
@@ -1031,4 +1063,4 @@ exec python3 -m noborders.phone.agent --name "$(getprop ro.product.model || echo
     app.router.add_get("/manifest.json", handle_manifest)
     app.router.add_get("/favicon.ico", handle_favicon)
     if WEB_STATIC_DIR.exists():
-        app.router.add_static("/static", WEB_STATIC_DIR, show_index=False)
+        app.router.add_get("/static/{tail:.*}", handle_static)

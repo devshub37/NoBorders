@@ -81,6 +81,10 @@
         <div class="pane-header">
           <div class="pane-title-row">
             <div class="pane-heading">
+              <button class="btn btn-sm btn-ghost peer-back-btn" id="btnBackToPeerHome" type="button" aria-label="Back to connected device and share" title="Back to Home">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+                <span>Home</span>
+              </button>
               <span class="pane-icon" aria-hidden="true">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M2 20h20"/></svg>
               </span>
@@ -223,16 +227,39 @@
         </div>
       </section>
 
-      <!-- Mobile Dedicated Tab: Share This Phone's Files ↔ Host -->
-      <section class="pane mobile-share-pane" id="paneShare" data-pane="share" aria-label="Share phone files">
+      <!-- Peer Home Tab: Connected Device + View Storage + Share Files (Desktop & Mobile) -->
+      <section class="pane mobile-share-pane" id="paneShare" data-pane="share" aria-label="Connected device and share">
         <div class="share-scroll">
+          <div class="connected-hero-card" id="connectedHeroCard">
+            <div class="connected-hero-top">
+              <div class="connected-hero-id">
+                <span class="connected-hero-icon" aria-hidden="true">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M2 20h20"/></svg>
+                </span>
+                <div class="connected-hero-meta">
+                  <div class="connected-hero-title-row">
+                    <span class="connected-dot" id="connectedStatusDot" aria-hidden="true"></span>
+                    <h3 id="connectedHostName">Device Linked</h3>
+                    <span class="connected-ro-badge hidden" id="connectedReadonlyBadge">View Only</span>
+                  </div>
+                  <p class="connected-hero-sub" id="connectedTransportSub">Same Wi-Fi · Connected</p>
+                </div>
+              </div>
+              <button class="btn btn-sm btn-ghost-dark connected-unlink-btn" id="btnConnectedUnlink" type="button">Unlink</button>
+            </div>
+            <button class="btn btn-brown connected-storage-btn" id="btnViewHostStorage" type="button">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>
+              <span id="btnViewHostStorageLabel">View Device Storage</span>
+            </button>
+          </div>
+
           <div class="apk-cta-card hidden" id="mobileApkCard">
             <div class="apk-row">
               <div>
                 <h3>Android App</h3>
                 <p class="muted small">Full phone storage &amp; Finder sync</p>
               </div>
-              <a class="btn btn-light" id="btnDownloadApkMobile" href="download/NoBorders.apk" download="NoBorders.apk">
+              <a class="btn btn-light btn-sm" id="btnDownloadApkMobile" href="download/NoBorders.apk" download="NoBorders.apk">
                 Get APK
               </a>
             </div>
@@ -240,12 +267,10 @@
 
           <div class="share-hero-card">
             <div class="share-hero-head">
-              <div>
-                <h3 id="shareToHostTitle">Share to Host</h3>
-                <p class="muted small" id="bridgeStatusText">Pick files to share from this device</p>
-              </div>
-              <span class="pill" id="mobileBridgeBadge">Connecting…</span>
+              <h3><span id="shareToHostTitle">Share to Host</span></h3>
+              <span class="pill share-ready-pill" id="mobileBridgeBadge">Connecting…</span>
             </div>
+            <p class="share-one-liner" id="shareHowToLine">Tap Share Files — view on Host under Phone → Shared.</p>
 
             <div class="share-btn-grid">
               <label class="btn btn-brown share-big-btn">
@@ -253,12 +278,8 @@
                 <span>Share Files</span>
                 <input type="file" id="inputSharePhoneFiles" multiple hidden />
               </label>
-              <button class="btn share-big-btn" id="btnSharePhoneFolder" type="button">
-                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>
-                <span>Share Folder</span>
-              </button>
-              <input type="file" id="inputSharePhoneDir" webkitdirectory multiple hidden />
             </div>
+            <p class="muted small share-status-note" id="bridgeStatusText"></p>
           </div>
 
           <div class="share-section">
@@ -348,17 +369,17 @@
     <!-- Mobile Bottom Navigation -->
     <nav class="mobile-bottom-nav" id="mobileTabs" aria-label="Workspace navigation">
       <span class="m-tab-indicator" id="mTabIndicator" aria-hidden="true"></span>
+      <button class="m-tab" data-tab="share" type="button">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"/></svg>
+        <span>Home</span>
+      </button>
       <button class="m-tab active" data-tab="mac" type="button" aria-current="page">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M2 20h20"/></svg>
-        <span>Device</span>
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>
+        <span>Storage</span>
       </button>
       <button class="m-tab hidden" data-tab="phone" type="button">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M11 18h2"/></svg>
         <span>Phone</span>
-      </button>
-      <button class="m-tab" data-tab="share" type="button">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-        <span>Share</span>
       </button>
       <button class="m-tab" data-tab="clipboard" type="button">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>
@@ -573,6 +594,17 @@
               <div class="muted small">Open full-screen streaming player</div>
             </div>
             <a class="btn btn-sm" href="static/player.html" target="_blank" rel="noopener noreferrer" id="btnOpenPlayer">Open</a>
+          </div>
+          <div class="settings-row hidden" id="settingsWebOtaRow">
+            <div>
+              <strong>Web UI Bundle (OTA)</strong>
+              <div class="muted small" id="settingsWebOtaSummary">Bundled</div>
+            </div>
+            <div style="display:flex;gap:6px;flex-shrink:0;">
+              <button class="btn btn-sm hidden" id="btnResetWebOta" type="button">Reset</button>
+              <button class="btn btn-sm btn-brown hidden" id="btnApplyWebOta" type="button">Update</button>
+              <button class="btn btn-sm" id="btnCheckWebOta" type="button">Check</button>
+            </div>
           </div>
           <div class="settings-row">
             <div>

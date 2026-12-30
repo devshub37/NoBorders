@@ -108,14 +108,15 @@ function syncMediaDrawerViewportLayout() {
   } else {
     panel.classList.remove('active-mobile');
     if (state.token) {
-      const tab = state.mobileTab || (state.role === 'peer' ? 'mac' : 'phone');
+      const defaultPeerTab = state.peerView === 'storage' ? 'mac' : 'share';
+      const tab = state.mobileTab || (state.role === 'peer' ? defaultPeerTab : 'phone');
       const tabPaneMap = {
         mac: 'paneMac',
         phone: 'panePhone',
         share: 'paneShare',
         clipboard: 'clipboardPanel',
       };
-      const targetId = tabPaneMap[tab] || (state.role === 'peer' ? 'paneMac' : 'panePhone');
+      const targetId = tabPaneMap[tab] || (state.role === 'peer' ? 'paneShare' : 'panePhone');
       Object.entries(tabPaneMap).forEach(([k, id]) => {
         const el = $(id);
         if (el) el.classList.toggle('active-mobile', id === targetId);

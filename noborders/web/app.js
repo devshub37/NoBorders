@@ -66,6 +66,35 @@ function initLaunchAnimation() {
   });
 }
 
+function setPeerView(view) {
+  const nextView = view === 'storage' ? 'storage' : 'home';
+  state.peerView = nextView;
+  const ws = $('workspace');
+  if (ws && state.role === 'peer') {
+    ws.classList.toggle('peer-view-home', nextView === 'home');
+    ws.classList.toggle('peer-view-storage', nextView === 'storage');
+  }
+  const targetTab = nextView === 'storage' ? 'mac' : 'share';
+  const targetBtn = document.querySelector(`.m-tab[data-tab="${targetTab}"]`);
+  if (targetBtn) {
+    state.mobileTab = targetTab;
+    document.querySelectorAll('.m-tab').forEach((b) => {
+      const isActive = b === targetBtn;
+      b.classList.toggle('active', isActive);
+      if (isActive) b.setAttribute('aria-current', 'page');
+      else b.removeAttribute('aria-current');
+    });
+    $('paneMac').classList.toggle('active-mobile', targetTab === 'mac');
+    $('paneShare').classList.toggle('active-mobile', targetTab === 'share');
+    $('clipboardPanel').classList.toggle('active-mobile', false);
+    if ($('mediaPlayerPanel')) $('mediaPlayerPanel').classList.remove('active-mobile');
+    requestAnimationFrame(() => updateMobileTabIndicator(targetBtn, true));
+  }
+  if (nextView === 'storage' && state.role === 'peer') {
+    loadPane('mac', state.panes.mac.path || '');
+  }
+}
+
 function applyWorkspaceRole() {
   const isUnpaired = !state.token;
   const isPeer = state.role === 'peer';
@@ -74,6 +103,8 @@ function applyWorkspaceRole() {
     ws.classList.toggle('role-unpaired', isUnpaired);
     ws.classList.toggle('role-peer', !isUnpaired && isPeer);
     ws.classList.toggle('role-admin', !isUnpaired && !isPeer);
+    ws.classList.toggle('peer-view-home', !isUnpaired && isPeer && state.peerView !== 'storage');
+    ws.classList.toggle('peer-view-storage', !isUnpaired && isPeer && state.peerView === 'storage');
   }
   const macTab = document.querySelector('.m-tab[data-tab="mac"]');
   const phoneTab = document.querySelector('.m-tab[data-tab="phone"]');
@@ -84,7 +115,7 @@ function applyWorkspaceRole() {
   if (clipTab) clipTab.classList.toggle('hidden', isUnpaired);
   if (phoneTab) phoneTab.classList.toggle('hidden', isUnpaired || isPeer);
 
-  const defaultTab = isUnpaired || isPeer ? 'mac' : 'phone';
+  const defaultTab = isUnpaired ? 'mac' : isPeer ? 'share' : 'phone';
   const targetBtn = document.querySelector(`.m-tab[data-tab="${defaultTab}"]`);
   if (targetBtn) {
     state.mobileTab = defaultTab;
@@ -105,6 +136,7 @@ function applyWorkspaceRole() {
 
 function onAuthenticated() {
   hidePairModal();
+  state.peerView = 'home';
   applyWorkspaceRole();
   if ($('settingsUnlinkRow')) $('settingsUnlinkRow').classList.toggle('hidden', state.role === 'mac_admin');
   try {
@@ -121,8 +153,14 @@ function onAuthenticated() {
     },
     onClipboardChanged: (clip) => renderClipboard(clip),
     onSettingsChanged: () => updateSettingsSummaries(),
+    onWebOtaUpdated: (payload) => {
+      const ver = payload && payload.active ? payload.active.version : '';
+      toast(ver ? `Web UI updated (${ver}) — refresh to apply` : 'Web UI updated — refresh to apply');
+      updateSettingsSummaries();
+    },
   });
   if (state.role === 'peer') {
+    if (hooks.updateConnectedHero) hooks.updateConnectedHero();
     loadPane('mac', '');
   }
   refreshPeers();
@@ -135,8 +173,7 @@ function onAuthenticated() {
   renderLocalShareLists();
   if (state.wantsGetApp) {
     state.wantsGetApp = false;
-    const shareTab = document.querySelector('.m-tab[data-tab="share"]');
-    if (IS_MOBILE_UA && shareTab && !shareTab.classList.contains('hidden')) shareTab.click();
+    setPeerView('home');
   }
 }
 
@@ -173,19 +210,30 @@ function bindShellEvents() {
   const brandBtn = $('btnBrandHome');
   if (brandBtn) {
     brandBtn.onclick = () => {
-      const homeTab = state.role === 'peer' ? 'mac' : 'phone';
-      const tabBtn = document.querySelector(`.m-tab[data-tab="${homeTab}"]`);
-      if (tabBtn && state.mobileTab !== homeTab && !tabBtn.classList.contains('hidden')) tabBtn.click();
-      if (state.role === 'peer') loadPane('mac', '');
-      else if (state.selectedPeerId) loadPane('phone', '');
+      if (state.role === 'peer') {
+        setPeerView('home');
+      } else {
+        const tabBtn = document.querySelector('.m-tab[data-tab="phone"]');
+        if (tabBtn && state.mobileTab !== 'phone' && !tabBtn.classList.contains('hidden')) tabBtn.click();
+        if (state.selectedPeerId) loadPane('phone', '');
+      }
     };
   }
+  const viewStorageBtn = $('btnViewHostStorage');
+  if (viewStorageBtn) viewStorageBtn.onclick = () => setPeerView('storage');
+  const backHomeBtn = $('btnBackToPeerHome');
+  if (backHomeBtn) backHomeBtn.onclick = () => setPeerView('home');
 
   document.querySelectorAll('.m-tab').forEach((btn) => {
     btn.onclick = () => {
       const tab = btn.dataset.tab;
       if (tab === 'connect') {
         showPairModal(Boolean(state.token), btn);
+        return;
+      }
+      if (state.role === 'peer' && (tab === 'share' || tab === 'mac')) {
+        markFreqInstant('mobile_tab', 2);
+        setPeerView(tab === 'mac' ? 'storage' : 'home');
         return;
       }
       markFreqInstant('mobile_tab', 2);
@@ -270,6 +318,7 @@ hooks.updateSettingsSummaries = () => updateSettingsSummaries();
 hooks.onRecentUpdated = () => renderRecentChips();
 hooks.applyWorkspaceRole = () => applyWorkspaceRole();
 hooks.enterUnpairedState = () => enterUnpairedState();
+hooks.setPeerView = (view) => setPeerView(view);
 
 initLaunchAnimation();
 bindShellEvents();

@@ -482,7 +482,22 @@ async def test_remote_peer_relay_workspace_flows(tmp_path: Path, profile_key: st
 
             await page.wait_until(
                 "document.getElementById('workspace').classList.contains('role-peer')"
+                " && document.getElementById('workspace').classList.contains('peer-view-home')"
+                " && document.getElementById('btnViewHostStorage').offsetParent !== null"
+            )
+            # Folder option must be removed completely; 1-line description explains Share Files + viewing on host
+            assert await page.eval("document.getElementById('btnSharePhoneFolder')") is None
+            assert await page.eval("document.getElementById('inputSharePhoneDir')") is None
+            how_to = await page.eval("document.getElementById('shareHowToLine')?.textContent || ''")
+            assert "Share Files" in how_to and "Phone" in how_to and "Shared" in how_to, f"Unexpected how-to line: {how_to!r}"
+            await page.assert_clean("peer_connected_home")
+
+            # Click View Storage -> transitions cleanly to #paneMac storage browser with Back button
+            await page.click("#btnViewHostStorage")
+            await page.wait_until(
+                "document.getElementById('workspace').classList.contains('peer-view-storage')"
                 " && document.querySelectorAll('#listMac .file-row').length >= 1"
+                " && document.getElementById('btnBackToPeerHome').offsetParent !== null"
             )
             await page.assert_clean("peer_paired_home")
 
@@ -558,7 +573,7 @@ async def test_remote_peer_relay_workspace_flows(tmp_path: Path, profile_key: st
             await page.click("#btnClosePreview")
             await page.wait_settled()
 
-            # Mobile tabs & Share pane vs Desktop Clipboard drawer
+            # Return to Connected Device + Share tab (via Back button or mobile Home tab) & test Clipboard
             if prof.width <= 900:
                 await page.click('.m-tab[data-tab="share"]')
                 await page.wait_until("document.getElementById('paneShare').classList.contains('active-mobile')")
@@ -583,6 +598,11 @@ async def test_remote_peer_relay_workspace_flows(tmp_path: Path, profile_key: st
                 await page.click('.m-tab[data-tab="mac"]')
                 await page.wait_until("document.getElementById('paneMac').classList.contains('active-mobile')")
             else:
+                await page.click("#btnBackToPeerHome")
+                await page.wait_until("document.getElementById('workspace').classList.contains('peer-view-home')")
+                await page.assert_clean("peer_desktop_share_home")
+                await page.click("#btnViewHostStorage")
+                await page.wait_until("document.getElementById('workspace').classList.contains('peer-view-storage')")
                 await page.click("#btnOpenClipboard")
                 await page.wait_until("document.getElementById('workspace').classList.contains('with-clipboard')")
                 await page.set_input("#clipInput", f"Clip from {profile_key}")
@@ -664,9 +684,12 @@ async def test_relay_qr_autopair_and_standalone_player_no_403(tmp_path: Path, pr
         async with open_env_page(qr_url, profile_key) as page:
             await page.wait_until(
                 "document.getElementById('workspace').classList.contains('role-peer')"
-                " && document.querySelectorAll('#listMac .file-row').length >= 1"
+                " && document.getElementById('btnViewHostStorage').offsetParent !== null"
             )
             await page.assert_clean("qr_autopair_and_get_app")
+            await page.click("#btnViewHostStorage")
+            await page.wait_until("document.querySelectorAll('#listMac .file-row').length >= 1")
+            await page.assert_clean("qr_autopair_storage")
 
 
 # ---------------------------------------------------------------------------
