@@ -68,6 +68,48 @@ def test_servers_disable_1gb_client_max_size(tmp_path) -> None:
     assert relay.app._client_max_size == 0
 
 
+@pytest.mark.asyncio
+async def test_multipart_relpath_upload_succeeds_with_client_max_size_zero(tmp_path) -> None:
+    """Ensure aiohttp 3.14 client_max_size=0 does not raise HTTP 413 on relpath multipart uploads."""
+    mac_root = tmp_path / "mac"
+    (mac_root / "Docs").mkdir(parents=True)
+    hub = MacHubServer(
+        MacConfig(
+            state_dir=tmp_path / "state",
+            host="127.0.0.1",
+            port=0,
+            roots=[RootSpec(id="home", name="Home", path=mac_root)],
+            enable_tls=False,
+            enable_webdav=False,
+            enable_bonjour=False,
+            enable_clipboard_sync=False,
+            discovery_port=0,
+        )
+    )
+    await hub.start()
+    try:
+        base = f"http://127.0.0.1:{hub.bound_port}"
+        async with aiohttp.ClientSession() as session:
+            tok = (await (await session.get(f"{base}/api/local/bootstrap")).json())["token"]
+            hdrs = {"Authorization": f"Bearer {tok}"}
+
+            fd = aiohttp.FormData()
+            fd.add_field("relpath", "nested/hello.bin")
+            fd.add_field("file", b"X" * 120_000, filename="hello.bin")
+            async with session.post(f"{base}/api/mac/fs/upload?dir=home/Docs", headers=hdrs, data=fd) as r:
+                assert r.status == 200, await r.text()
+            assert (mac_root / "Docs" / "nested" / "hello.bin").stat().st_size == 120_000
+
+            # Oversized relpath field (>4096 bytes) is rejected cleanly with 413
+            fd_bad = aiohttp.FormData()
+            fd_bad.add_field("relpath", "a" * 5000)
+            fd_bad.add_field("file", b"X", filename="x.bin")
+            async with session.post(f"{base}/api/mac/fs/upload?dir=home/Docs", headers=hdrs, data=fd_bad) as r:
+                assert r.status == 413
+    finally:
+        await hub.stop()
+
+
 def test_stream_remote_file_range_handles_short_reads_and_cleanup() -> None:
     async def _run() -> None:
         payload = bytes((i * 37) % 256 for i in range(1000))

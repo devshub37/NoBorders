@@ -678,12 +678,71 @@ body.nb-fast-nav .m-tab svg {
 .share-big-btn { padding: 12px 14px; font-size: 13.5px; font-weight: 600; border-radius: 10px; width: 100%; justify-content: center; }
 .share-sec-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
 .share-sec-head h4 { margin: 0; font-size: 11.5px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
-.share-list { display: flex; flex-direction: column; gap: 6px; }
-.share-item {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  background: var(--ivory); border: 1px solid var(--border); border-radius: 9px; padding: 8px 10px; font-size: 12.5px;
+.share-active-pill {
+  font-size: 10.5px; font-weight: 700; padding: 2px 8px; border-radius: 999px;
+  color: var(--brown); background: var(--brown-soft); white-space: nowrap;
 }
-.share-item-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.share-list { display: flex; flex-direction: column; gap: 7px; }
+.share-item {
+  display: flex; flex-direction: column; gap: 6px;
+  background: var(--ivory); border: 1px solid var(--border); border-radius: 10px; padding: 9px 11px; font-size: 12.5px;
+}
+.share-item.inbox-row { flex-direction: row; align-items: center; justify-content: space-between; gap: 8px; }
+.share-item-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
+.share-item-name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--ink); }
+.share-item-meta { flex-shrink: 0; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.share-item-meta.sharing { color: var(--brown); font-weight: 600; }
+.share-item-meta.done { color: var(--ok); font-weight: 600; }
+.share-progress-track {
+  width: 100%; height: 5px; border-radius: 999px; background: var(--border); overflow: hidden;
+}
+.share-progress-fill {
+  height: 100%; width: 0%; border-radius: 999px; background: var(--brown);
+  transition: width 0.14s linear, background-color 0.2s ease;
+}
+.share-progress-fill.done { background: var(--ok); }
+
+/* Parallel Upload Progress Tray */
+.upload-tray {
+  position: fixed; right: 18px; bottom: 18px; z-index: 36;
+  width: min(360px, calc(100vw - 24px));
+  background: var(--white); border: 1px solid var(--border-hi); border-radius: 14px;
+  box-shadow: 0 18px 44px rgba(17, 15, 13, 0.2); overflow: hidden;
+  display: flex; flex-direction: column;
+  animation: nbMaskRevealUp 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.upload-tray-head {
+  background: var(--obsidian); color: var(--white);
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px;
+}
+.upload-tray-title { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; }
+.upload-tray-title strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.upload-tray-title span {
+  flex-shrink: 0; font-size: 11.5px; font-weight: 700; color: var(--brown-light);
+  font-variant-numeric: tabular-nums;
+}
+.upload-tray-overall-track { width: 100%; height: 3px; background: #2c241d; }
+.upload-tray-overall-fill {
+  height: 100%; width: 0%; background: var(--brown-light); transition: width 0.14s linear;
+}
+.upload-tray-list {
+  max-height: 220px; overflow-y: auto; padding: 8px 10px; display: flex; flex-direction: column; gap: 7px;
+  background: var(--ivory);
+}
+.upload-row {
+  background: var(--white); border: 1px solid var(--border); border-radius: 9px; padding: 7px 9px;
+  display: flex; flex-direction: column; gap: 5px;
+}
+.upload-row-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+.upload-row-name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--ink); }
+.upload-row-pct { flex-shrink: 0; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.upload-row-pct.uploading { color: var(--brown); font-weight: 600; }
+.upload-row-pct.done { color: var(--ok); font-weight: 600; }
+.upload-row-pct.error { color: var(--danger); font-weight: 600; }
+.upload-progress-track { width: 100%; height: 4px; border-radius: 999px; background: var(--border); overflow: hidden; }
+.upload-progress-fill { height: 100%; width: 0%; border-radius: 999px; background: var(--brown); transition: width 0.12s linear, background-color 0.2s ease; }
+.upload-progress-fill.done { background: var(--ok); }
+.upload-progress-fill.error { background: var(--danger); }
 .termux-box { padding: 10px 12px; border-radius: 10px; }
 .termux-box summary { cursor: pointer; font-size: 12px; font-weight: 600; color: var(--muted); }
 .termux-box[open] summary { color: var(--brown); }
@@ -1081,6 +1140,7 @@ body.nb-fast-nav .m-tab svg {
   animation: nbMaskRevealUp 0.24s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .toast.toast-error { border-color: #f87171; background: #2a1212; color: #ffe4e4; }
+.app-shell:has(.upload-tray:not(.hidden)) .toast-stack { bottom: 300px; }
 @keyframes nbMaskRevealUp {
   0% { opacity: 0; clip-path: inset(100% 0 0 0 round 10px); transform: translateY(8px); }
   100% { opacity: 1; clip-path: inset(0 0 0 0 round 10px); transform: translateY(0); }
@@ -1160,6 +1220,8 @@ body.nb-fast-nav .m-tab svg {
   .m-tab.active { color: var(--white); font-weight: 700; }
   .m-tab.active svg { transform: scale(1.08); }
   .toast-stack { bottom: 72px; right: 12px; left: 12px; max-width: none; }
+  .upload-tray { bottom: 72px; right: 12px; left: 12px; width: auto; }
+  .app-shell:has(.upload-tray:not(.hidden)) .toast-stack { bottom: 360px; }
 }
 
 /* R3 Opening Landing Animation Overlay (below modal-backdrop z-index 40) */

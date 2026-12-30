@@ -228,7 +228,8 @@ jobs:
       - name: Lint and test on Windows
         run: |
           python -m pyflakes noborders tests scripts/windows_entry.py scripts/make_win_version_info.py
-          pytest -v --ignore=tests/test_website.py
+          # Browser E2E suite (test_cross_env_web.py) already runs in test-python on Ubuntu.
+          pytest -v --ignore=tests/test_website.py --ignore=tests/test_cross_env_web.py
       - name: Resolve release version
         shell: bash
         run: python scripts/resolve_version.py --ref "${{ github.ref }}" --ref-name "${{ github.ref_name }}"
@@ -237,7 +238,7 @@ jobs:
         run: |
           python noborders\mac\app\make_icon.py dist\NoBorders.ico
           python scripts\make_win_version_info.py dist\version_info.txt
-          pyinstaller --noconfirm --onedir --windowed --paths . --name NoBorders --icon dist\NoBorders.ico --version-file dist\version_info.txt --collect-all noborders --collect-all aiohttp --collect-all cryptography --collect-all PIL --collect-all qrcode --collect-all pystray --hidden-import tkinter --hidden-import tkinter.filedialog --hidden-import tkinter.messagebox --hidden-import PIL._tkinter_finder --add-data "noborders/web;noborders/web" scripts\windows_entry.py
+          pyinstaller --noconfirm --onedir --windowed --paths . --name NoBorders --icon dist\NoBorders.ico --version-file dist\version_info.txt --collect-all noborders --collect-all aiohttp --collect-all cryptography --collect-all PIL --collect-submodules qrcode.image --hidden-import qrcode --exclude-module qrcode.tests --exclude-module PIL.tests --exclude-module pytest --collect-all pystray --hidden-import tkinter --hidden-import tkinter.filedialog --hidden-import tkinter.messagebox --hidden-import PIL._tkinter_finder --add-data "noborders/web;noborders/web" scripts\windows_entry.py
       - name: Smoke-test frozen NoBorders.exe on Windows
         shell: pwsh
         run: |
@@ -290,10 +291,7 @@ jobs:
           else
             python3 scripts/resolve_version.py --ref "${{ github.ref }}" --ref-name "${{ github.ref_name }}"
           fi
-      - name: Run Android unit tests
-        working-directory: mobile/android
-        run: gradle testDebugUnitTest --no-daemon --parallel --build-cache
-      - name: Build Android APK
+      - name: Test and build Android APK
         working-directory: mobile/android
         env:
           CI_REF: ${{ github.ref }}
@@ -302,16 +300,19 @@ jobs:
           NOBORDERS_KEY_ALIAS: ${{ secrets.NOBORDERS_KEY_ALIAS }}
           NOBORDERS_KEY_PASSWORD: ${{ secrets.NOBORDERS_KEY_PASSWORD }}
         run: |
+          # Reuse a single Gradle daemon across unit tests and APK build (avoids double cold startup)
+          # while still failing fast before assembleRelease if unit tests fail.
+          trap 'rm -f release.keystore; gradle --stop >/dev/null 2>&1 || true' EXIT
+          gradle testDebugUnitTest --parallel --build-cache
           if [ -n "${KEYSTORE_B64:-}" ] && [ -n "${NOBORDERS_KEYSTORE_PASSWORD:-}" ] && [ -n "${NOBORDERS_KEY_ALIAS:-}" ] && [ -n "${NOBORDERS_KEY_PASSWORD:-}" ]; then
             echo "$KEYSTORE_B64" | base64 -d > release.keystore
-            trap 'rm -f release.keystore' EXIT
             export NOBORDERS_KEYSTORE_PATH="$PWD/release.keystore"
-            gradle assembleRelease --no-daemon --parallel --build-cache
+            gradle assembleRelease --parallel --build-cache
           elif [[ "${CI_REF:-}" == refs/tags/v* ]]; then
             echo "::error::Missing Android signing secrets for release tag ${CI_REF}. Refusing to publish an inconsistently signed APK."
             exit 1
           else
-            gradle assembleDebug --no-daemon --parallel --build-cache
+            gradle assembleDebug --parallel --build-cache
           fi
       - name: Stage and verify APK artifact
         env:

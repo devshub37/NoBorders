@@ -284,7 +284,10 @@
 
           <div class="share-section">
             <div class="share-sec-head">
-              <h4>Shared (<span id="sharedCountLabel">0</span>)</h4>
+              <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+                <h4>Shared (<span id="sharedCountLabel">0</span>)</h4>
+                <span class="share-active-pill hidden" id="shareActiveBadge"></span>
+              </div>
               <div style="display:flex;gap:6px;align-items:center;">
                 <button class="btn btn-sm" id="btnBrowserAccess" type="button">Access ▾</button>
                 <button class="btn btn-sm btn-ghost" id="btnClearShared" type="button">Clear</button>
@@ -391,6 +394,19 @@
       </button>
     </nav>
 
+    <div class="upload-tray hidden" id="uploadTray" role="status" aria-live="polite" aria-label="File transfer progress">
+      <div class="upload-tray-head">
+        <div class="upload-tray-title">
+          <strong id="uploadTrayTitle">Sharing files…</strong>
+          <span id="uploadTraySummary">0%</span>
+        </div>
+        <button class="btn btn-sm btn-ghost-dark" id="btnDismissUploadTray" type="button" aria-label="Dismiss progress" title="Dismiss">✕</button>
+      </div>
+      <div class="upload-tray-overall-track" aria-hidden="true">
+        <div class="upload-tray-overall-fill" id="uploadTrayOverallFill" style="width:0%"></div>
+      </div>
+      <div class="upload-tray-list" id="uploadTrayList"></div>
+    </div>
     <div class="toast-stack" id="toastStack" role="status" aria-live="polite" aria-atomic="false"></div>
     <div id="srAlertRegion" class="sr-only" role="alert" aria-live="assertive"></div>
     <div id="searchStatusRegion" class="sr-only" role="status" aria-live="polite"></div>

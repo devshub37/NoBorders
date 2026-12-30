@@ -49,7 +49,17 @@ class TransferOrchestrator:
             if part is None:
                 break
             if part.name == "relpath":
-                pending_relpath = (await part.text()).strip()
+                # Read via read_chunk() because aiohttp 3.14 BodyPartReader.read()/text()
+                # treats client_max_size=0 as a 0-byte limit and raises HTTP 413.
+                chunks = bytearray()
+                while True:
+                    chunk = await part.read_chunk(4096)
+                    if not chunk:
+                        break
+                    chunks.extend(chunk)
+                    if len(chunks) > 4096:
+                        raise web.HTTPRequestEntityTooLarge(max_size=4096, actual_size=len(chunks))
+                pending_relpath = chunks.decode("utf-8", errors="replace").strip()
                 continue
             if part.name not in {"file", "files"}:
                 pending_relpath = None

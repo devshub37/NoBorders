@@ -72,18 +72,23 @@ SWIFT_FILES=(
 )
 SWIFT_FRAMEWORKS=(-framework AppKit -framework SwiftUI -framework CoreImage -framework Combine -framework UserNotifications -framework AVFoundation -framework CoreMedia -framework UniformTypeIdentifiers)
 if command -v lipo >/dev/null 2>&1; then
-  # Compile slices sequentially to avoid CPU/memory thrashing on small CI runners.
+  # Compile both slices in parallel (each swiftc -O pass is mostly single-threaded,
+  # so parallel builds run ~2x faster on 4-vCPU runners).
   ARM_ERR="$(mktemp -t noborders-swift-arm64)"
   X64_ERR="$(mktemp -t noborders-swift-x86_64)"
   ARM_OK=0
   X64_OK=0
-  if swiftc -O -parse-as-library -target "arm64-apple-macos13.0" "${SWIFT_FRAMEWORKS[@]}" "${SWIFT_FILES[@]}" -o "$MACOS_DIR/NoBorders-arm64" 2>"$ARM_ERR"; then
+  swiftc -O -parse-as-library -target "arm64-apple-macos13.0" "${SWIFT_FRAMEWORKS[@]}" "${SWIFT_FILES[@]}" -o "$MACOS_DIR/NoBorders-arm64" 2>"$ARM_ERR" &
+  PID_ARM=$!
+  swiftc -O -parse-as-library -target "x86_64-apple-macos13.0" "${SWIFT_FRAMEWORKS[@]}" "${SWIFT_FILES[@]}" -o "$MACOS_DIR/NoBorders-x86_64" 2>"$X64_ERR" &
+  PID_X64=$!
+  if wait "$PID_ARM"; then
     ARM_OK=1
   else
     echo "WARN: arm64 Swift slice failed (falling back to host arch):" >&2
     cat "$ARM_ERR" >&2 || true
   fi
-  if swiftc -O -parse-as-library -target "x86_64-apple-macos13.0" "${SWIFT_FRAMEWORKS[@]}" "${SWIFT_FILES[@]}" -o "$MACOS_DIR/NoBorders-x86_64" 2>"$X64_ERR"; then
+  if wait "$PID_X64"; then
     X64_OK=1
   else
     echo "WARN: x86_64 Swift slice failed (falling back to host arch):" >&2

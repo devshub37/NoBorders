@@ -340,12 +340,14 @@ export async function handleBrowserStorageRpc(method, params) {
     }
     const slice = blob.slice(offset, offset + length);
     const bytes = new Uint8Array(await slice.arrayBuffer());
+    const eof = offset + bytes.length >= blob.size;
+    recordSharedReadProgress(norm, offset + bytes.length, blob.size, eof);
     return {
       path: norm,
       offset,
       length: bytes.length,
       total_size: blob.size,
-      eof: offset + bytes.length >= blob.size,
+      eof,
       data_b64: bytesToBase64(bytes),
     };
   }
@@ -402,22 +404,23 @@ export async function handleBrowserStorageRpc(method, params) {
   if (method === 'fs.write_chunk') {
     const norm = normalizePath(params.path || '');
     assertBrowserAllowed(norm, true);
-    const rootId = norm.split('/')[0];
-    const bytes = base64ToBytes(params.data_b64 || '');
-    if (state.writableDirHandles.has(rootId)) {
-      const res = await resolveWritableHandle(norm, true);
-      const fh = await res.dir.getFileHandle(res.leaf, { create: true });
-      const writable = await fh.createWritable({ keepExistingData: !params.truncate });
-      await writable.seek(Number(params.offset || 0));
-      await writable.write(bytes);
-      await writable.close();
-      const f = await fh.getFile();
-      return { name: f.name, path: norm, is_dir: false, size: f.size, mtime: f.lastModified / 1000, mime: guessMimeByName(f.name) };
-    }
+    return withWriteLock(norm, async () => {
+      const rootId = norm.split('/')[0];
+      const bytes = base64ToBytes(params.data_b64 || '');
+      if (state.writableDirHandles.has(rootId)) {
+        const res = await resolveWritableHandle(norm, true);
+        const fh = await res.dir.getFileHandle(res.leaf, { create: true });
+        const writable = await fh.createWritable({ keepExistingData: !params.truncate });
+        await writable.seek(Number(params.offset || 0));
+        await writable.write(bytes);
+        await writable.close();
+        const f = await fh.getFile();
+        return { name: f.name, path: norm, is_dir: false, size: f.size, mtime: f.lastModified / 1000, mime: guessMimeByName(f.name) };
+      }
 
-    if (params.truncate || !state.writeBuffers.has(norm)) {
-      state.writeBuffers.set(norm, []);
-    }
+      if (params.truncate || !state.writeBuffers.has(norm)) {
+        state.writeBuffers.set(norm, []);
+      }
     state.writeBuffers.get(norm).push(bytes);
 
     const totalExpected = params.total_size;
@@ -456,6 +459,7 @@ export async function handleBrowserStorageRpc(method, params) {
       mtime: Date.now() / 1000,
       mime: 'application/octet-stream',
     };
+    });
   }
 
   if (method === 'fs.write_text') {
@@ -567,6 +571,89 @@ let _bridgeSendMsg = null;
 let _bridgeReconnectTimer = null;
 let _bridgePingSeq = 0;
 const _bridgePingPending = new Map();
+const _writeLocks = new Map();
+const _sharedProgress = new Map();
+let _progressPaintTimer = null;
+
+function withWriteLock(normPath, fn) {
+  const prev = _writeLocks.get(normPath) || Promise.resolve();
+  const next = prev.then(fn, fn);
+  _writeLocks.set(
+    normPath,
+    next.finally(() => {
+      if (_writeLocks.get(normPath) === next) _writeLocks.delete(normPath);
+    })
+  );
+  return next;
+}
+
+function recordSharedReadProgress(normPath, endOffset, totalSize, eof) {
+  if (!state.sharedFiles.has(normPath)) return;
+  const total = Math.max(0, Number(totalSize || 0));
+  const prev = _sharedProgress.get(normPath) || { transferred: 0, total, pct: 0, status: 'ready' };
+  const transferred = total > 0 ? Math.min(total, Math.max(prev.transferred, Number(endOffset || 0))) : 0;
+  const isDone = Boolean(eof) || (total > 0 && transferred >= total);
+  const pct = total > 0 ? Math.min(100, Math.round((transferred / total) * 100)) : isDone ? 100 : 0;
+  _sharedProgress.set(normPath, {
+    transferred,
+    total,
+    pct: isDone ? 100 : pct,
+    status: isDone ? 'done' : 'sharing',
+  });
+  scheduleShareProgressPaint(isDone);
+}
+
+function scheduleShareProgressPaint(immediate = false) {
+  if (immediate) {
+    if (_progressPaintTimer) {
+      clearTimeout(_progressPaintTimer);
+      _progressPaintTimer = null;
+    }
+    paintShareProgressInPlace();
+    return;
+  }
+  if (_progressPaintTimer) return;
+  _progressPaintTimer = setTimeout(() => {
+    _progressPaintTimer = null;
+    paintShareProgressInPlace();
+  }, 80);
+}
+
+function formatShareProgressLabel(info, fallbackSize) {
+  if (!info || info.status === 'ready') return formatBytes(fallbackSize);
+  if (info.status === 'done') return `Shared · ${formatBytes(info.total || fallbackSize)}`;
+  return `${info.pct}% · ${formatBytes(info.transferred)} / ${formatBytes(info.total || fallbackSize)}`;
+}
+
+function paintShareProgressInPlace() {
+  const sharedList = $('localSharedList');
+  if (!sharedList) return;
+  let activeCount = 0;
+  for (const row of sharedList.querySelectorAll('.share-item[data-share-path]')) {
+    const vp = row.dataset.sharePath;
+    const item = state.sharedFiles.get(vp);
+    const info = _sharedProgress.get(vp);
+    if (!item || !info) continue;
+    if (info.status === 'sharing') activeCount++;
+    const metaEl = row.querySelector('.share-item-meta');
+    const fillEl = row.querySelector('.share-progress-fill');
+    const trackEl = row.querySelector('.share-progress-track');
+    if (metaEl) {
+      metaEl.textContent = formatShareProgressLabel(info, item.size);
+      metaEl.className = 'share-item-meta' + (info.status === 'done' ? ' done' : info.status === 'sharing' ? ' sharing' : '');
+    }
+    if (fillEl) {
+      fillEl.style.width = `${info.pct}%`;
+      fillEl.classList.toggle('done', info.status === 'done');
+    }
+    if (trackEl) trackEl.setAttribute('aria-valuenow', String(info.pct));
+  }
+  const badge = $('shareActiveBadge');
+  if (badge) {
+    badge.textContent = activeCount > 0 ? `${activeCount} sending` : '';
+    badge.classList.toggle('hidden', activeCount === 0);
+  }
+}
 
 function clearBridgeReconnectTimer() {
   if (_bridgeReconnectTimer) {
@@ -813,16 +900,22 @@ async function _openPhonePeerBridge() {
           return;
         }
         if (msg.type === 'req') {
-          try {
-            const res = await handleBrowserStorageRpc(msg.method, msg.params || {});
-            await sendBridgeMsg({ type: 'res', id: msg.id, result: res });
-          } catch (err) {
-            await sendBridgeMsg({
-              type: 'res',
-              id: msg.id,
-              error: { code: 'storage_error', status: err.status || 400, message: err.message || 'Error' },
-            });
-          }
+          // Dispatch concurrently after ordered E2EE decryption so multiple files share in parallel.
+          const reqId = msg.id;
+          const reqMethod = msg.method;
+          const reqParams = msg.params || {};
+          void (async () => {
+            try {
+              const res = await handleBrowserStorageRpc(reqMethod, reqParams);
+              await sendBridgeMsg({ type: 'res', id: reqId, result: res });
+            } catch (err) {
+              await sendBridgeMsg({
+                type: 'res',
+                id: reqId,
+                error: { code: 'storage_error', status: err.status || 400, message: err.message || 'Error' },
+              });
+            }
+          })();
         } else if (msg.type === 'notify' && msg.method === 'clipboard.changed') {
           const entry = msg.params && msg.params.entry;
           if (entry && entry.text) toast('Clipboard from ' + (entry.source_name || 'Mac'));
@@ -870,6 +963,7 @@ export function addPickedPhoneFiles(fileList) {
       mtime: f.lastModified / 1000,
       mime,
     });
+    _sharedProgress.set(vp, { transferred: 0, total: f.size, pct: 0, status: 'ready' });
     count++;
   }
   renderLocalShareLists();
@@ -903,12 +997,23 @@ export function renderLocalShareLists() {
     sharedList.innerHTML = '<div class="muted small">Nothing shared yet</div>';
   } else {
     for (const item of sharedItems.slice(0, 60)) {
+      const info = _sharedProgress.get(item.path) || { transferred: 0, total: item.size, pct: 0, status: 'ready' };
+      const statusCls = info.status === 'done' ? ' done' : info.status === 'sharing' ? ' sharing' : '';
       const row = document.createElement('div');
       row.className = 'share-item';
-      row.innerHTML = `<span class="share-item-name">${escapeHtml(item.path.replace(/^shared\//, ''))}</span><span class="muted small">${escapeHtml(formatBytes(item.size))}</span>`;
+      row.dataset.sharePath = item.path;
+      row.innerHTML =
+        `<div class="share-item-top">` +
+        `<span class="share-item-name">${escapeHtml(item.path.replace(/^shared\//, ''))}</span>` +
+        `<span class="share-item-meta${statusCls}">${escapeHtml(formatShareProgressLabel(info, item.size))}</span>` +
+        `</div>` +
+        `<div class="share-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${info.pct}">` +
+        `<div class="share-progress-fill${info.status === 'done' ? ' done' : ''}" style="width:${info.pct}%"></div>` +
+        `</div>`;
       sharedList.appendChild(row);
     }
   }
+  paintShareProgressInPlace();
 
   const inboxItems = Array.from(state.inboxFiles.values());
   $('inboxCountLabel').textContent = String(inboxItems.length);
@@ -918,7 +1023,7 @@ export function renderLocalShareLists() {
   } else {
     for (const item of inboxItems) {
       const row = document.createElement('div');
-      row.className = 'share-item';
+      row.className = 'share-item inbox-row';
       row.innerHTML = `<span class="share-item-name">${escapeHtml(item.name)} (${escapeHtml(formatBytes(item.size))})</span>
           <a class="icon-btn" href="${escapeHtml(item.url)}" download="${escapeHtml(item.name)}">Save</a>`;
       inboxList.appendChild(row);
@@ -936,6 +1041,7 @@ export function bindBrowserBridgeEvents() {
     state.sharedFiles.clear();
     state.sharedDirs.clear();
     state.writableDirHandles.clear();
+    _sharedProgress.clear();
     renderLocalShareLists();
     notifyBrowserFilesChanged();
     toast('Cleared shared files');

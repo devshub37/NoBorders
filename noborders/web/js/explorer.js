@@ -1287,6 +1287,126 @@ export async function downloadSelectedPhone() {
   if (!count) toast('Select files (not folders) to download', 'error');
 }
 
+const UPLOAD_CONCURRENCY = 4;
+let _uploadHideTimer = null;
+let _uploadDismissBound = false;
+
+function _ensureUploadTrayDismiss() {
+  if (_uploadDismissBound) return;
+  const btn = $('btnDismissUploadTray');
+  if (!btn) return;
+  _uploadDismissBound = true;
+  btn.onclick = () => {
+    if (_uploadHideTimer) {
+      clearTimeout(_uploadHideTimer);
+      _uploadHideTimer = null;
+    }
+    const tray = $('uploadTray');
+    if (tray) tray.classList.add('hidden');
+  };
+}
+
+function _renderUploadTray(items, folderName) {
+  const tray = $('uploadTray');
+  const titleEl = $('uploadTrayTitle');
+  const sumEl = $('uploadTraySummary');
+  const fillEl = $('uploadTrayOverallFill');
+  const listEl = $('uploadTrayList');
+  if (!tray || !listEl) return;
+  _ensureUploadTrayDismiss();
+  tray.classList.remove('hidden');
+
+  const totalBytes = items.reduce((acc, it) => acc + it.total, 0);
+  const loadedBytes = items.reduce(
+    (acc, it) => acc + (it.status === 'done' ? it.total : it.status === 'uploading' ? it.loaded : 0),
+    0
+  );
+  const doneCount = items.filter((it) => it.status === 'done').length;
+  const errCount = items.filter((it) => it.status === 'error').length;
+  const finished = doneCount + errCount === items.length;
+  const overallPct =
+    totalBytes > 0
+      ? Math.min(100, Math.round((loadedBytes / totalBytes) * 100))
+      : items.length > 0
+        ? Math.round((doneCount / items.length) * 100)
+        : 0;
+
+  if (titleEl) {
+    if (!finished) {
+      titleEl.textContent = `Sharing ${doneCount + 1 > items.length ? items.length : doneCount + 1} of ${items.length} to “${folderName}”`;
+    } else if (errCount > 0) {
+      titleEl.textContent = `${doneCount} shared, ${errCount} failed`;
+    } else {
+      titleEl.textContent = `Shared ${doneCount} file${doneCount === 1 ? '' : 's'} to “${folderName}”`;
+    }
+  }
+  if (sumEl) sumEl.textContent = `${overallPct}%`;
+  if (fillEl) fillEl.style.width = `${overallPct}%`;
+
+  listEl.innerHTML = '';
+  for (const it of items) {
+    const pct =
+      it.status === 'done'
+        ? 100
+        : it.total > 0
+          ? Math.min(100, Math.round((it.loaded / it.total) * 100))
+          : 0;
+    const statusText =
+      it.status === 'done'
+        ? `Done · ${formatBytes(it.total)}`
+        : it.status === 'error'
+          ? it.error || 'Failed'
+          : it.status === 'uploading'
+            ? `${pct}% · ${formatBytes(it.loaded)} / ${formatBytes(it.total)}`
+            : `Queued · ${formatBytes(it.total)}`;
+    const row = document.createElement('div');
+    row.className = 'upload-row';
+    const cls = it.status === 'done' ? ' done' : it.status === 'error' ? ' error' : it.status === 'uploading' ? ' uploading' : '';
+    row.innerHTML =
+      `<div class="upload-row-top">` +
+      `<span class="upload-row-name">${escapeHtml(it.name)}</span>` +
+      `<span class="upload-row-pct${cls}">${escapeHtml(statusText)}</span>` +
+      `</div>` +
+      `<div class="upload-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}">` +
+      `<div class="upload-progress-fill${cls}" style="width:${pct}%"></div>` +
+      `</div>`;
+    listEl.appendChild(row);
+  }
+}
+
+function _uploadSingleFileXhr(url, fileObj, relPath, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url, true);
+    if (state.token) xhr.setRequestHeader('Authorization', 'Bearer ' + state.token);
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable) onProgress(ev.loaded, ev.total);
+    };
+    xhr.onload = () => {
+      if (xhr.status === 401) {
+        if (hooks.onAuthRequired) hooks.onAuthRequired();
+        reject(new Error('Authentication required'));
+        return;
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve();
+        return;
+      }
+      let errMsg = xhr.statusText || `HTTP ${xhr.status}`;
+      try {
+        const j = JSON.parse(xhr.responseText || '{}');
+        errMsg = j.message || j.error || errMsg;
+      } catch (_) {}
+      reject(new Error(errMsg));
+    };
+    xhr.onerror = () => reject(new Error('Network error'));
+    const fd = new FormData();
+    fd.append('relpath', relPath);
+    fd.append('file', fileObj, fileObj.name);
+    xhr.send(fd);
+  });
+}
+
 export async function uploadFilesToPane(side, fileList, overrideDir = null) {
   const dir = overrideDir !== null ? overrideDir : state.panes[side].path;
   if (!dir) return toast('Open a folder first before uploading', 'error');
@@ -1297,23 +1417,83 @@ export async function uploadFilesToPane(side, fileList, overrideDir = null) {
     return toast('Link a phone first before uploading', 'error');
   }
   if (!fileList || !fileList.length) return;
-  const fd = new FormData();
-  for (const f of fileList) {
-    const rel = f.webkitRelativePath || f.name;
-    fd.append('relpath', rel);
-    fd.append('file', f, f.name);
+
+  if (_uploadHideTimer) {
+    clearTimeout(_uploadHideTimer);
+    _uploadHideTimer = null;
   }
+
+  const files = Array.from(fileList);
   const folderName = dir.split('/').filter(Boolean).pop() || dir;
-  toast(`Uploading ${fileList.length} file${fileList.length === 1 ? '' : 's'} to “${folderName}”…`);
-  try {
-    await apiFetch(paneApiPrefix(side) + '/upload?dir=' + encodeURIComponent(dir), {
-      method: 'POST',
-      body: fd,
+  const uploadUrl = API_BASE + paneApiPrefix(side) + '/upload?dir=' + encodeURIComponent(dir);
+  const items = files.map((f) => ({
+    file: f,
+    name: f.webkitRelativePath || f.name,
+    relPath: f.webkitRelativePath || f.name,
+    total: Number(f.size || 0),
+    loaded: 0,
+    status: 'queued',
+    error: '',
+  }));
+
+  let rafPaint = null;
+  const schedulePaint = (immediate = false) => {
+    if (immediate) {
+      if (rafPaint) {
+        cancelAnimationFrame(rafPaint);
+        rafPaint = null;
+      }
+      _renderUploadTray(items, folderName);
+      return;
+    }
+    if (rafPaint) return;
+    rafPaint = requestAnimationFrame(() => {
+      rafPaint = null;
+      _renderUploadTray(items, folderName);
     });
-    toast(`Uploaded ${fileList.length} file${fileList.length === 1 ? '' : 's'} to “${folderName}”`);
+  };
+  schedulePaint(true);
+
+  let nextIdx = 0;
+  const worker = async () => {
+    while (nextIdx < items.length) {
+      const idx = nextIdx++;
+      const it = items[idx];
+      it.status = 'uploading';
+      schedulePaint(true);
+      try {
+        await _uploadSingleFileXhr(uploadUrl, it.file, it.relPath, (loaded, total) => {
+          it.loaded = it.total > 0 && total > 0
+            ? Math.min(it.total, Math.round((loaded / total) * it.total))
+            : loaded;
+          schedulePaint(false);
+        });
+        it.loaded = it.total;
+        it.status = 'done';
+      } catch (err) {
+        it.status = 'error';
+        it.error = err.message || 'Failed';
+      }
+      schedulePaint(true);
+    }
+  };
+
+  const poolSize = Math.min(UPLOAD_CONCURRENCY, items.length);
+  await Promise.all(Array.from({ length: poolSize }, () => worker()));
+
+  const doneCount = items.filter((it) => it.status === 'done').length;
+  const errCount = items.filter((it) => it.status === 'error').length;
+  if (errCount > 0) {
+    toast(`Uploaded ${doneCount}/${items.length} (${errCount} failed)`, 'error');
+  } else {
+    _uploadHideTimer = setTimeout(() => {
+      _uploadHideTimer = null;
+      const tray = $('uploadTray');
+      if (tray) tray.classList.add('hidden');
+    }, 4500);
+  }
+  if (doneCount > 0) {
     loadPane(side, state.panes[side].path, { restoreScroll: true });
-  } catch (err) {
-    toast(`Upload failed: ${err.message}`, 'error');
   }
 }
 
