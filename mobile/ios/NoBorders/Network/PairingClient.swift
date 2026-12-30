@@ -1,7 +1,9 @@
 import CryptoKit
 import Darwin
 import Foundation
+#if canImport(UIKit)
 import UIKit
+#endif
 
 enum PairingClient {
     static let savedHostsKey = "nb.saved_hosts"
@@ -35,11 +37,15 @@ enum PairingClient {
     }
 
     static func computeHardwareId() -> String {
+        #if canImport(UIKit)
         guard let idfv = UIDevice.current.identifierForVendor?.uuidString, !idfv.isEmpty else {
             return ""
         }
         let digest = SHA256.hash(data: Data("ios:\(idfv)".utf8))
         return digest.prefix(16).map { String(format: "%02x", $0) }.joined()
+        #else
+        return ""
+        #endif
     }
 
     static func deviceModelString() -> String {
@@ -48,7 +54,11 @@ enum PairingClient {
         let machine = withUnsafePointer(to: &sysinfo.machine) {
             $0.withMemoryRebound(to: CChar.self, capacity: 1) { String(cString: $0) }
         }
+        #if canImport(UIKit)
         return machine.isEmpty ? UIDevice.current.model : machine
+        #else
+        return machine.isEmpty ? "macOS" : machine
+        #endif
     }
 
     static func mergeDuplicateHosts(_ hosts: [SavedHost]) -> [SavedHost] {

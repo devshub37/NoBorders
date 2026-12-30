@@ -7,6 +7,23 @@ on:
   pull_request:
     branches: ["main"]
   workflow_dispatch:
+    inputs:
+      apple_runner:
+        description: "macOS runner label for Apple jobs (switch to macos-15 once arm64 capacity recovers)"
+        type: choice
+        default: macos-15-intel
+        options:
+          - macos-15-intel
+          - macos-15
+          - macos-latest
+      platforms:
+        description: "Platforms to run on manual dispatch ('all' or comma-separated: python,windows,android,macos,ios)"
+        type: string
+        default: all
+      run_ios_simulator_tests:
+        description: "Also run XCTests inside the iOS Simulator (slow on Intel runners)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -26,7 +43,7 @@ jobs:
       macos: ${{ steps.filter.outputs.macos }}
       ios: ${{ steps.filter.outputs.ios }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Determine affected jobs
@@ -37,6 +54,7 @@ jobs:
           SHA: ${{ github.sha }}
           BEFORE_SHA: ${{ github.event.before }}
           BASE_REF: ${{ github.base_ref }}
+          INPUT_PLATFORMS: ${{ inputs.platforms || 'all' }}
         run: |
           set -euo pipefail
           set_all() {
@@ -47,9 +65,42 @@ jobs:
             echo "ios=$1" >> "$GITHUB_OUTPUT"
           }
 
-          # Release tags and manual dispatches always build and test every platform.
-          if [[ "$REF" == refs/tags/v* || "$EVENT_NAME" == "workflow_dispatch" ]]; then
-            echo "Tag/manual run: enabling all jobs."
+          # Manual dispatches can target 'all' or a comma-separated subset of platforms.
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            RAW_PLATFORMS="$(echo "${INPUT_PLATFORMS}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+            if [[ -z "$RAW_PLATFORMS" || "$RAW_PLATFORMS" == "all" ]]; then
+              echo "Manual dispatch (all): enabling all jobs."
+              set_all true
+              exit 0
+            fi
+            RUN_PYTHON=false; RUN_WINDOWS=false; RUN_ANDROID=false; RUN_MACOS=false; RUN_IOS=false
+            IFS=',' read -ra PARTS <<< "$RAW_PLATFORMS"
+            for p in "${PARTS[@]}"; do
+              case "$p" in
+                python) RUN_PYTHON=true ;;
+                windows) RUN_WINDOWS=true ;;
+                android) RUN_ANDROID=true ;;
+                macos) RUN_MACOS=true ;;
+                ios) RUN_IOS=true ;;
+                "") ;;
+                *)
+                  echo "::error::Unknown platform in manual dispatch input: $p"
+                  exit 1
+                  ;;
+              esac
+            done
+            echo "python=$RUN_PYTHON" >> "$GITHUB_OUTPUT"
+            echo "windows=$RUN_WINDOWS" >> "$GITHUB_OUTPUT"
+            echo "android=$RUN_ANDROID" >> "$GITHUB_OUTPUT"
+            echo "macos=$RUN_MACOS" >> "$GITHUB_OUTPUT"
+            echo "ios=$RUN_IOS" >> "$GITHUB_OUTPUT"
+            echo "Manual dispatch selected: python=$RUN_PYTHON windows=$RUN_WINDOWS android=$RUN_ANDROID macos=$RUN_MACOS ios=$RUN_IOS"
+            exit 0
+          fi
+
+          # Release tags always build and test every platform so published releases stay complete.
+          if [[ "$REF" == refs/tags/v* ]]; then
+            echo "Tag run: enabling all jobs."
             set_all true
             exit 0
           fi
@@ -111,7 +162,7 @@ jobs:
               noborders/mac/app/*|scripts/build-mac-app.sh|scripts/hub_entry.py)
                 RUN_MACOS=true
                 ;;
-              mobile/ios/*)
+              mobile/ios/*|scripts/run-ios-unit-tests.sh)
                 RUN_IOS=true
                 ;;
               scripts/windows_entry.py|scripts/make_win_version_info.py|noborders/windows/*)
@@ -139,11 +190,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~/.cache/pip
           key: pip-linux-${{ hashFiles('pyproject.toml') }}
@@ -163,11 +214,11 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~/AppData/Local/pip/Cache
           key: pip-win-${{ hashFiles('pyproject.toml') }}
@@ -202,7 +253,7 @@ jobs:
         shell: pwsh
         run: |
           Compress-Archive -Path dist\NoBorders -DestinationPath dist\NoBorders-Windows.zip -Force
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: NoBorders-Windows-App
           path: dist/NoBorders-Windows.zip
@@ -213,12 +264,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: "8.10.2"
       - name: Ensure Android SDK 35 licenses accepted
@@ -295,23 +346,23 @@ jobs:
               fi
             done
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: NoBorders-Android-APK
           path: dist/*.apk
 
   build-macos:
     name: Build macOS
-    needs: [detect-changes, build-android]
-    if: always() && needs.detect-changes.outputs.macos == 'true' && (needs.build-android.result == 'success' || needs.build-android.result == 'skipped')
-    runs-on: macos-15-intel
+    needs: [detect-changes, test-python, build-android]
+    if: always() && needs.detect-changes.outputs.macos == 'true' && (needs.test-python.result == 'success' || needs.test-python.result == 'skipped') && (needs.build-android.result == 'success' || needs.build-android.result == 'skipped')
+    runs-on: ${{ inputs.apple_runner || 'macos-15-intel' }}
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~/Library/Caches/pip
           key: pip-macos-${{ runner.arch }}-${{ hashFiles('pyproject.toml') }}
@@ -320,7 +371,7 @@ jobs:
         run: python scripts/resolve_version.py --ref "${{ github.ref }}" --ref-name "${{ github.ref_name }}"
       - name: Bundle Android APK into macOS Hub
         if: needs.build-android.result == 'success'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: NoBorders-Android-APK
           pattern: NoBorders.apk
@@ -328,10 +379,7 @@ jobs:
       - name: Build NoBorders.app
         run: |
           chmod +x scripts/build-mac-app.sh
-          ./scripts/build-mac-app.sh --no-install --standalone
-          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${NOBORDERS_VERSION_NAME}" NoBorders.app/Contents/Info.plist
-          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${NOBORDERS_BUNDLE_VERSION}" NoBorders.app/Contents/Info.plist
-          codesign --force --deep --sign - NoBorders.app >/dev/null 2>&1 || true
+          ./scripts/build-mac-app.sh --no-install --standalone --skip-smoke-test
       - name: Smoke-test frozen NoBordersHub on macOS
         run: |
           mkdir -p dist
@@ -343,7 +391,7 @@ jobs:
         run: |
           mkdir -p dist
           ditto -c -k --sequesterRsrc --keepParent NoBorders.app dist/NoBorders-macOS.zip
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: NoBorders-macOS-App
           path: dist/NoBorders-macOS.zip
@@ -352,23 +400,19 @@ jobs:
     name: Build & Test iOS
     needs: detect-changes
     if: needs.detect-changes.outputs.ios == 'true'
-    runs-on: macos-15-intel
-    timeout-minutes: 25
+    runs-on: ${{ inputs.apple_runner || 'macos-15-intel' }}
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Resolve release version
         run: python scripts/resolve_version.py --ref "${{ github.ref }}" --ref-name "${{ github.ref_name }}"
-      - name: Cache iOS DerivedData
-        uses: actions/cache@v4
-        with:
-          path: |
-            mobile/ios/build_test
-            mobile/ios/build_ios
-          key: ios-dd-${{ runner.arch }}-${{ hashFiles('mobile/ios/project.yml', 'mobile/ios/**/*.swift') }}
-          restore-keys: ios-dd-${{ runner.arch }}-
+      - name: Run iOS unit tests (hostless native XCTest)
+        run: |
+          chmod +x scripts/run-ios-unit-tests.sh
+          ./scripts/run-ios-unit-tests.sh
       - name: Generate Xcode project
         run: |
           if ! command -v xcodegen >/dev/null 2>&1; then
@@ -385,6 +429,7 @@ jobs:
           cd mobile/ios
           xcodegen generate
       - name: Run iOS unit tests on Simulator
+        if: inputs.run_ios_simulator_tests == true
         working-directory: mobile/ios
         run: |
           SIM_ID="$(xcrun simctl list devices available -j | python3 -c '
@@ -411,7 +456,7 @@ jobs:
           mkdir -p ../../dist Payload
           cp -R build_ios/Build/Products/Release-iphoneos/NoBorders.app Payload/
           zip -qry ../../dist/NoBorders-iOS-Unsigned.ipa Payload
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: NoBorders-iOS-App
           path: dist/NoBorders-iOS-Unsigned.ipa
@@ -422,11 +467,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~/.cache/pip
           key: pip-linux-${{ hashFiles('pyproject.toml') }}
@@ -435,14 +480,14 @@ jobs:
         run: pip install --prefer-binary .
       - name: Resolve release version
         run: python scripts/resolve_version.py --ref "${{ github.ref }}" --ref-name "${{ github.ref_name }}"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
       - name: Generate release and AltStore manifests
         run: |
           python scripts/release_manifest.py --tag "${GITHUB_REF_NAME}" --artifacts-dir artifacts --out-manifest dist/noborders-release.json --out-altstore dist/noborders-altstore.json
       - name: Attach binaries to GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
           files: |

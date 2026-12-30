@@ -6,8 +6,10 @@ cd "$ROOT_DIR"
 
 STANDALONE=0
 NO_INSTALL=0
+SKIP_SMOKE_TEST=0
 [[ "${NOBORDERS_STANDALONE:-0}" == "1" ]] && STANDALONE=1
 [[ "${NOBORDERS_NO_INSTALL:-0}" == "1" ]] && NO_INSTALL=1
+[[ "${NOBORDERS_SKIP_SMOKE_TEST:-0}" == "1" ]] && SKIP_SMOKE_TEST=1
 
 for arg in "$@"; do
   case "$arg" in
@@ -17,8 +19,11 @@ for arg in "$@"; do
     --no-install)
       NO_INSTALL=1
       ;;
+    --skip-smoke-test)
+      SKIP_SMOKE_TEST=1
+      ;;
     -h|--help)
-      echo "Usage: $0 [--standalone] [--no-install]"
+      echo "Usage: $0 [--standalone] [--no-install] [--skip-smoke-test]"
       exit 0
       ;;
     *)
@@ -67,25 +72,43 @@ SWIFT_FILES=(
 )
 SWIFT_FRAMEWORKS=(-framework AppKit -framework SwiftUI -framework CoreImage -framework Combine -framework UserNotifications -framework AVFoundation -framework CoreMedia -framework UniformTypeIdentifiers)
 if command -v lipo >/dev/null 2>&1; then
-  swiftc -O -parse-as-library -target "arm64-apple-macos13.0" "${SWIFT_FRAMEWORKS[@]}" "${SWIFT_FILES[@]}" -o "$MACOS_DIR/NoBorders-arm64" 2>/dev/null &
-  PID_ARM=$!
-  swiftc -O -parse-as-library -target "x86_64-apple-macos13.0" "${SWIFT_FRAMEWORKS[@]}" "${SWIFT_FILES[@]}" -o "$MACOS_DIR/NoBorders-x86_64" 2>/dev/null &
-  PID_X64=$!
+  # Compile slices sequentially to avoid CPU/memory thrashing on small CI runners.
+  ARM_ERR="$(mktemp -t noborders-swift-arm64)"
+  X64_ERR="$(mktemp -t noborders-swift-x86_64)"
   ARM_OK=0
   X64_OK=0
-  wait "$PID_ARM" && ARM_OK=1 || true
-  wait "$PID_X64" && X64_OK=1 || true
+  if swiftc -O -parse-as-library -target "arm64-apple-macos13.0" "${SWIFT_FRAMEWORKS[@]}" "${SWIFT_FILES[@]}" -o "$MACOS_DIR/NoBorders-arm64" 2>"$ARM_ERR"; then
+    ARM_OK=1
+  else
+    echo "WARN: arm64 Swift slice failed (falling back to host arch):" >&2
+    cat "$ARM_ERR" >&2 || true
+  fi
+  if swiftc -O -parse-as-library -target "x86_64-apple-macos13.0" "${SWIFT_FRAMEWORKS[@]}" "${SWIFT_FILES[@]}" -o "$MACOS_DIR/NoBorders-x86_64" 2>"$X64_ERR"; then
+    X64_OK=1
+  else
+    echo "WARN: x86_64 Swift slice failed (falling back to host arch):" >&2
+    cat "$X64_ERR" >&2 || true
+  fi
+  rm -f "$ARM_ERR" "$X64_ERR"
   if [[ "$ARM_OK" == "1" && "$X64_OK" == "1" ]]; then
     lipo -create "$MACOS_DIR/NoBorders-arm64" "$MACOS_DIR/NoBorders-x86_64" -output "$MACOS_DIR/NoBorders"
     rm -f "$MACOS_DIR/NoBorders-arm64" "$MACOS_DIR/NoBorders-x86_64"
   else
-    rm -f "$MACOS_DIR/NoBorders-arm64" "$MACOS_DIR/NoBorders-x86_64"
-    ARCH="$(uname -m)"
-    swiftc -O -parse-as-library \
-      -target "${ARCH}-apple-macos13.0" \
-      "${SWIFT_FRAMEWORKS[@]}" \
-      "${SWIFT_FILES[@]}" \
-      -o "$MACOS_DIR/NoBorders"
+    HOST_ARCH="$(uname -m)"
+    if [[ "$HOST_ARCH" == "arm64" && "$ARM_OK" == "1" ]]; then
+      mv "$MACOS_DIR/NoBorders-arm64" "$MACOS_DIR/NoBorders"
+      rm -f "$MACOS_DIR/NoBorders-x86_64"
+    elif [[ "$HOST_ARCH" == "x86_64" && "$X64_OK" == "1" ]]; then
+      mv "$MACOS_DIR/NoBorders-x86_64" "$MACOS_DIR/NoBorders"
+      rm -f "$MACOS_DIR/NoBorders-arm64"
+    else
+      rm -f "$MACOS_DIR/NoBorders-arm64" "$MACOS_DIR/NoBorders-x86_64"
+      swiftc -O -parse-as-library \
+        -target "${HOST_ARCH}-apple-macos13.0" \
+        "${SWIFT_FRAMEWORKS[@]}" \
+        "${SWIFT_FILES[@]}" \
+        -o "$MACOS_DIR/NoBorders"
+    fi
   fi
 else
   ARCH="$(uname -m)"
@@ -217,7 +240,13 @@ if [[ "$STANDALONE" == "1" ]]; then
     --collect-all aiohttp \
     --collect-all cryptography \
     --collect-all PIL \
-    --collect-all qrcode \
+    --collect-submodules qrcode.image \
+    --hidden-import qrcode \
+    --exclude-module qrcode.tests \
+    --exclude-module PIL.tests \
+    --exclude-module tkinter \
+    --exclude-module _tkinter \
+    --exclude-module pytest \
     --add-data "$ROOT_DIR/noborders/web:noborders/web" \
     --distpath "$PYI_DIST" \
     --workpath "$PYI_WORK" \
@@ -255,7 +284,7 @@ if command -v codesign >/dev/null 2>&1; then
   codesign --force --deep --sign - "$APP_BUNDLE" >/dev/null 2>&1 || true
 fi
 
-if [[ "$STANDALONE" == "1" ]]; then
+if [[ "$STANDALONE" == "1" && "$SKIP_SMOKE_TEST" != "1" ]]; then
   echo "Smoke-testing standalone NoBordersHub..."
   SMOKE_OUT="$(mktemp -t noborders-mac-smoke)"
   if ! "$RESOURCES_DIR/hub/NoBordersHub" --smoke-out "$SMOKE_OUT"; then
