@@ -645,32 +645,26 @@ class MediaStreamBlockSession(
             while (cur <= windowEnd || jobs.isNotEmpty()) {
                 currentCoroutineContext().ensureActive()
                 while (cur <= windowEnd && jobs.size < RELAY_PREFETCH_CONCURRENCY) {
-                    val alreadyDone = synchronized(fetchLock) { inFlight.containsKey(cur) } || isBlockCached(cur, size)
-                    if (alreadyDone) {
-                        cur++
-                        continue
-                    }
-                    val targetBlocks = mutableListOf<Int>()
-                    for (offsetIdx in 0 until RELAY_CHUNK_BLOCKS) {
-                        val cand = cur + offsetIdx
-                        if (cand > windowEnd) break
-                        val avail = synchronized(fetchLock) { !inFlight.containsKey(cand) } && !isBlockCached(cand, size)
-                        if (!avail) break
-                        targetBlocks.add(cand)
-                    }
-                    if (targetBlocks.isEmpty()) {
-                        cur++
-                        continue
-                    }
+                    currentCoroutineContext().ensureActive()
                     val registered = synchronized(fetchLock) {
-                        targetBlocks.map { b ->
+                        val list = mutableListOf<Pair<Int, CompletableDeferred<ByteArray>>>()
+                        for (offsetIdx in 0 until RELAY_CHUNK_BLOCKS) {
+                            val cand = cur + offsetIdx
+                            if (cand > windowEnd || inFlight.containsKey(cand) || isBlockCached(cand, size)) {
+                                break
+                            }
                             val d = CompletableDeferred<ByteArray>()
-                            inFlight[b] = d
-                            b to d
+                            inFlight[cand] = d
+                            list.add(cand to d)
                         }
+                        list
                     }
-                    val firstB = targetBlocks.first()
-                    val lastB = targetBlocks.last()
+                    if (registered.isEmpty()) {
+                        cur++
+                        continue
+                    }
+                    val firstB = registered.first().first
+                    val lastB = registered.last().first
                     val byteStart = firstB.toLong() * blockSize.toLong()
                     val byteEnd = minOf(size - 1L, (lastB.toLong() + 1L) * blockSize.toLong() - 1L)
                     val totalLen = (byteEnd - byteStart + 1L).toInt()
