@@ -61,6 +61,7 @@ SWIFT_FILES=(
   "$ROOT_DIR/noborders/mac/app/HubClient+Permissions.swift"
   "$ROOT_DIR/noborders/mac/app/HubClient+Updater.swift"
   "$ROOT_DIR/noborders/mac/app/Views/PeerRowView.swift"
+  "$ROOT_DIR/noborders/mac/app/Views/LaunchOverlayView.swift"
   "$ROOT_DIR/noborders/mac/app/Views/AccessPopover.swift"
   "$ROOT_DIR/noborders/mac/app/Views/SettingsView.swift"
   "$ROOT_DIR/noborders/mac/app/Views/GuideView.swift"

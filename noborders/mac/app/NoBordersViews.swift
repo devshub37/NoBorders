@@ -22,6 +22,8 @@ struct NoBordersMainView: View {
     @ObservedObject var ui: NoBordersUIState
     var onOpenMediaPlayer: () -> Void = {}
     @Namespace private var motionNS
+    @State private var launchState = LaunchOverlayState(policy: LaunchOverlayPolicy.current())
+    @State private var panesEntered = false
 
     var onlinePeers: [PeerInfo] {
         client.peers.filter { $0.connected }
@@ -57,17 +59,45 @@ struct NoBordersMainView: View {
             }
 
             HStack(alignment: .top, spacing: 18) {
+                let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
                 leftPairingPane
                     .frame(width: 332)
+                    .opacity(panesEntered ? 1 : 0)
+                    .offset(y: panesEntered || reduce ? 0 : 12)
+                    .animation(
+                        reduce ? .linear(duration: 0.01) : .timingCurve(0.22, 1, 0.36, 1, duration: 0.34).delay(0.06),
+                        value: panesEntered
+                    )
 
                 rightWorkspacePane
                     .frame(maxWidth: .infinity)
+                    .opacity(panesEntered ? 1 : 0)
+                    .offset(y: panesEntered || reduce ? 0 : 12)
+                    .animation(
+                        reduce ? .linear(duration: 0.01) : .timingCurve(0.22, 1, 0.36, 1, duration: 0.34).delay(0.13),
+                        value: panesEntered
+                    )
             }
             .padding(18)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(NBTheme.ivory)
         }
         .nbStageFocus(ui.showingRelaySheet || ui.showingFoldersSheet || ui.showingSettingsSheet || ui.showingGuideSheet)
+        .overlay {
+            if launchState.isPresented {
+                LaunchOverlayView(state: $launchState)
+            }
+        }
+        .onAppear {
+            if !launchState.isPresented || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                panesEntered = true
+            }
+        }
+        .onChange(of: launchState.isPresented) { presented in
+            if !presented {
+                panesEntered = true
+            }
+        }
         .overlay(alignment: .bottom) {
             if let toast = client.toastMessage {
                 Text(toast)

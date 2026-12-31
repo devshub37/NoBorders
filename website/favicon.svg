@@ -1,8 +1,46 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <rect x="6" y="6" width="116" height="116" rx="28" fill="#110F0D" stroke="#3E3024" stroke-width="4"/>
-  <rect x="24" y="36" width="46" height="48" rx="10" fill="#FFFFFF"/>
-  <rect x="58" y="42" width="46" height="48" rx="10" fill="#7D4E2D" stroke="#110F0D" stroke-width="4"/>
-  <rect x="44" y="57" width="40" height="14" rx="7" fill="#F8F5F0"/>
-  <circle cx="52" cy="64" r="3.5" fill="#110F0D"/>
-  <circle cx="76" cy="64" r="3.5" fill="#7D4E2D"/>
+  <defs>
+    <radialGradient id="nbBg" cx="50%" cy="48%" r="58%">
+      <stop offset="0%" stop-color="#281C12"/>
+      <stop offset="68%" stop-color="#15120F"/>
+      <stop offset="100%" stop-color="#110F0D"/>
+    </radialGradient>
+    <linearGradient id="nbIvory" x1="0" y1="0" x2="0.85" y2="1">
+      <stop offset="0%" stop-color="#FFFEFC"/>
+      <stop offset="60%" stop-color="#F6F0E6"/>
+      <stop offset="100%" stop-color="#E6DDD0"/>
+    </linearGradient>
+    <linearGradient id="nbBronze" x1="0" y1="0" x2="0.8" y2="1">
+      <stop offset="0%" stop-color="#AE7C50"/>
+      <stop offset="42%" stop-color="#7D4E2D"/>
+      <stop offset="100%" stop-color="#53311A"/>
+    </linearGradient>
+    <linearGradient id="nbRim" x1="0" y1="0" x2="0.8" y2="1">
+      <stop offset="0%" stop-color="#E2BC94"/>
+      <stop offset="50%" stop-color="#A8764A"/>
+      <stop offset="100%" stop-color="#6B4226"/>
+    </linearGradient>
+    <linearGradient id="nbBridge" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#F5EDE0"/>
+      <stop offset="50%" stop-color="#FFF9EE"/>
+      <stop offset="100%" stop-color="#DFC4A2"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="128" height="128" rx="28" fill="url(#nbBg)"/>
+  <!-- Left landscape desktop card (warm ivory ceramic) -->
+  <rect x="22" y="37" width="46" height="54" rx="11" fill="url(#nbIvory)"/>
+  <!-- Right portrait phone card sculpted with a smooth semicircular bridge cutout -->
+  <path
+    d="M78,24 H92 A13,13 0 0 1 105,37 V91 A13,13 0 0 1 92,104 H78 A13,13 0 0 1 65,91 V79 C65,74.5 68.5,72 72.5,72 H75 A8,8 0 0 0 75,56 H72.5 C68.5,56 65,53.5 65,49 V37 A13,13 0 0 1 78,24 Z"
+    fill="url(#nbBronze)"
+    stroke="url(#nbRim)"
+    stroke-width="2"
+    stroke-linejoin="round"
+  />
+  <!-- Dissolving center bridge channel flowing smoothly between both cards -->
+  <rect x="46" y="56" width="36" height="16" rx="8" fill="url(#nbBridge)" fill-opacity="0.96"/>
+  <path d="M53,64 C60,64 62,59 69,59 C73,59 75,61 75,64" fill="none" stroke="#C69A72" stroke-opacity="0.35" stroke-width="1.5"/>
+  <!-- Left & right glowing device bridge nodes -->
+  <circle cx="54" cy="64" r="3.6" fill="#FFFFFF"/>
+  <circle cx="74" cy="64" r="3.6" fill="#FFFFFF"/>
 </svg>

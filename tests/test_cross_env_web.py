@@ -188,6 +188,23 @@ async def test_host_admin_workspace_all_flows(tmp_path: Path, profile_key: str) 
         async with open_env_page(f"{hub_url}/", profile_key) as page:
             # Wait for loopback auto-bootstrap & onboarding card when idle
             await page.wait_until("document.getElementById('onboardPinValue') !== null")
+            await page.wait_until("document.documentElement.getAttribute('data-launch-state') === 'complete'")
+            brand_state = await page.eval(
+                """(() => {
+                    const ov = document.getElementById('nbLaunchOverlay');
+                    const title = document.querySelector('#btnBrandHome .brand-title');
+                    const mac = document.getElementById('macNameLabel');
+                    return {
+                        overlayComplete: ov ? ov.classList.contains('is-complete') : false,
+                        overlayDisplay: ov ? getComputedStyle(ov).display : '',
+                        brandTitle: title ? title.textContent.trim() : '',
+                        macLabel: mac ? mac.textContent.trim() : '',
+                    };
+                })()"""
+            )
+            assert brand_state["overlayComplete"] is True and brand_state["overlayDisplay"] == "none", brand_state
+            assert brand_state["brandTitle"] == "NoBorders", brand_state
+            assert brand_state["macLabel"].startswith("TestHostHub"), brand_state
             await page.assert_clean("admin_idle_onboarding")
             pin_text = await page.eval("document.getElementById('onboardPinValue').textContent.trim()")
             assert len(pin_text.replace(" ", "")) == 6
@@ -861,6 +878,24 @@ async def test_opening_landing_animation_all_surfaces(tmp_path: Path, profile_ke
                     )
                     for sel in normal_selectors:
                         await page.check_hit_test_unblocked(sel, context=f"launch_{name}")
+                    if name == "hub_web":
+                        await page.check_hit_test_unblocked("#btnBrandHome", context="launch_hub_brand")
+                        hub_meta = await page.eval(
+                            """(() => {
+                                const ov = document.getElementById('nbLaunchOverlay');
+                                const title = document.querySelector('#btnBrandHome .brand-title');
+                                const mac = document.getElementById('macNameLabel');
+                                return {
+                                    overlayComplete: ov ? ov.classList.contains('is-complete') : false,
+                                    overlayDisplay: ov ? getComputedStyle(ov).display : '',
+                                    brandTitle: title ? title.textContent.trim() : '',
+                                    macLabel: mac ? mac.textContent.trim() : '',
+                                };
+                            })()"""
+                        )
+                        assert hub_meta["overlayComplete"] and hub_meta["overlayDisplay"] == "none", hub_meta
+                        assert hub_meta["brandTitle"] == "NoBorders", hub_meta
+                        assert len(hub_meta["macLabel"]) > 0, hub_meta
                     await page.assert_clean(f"launch_complete_{name}")
 
                 # 2. Reduced motion: resolves immediately to "complete" and does not block controls
@@ -874,4 +909,14 @@ async def test_opening_landing_animation_all_surfaces(tmp_path: Path, profile_ke
                     )
                     for sel in reduced_selectors:
                         await rpage.check_hit_test_unblocked(sel, context=f"reduced_{name}")
+                    if name == "hub_web":
+                        await rpage.check_hit_test_unblocked("#btnBrandHome", context="reduced_hub_brand")
+                        rmeta = await rpage.eval(
+                            """(() => ({
+                                brandTitle: document.querySelector('#btnBrandHome .brand-title')?.textContent.trim() || '',
+                                macLabel: document.getElementById('macNameLabel')?.textContent.trim() || '',
+                            }))()"""
+                        )
+                        assert rmeta["brandTitle"] == "NoBorders", rmeta
+                        assert len(rmeta["macLabel"]) > 0, rmeta
                     await rpage.assert_clean(f"launch_reduced_{name}")

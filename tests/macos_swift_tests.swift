@@ -452,6 +452,116 @@ private func testMediaPlayerCore() throws {
     }
 }
 
+private func testLaunchOverlayPolicyAndState() throws {
+    try runTest("LaunchOverlayPolicy bounded duration, reduced motion, and smoke bypass") {
+        let activePolicy = LaunchOverlayPolicy(
+            durationMs: 620,
+            reduceMotion: false,
+            isSmokeOrTestEnvironment: false
+        )
+        try expect(!activePolicy.shouldSkipAnimation, "normal launch should not skip animation")
+        try expectEqual(activePolicy.effectiveDurationMs, 620, "default effectiveDurationMs")
+        try expect(activePolicy.effectiveDurationMs <= LaunchOverlayPolicy.maxDurationMs, "effectiveDurationMs must stay <= 800ms")
+
+        let clampedPolicy = LaunchOverlayPolicy(
+            durationMs: 2400,
+            reduceMotion: false,
+            isSmokeOrTestEnvironment: false
+        )
+        try expectEqual(clampedPolicy.effectiveDurationMs, 800, "over-budget duration must clamp to 800ms")
+
+        let zeroPolicy = LaunchOverlayPolicy(
+            durationMs: 0,
+            reduceMotion: false,
+            isSmokeOrTestEnvironment: false
+        )
+        try expect(zeroPolicy.shouldSkipAnimation, "zero duration skips animation")
+        try expectEqual(zeroPolicy.effectiveDurationMs, 0, "zero duration -> 0ms")
+
+        let reducedPolicy = LaunchOverlayPolicy(
+            durationMs: 620,
+            reduceMotion: true,
+            isSmokeOrTestEnvironment: false
+        )
+        try expect(reducedPolicy.shouldSkipAnimation, "reduceMotion must skip animation")
+        try expectEqual(reducedPolicy.effectiveDurationMs, 0, "reduceMotion effectiveDurationMs must be 0")
+
+        let smokePolicy = LaunchOverlayPolicy(
+            durationMs: 620,
+            reduceMotion: false,
+            isSmokeOrTestEnvironment: true
+        )
+        try expect(smokePolicy.shouldSkipAnimation, "smoke/test environment must skip animation")
+        try expect(
+            LaunchOverlayPolicy.detectSmokeOrTestEnvironment(arguments: ["NoBorders", "--smoke-out", "/tmp/out.txt"], environment: [:]),
+            "detects --smoke-out"
+        )
+        try expect(
+            LaunchOverlayPolicy.detectSmokeOrTestEnvironment(arguments: ["NoBorders", "--smoke-test"], environment: [:]),
+            "detects --smoke-test"
+        )
+        try expect(
+            LaunchOverlayPolicy.detectSmokeOrTestEnvironment(arguments: ["NoBorders"], environment: ["XCTestConfigurationFilePath": "/tmp/test.xctestconfiguration"]),
+            "detects XCTest environment"
+        )
+        try expect(
+            !LaunchOverlayPolicy.detectSmokeOrTestEnvironment(arguments: ["NoBorders"], environment: [:]),
+            "normal args/env do not trigger smoke bypass"
+        )
+        try expectEqual(LaunchOverlayPolicy.counterPercent(progress: -0.2), 0, "clamps negative counter")
+        try expectEqual(LaunchOverlayPolicy.counterPercent(progress: 0.5), 50, "50% counter")
+        try expectEqual(LaunchOverlayPolicy.counterPercent(progress: 1.5), 100, "clamps >100% counter")
+    }
+
+    try runTest("LaunchOverlayState lifecycle, dismiss, and completion transitions") {
+        let reducedPolicy = LaunchOverlayPolicy(durationMs: 620, reduceMotion: true, isSmokeOrTestEnvironment: false)
+        let skippedState = LaunchOverlayState(policy: reducedPolicy)
+        try expectEqual(skippedState.phase, .completed, "reduced motion initializes directly as completed")
+        try expect(!skippedState.isPresented, "reduced motion does not present overlay")
+        try expect(!skippedState.blocksInteraction, "reduced motion never blocks interaction")
+        try expect(skippedState.didSkip, "didSkip set on reduced motion")
+        try expectEqual(skippedState.dismissReason, .reducedMotion, "dismissReason recorded as reducedMotion")
+        try expectEqual(skippedState.counterText, "100%", "skipped counter starts at 100%")
+
+        let policy = LaunchOverlayPolicy(durationMs: 600, reduceMotion: false, isSmokeOrTestEnvironment: false)
+        var state = LaunchOverlayState(policy: policy)
+        try expectEqual(state.phase, .animating, "normal launch starts animating")
+        try expect(state.isPresented, "animating overlay is presented")
+        try expect(state.blocksInteraction, "animating overlay intercepts dismiss taps")
+        try expect(!state.didSkip, "didSkip false")
+        try expectEqual(state.counterText, "0%", "starts at 0%")
+
+        state.advance(toElapsedMs: 300, policy: policy)
+        try expectEqual(state.phase, .animating, "midpoint stays animating")
+        try expectEqual(state.counterText, "50%", "midpoint counter is 50%")
+
+        state.advance(toElapsedMs: 520, policy: policy)
+        try expectEqual(state.phase, .dismissing, "late progress enters dismissing fade")
+        try expect(state.isPresented, "still presented during fade-out")
+
+        state.advance(toElapsedMs: 600, policy: policy)
+        try expectEqual(state.phase, .completed, "reaching effectiveDurationMs completes")
+        try expect(!state.isPresented, "completed overlay is removed")
+        try expect(!state.blocksInteraction, "completed overlay does not block interaction")
+        try expectEqual(state.dismissReason, .completed, "natural finish reason")
+        try expectEqual(state.counterText, "100%", "final counter is 100%")
+
+        var clickDismissed = LaunchOverlayState(policy: policy)
+        clickDismissed.advance(toElapsedMs: 150, policy: policy)
+        clickDismissed.dismiss(reason: .userClick)
+        try expectEqual(clickDismissed.phase, .completed, "click immediately completes")
+        try expect(!clickDismissed.isPresented, "click removes overlay")
+        try expectEqual(clickDismissed.dismissReason, .userClick, "click reason preserved")
+        clickDismissed.dismiss(reason: .userKey)
+        try expectEqual(clickDismissed.dismissReason, .userClick, "subsequent dismiss is idempotent")
+
+        var keyDismissed = LaunchOverlayState(policy: policy)
+        keyDismissed.dismiss(reason: .userKey)
+        try expectEqual(keyDismissed.phase, .completed, "key immediately completes")
+        try expectEqual(keyDismissed.dismissReason, .userKey, "key reason preserved")
+    }
+}
+
 @main
 enum MacOSSwiftTests {
     @MainActor
@@ -461,6 +571,7 @@ enum MacOSSwiftTests {
             try testAppSettings()
             try testHubApiClientHelpers()
             try testMediaPlayerCore()
+            try testLaunchOverlayPolicyAndState()
             print("ALL SWIFT TESTS PASSED (\(passedTests) suites)")
             Darwin.exit(0)
         } catch {

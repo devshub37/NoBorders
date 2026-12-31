@@ -15,7 +15,7 @@ from ..controller import (
     policy_summary,
 )
 from ..dialogs.access import open_peer_access_popover
-from ..theme import THEME, make_scaler, resolve_fonts, styled_button
+from ..theme import LivePulseIndicator, THEME, make_scaler, resolve_fonts, styled_button
 from .player import open_media_player
 
 
@@ -184,9 +184,10 @@ class PeersView:
 
         for p in online + offline[:4]:
             connected = bool(p.get("connected"))
+            row_bg = THEME["ivory"] if connected else THEME["white"]
             row = tk.Frame(
                 self.list_frame,
-                bg=THEME["ivory"] if connected else THEME["white"],
+                bg=row_bg,
                 highlightbackground=THEME["border"],
                 highlightthickness=1,
                 padx=s(12),
@@ -194,7 +195,47 @@ class PeersView:
             )
             row.pack(fill="x", pady=(0, s(8)))
 
-            info = tk.Frame(row, bg=row["bg"])
+            hover_border = THEME["brown"] if connected else THEME["border_strong"]
+
+            def _bind_row_hover(card: tk.Frame, border_hi: str) -> None:
+                def _on_enter(_e: Any) -> None:
+                    try:
+                        if card.winfo_exists():
+                            card.configure(highlightbackground=border_hi)
+                    except tk.TclError:
+                        pass
+
+                def _on_leave(e: Any) -> None:
+                    try:
+                        if not card.winfo_exists():
+                            return
+                        x0 = card.winfo_rootx()
+                        y0 = card.winfo_rooty()
+                        x1 = x0 + card.winfo_width()
+                        y1 = y0 + card.winfo_height()
+                        if x0 <= e.x_root < x1 and y0 <= e.y_root < y1:
+                            return
+                        card.configure(highlightbackground=THEME["border"])
+                    except tk.TclError:
+                        pass
+
+                card.bind("<Enter>", _on_enter)
+                card.bind("<Leave>", _on_leave)
+
+            _bind_row_hover(row, hover_border)
+
+            pulse = LivePulseIndicator(
+                row,
+                bg=row_bg,
+                active=connected,
+                size=16,
+                dot_color=THEME["green"],
+                idle_color=THEME["border_strong"],
+                scale=self.scale,
+            )
+            pulse.pack(side="left", padx=(0, s(8)))
+
+            info = tk.Frame(row, bg=row_bg)
             info.pack(side="left", fill="x", expand=True)
             title = f"{p.get('name', 'Phone')}  ·  {str(p.get('platform', 'phone')).upper()}"
             tk.Label(

@@ -5,12 +5,16 @@ import UIKit
 struct ClipboardTab: View {
     @EnvironmentObject var manager: HybridConnectionManager
     @Binding var actionError: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var clipDraft = ""
     @State private var clipDraftImage: UIImage? = nil
     @State private var clipPhotoItem: PhotosPickerItem? = nil
     @State private var clipFeedback: String? = nil
     @State private var clipFeedbackTask: Task<Void, Never>? = nil
+    @State private var jellyScaleX: CGFloat = 1.0
+    @State private var jellyScaleY: CGFloat = 1.0
+    @State private var jellyTask: Task<Void, Never>? = nil
 
     var body: some View {
         NavigationStack {
@@ -77,14 +81,14 @@ struct ClipboardTab: View {
                             clipDraftImage = nil
                             Task {
                                 await manager.pushClipboardImage(img)
-                                showClipFeedback("Image sent")
+                                showClipFeedback("Image sent ✓")
                             }
                         } else {
                             let val = clipDraft
                             clipDraft = ""
                             Task {
                                 await manager.pushClipboard(val)
-                                showClipFeedback("Sent")
+                                showClipFeedback("Sent ✓")
                             }
                         }
                     }
@@ -94,10 +98,24 @@ struct ClipboardTab: View {
                 }
 
                 if let fb = clipFeedback {
-                    Text(fb)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(Color.nbBrown)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack {
+                        HStack(spacing: 6) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.caption.weight(.bold))
+                            Text(fb)
+                                .font(.caption.weight(.semibold))
+                        }
+                        .foregroundStyle(Color.nbGreen)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color.nbGreen.opacity(0.12), in: Capsule())
+                        .overlay(Capsule().stroke(Color.nbGreen.opacity(0.28), lineWidth: 1))
+                        .scaleEffect(x: jellyScaleX, y: jellyScaleY, anchor: .center)
+                        .accessibilityAddTraits(.isStaticText)
+
+                        Spacer()
+                    }
+                    .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .leading)))
                 }
 
                 List(manager.clipboardHistory) { item in
@@ -114,7 +132,7 @@ struct ClipboardTab: View {
                                 HStack(spacing: 10) {
                                     Button {
                                         manager.copyImageToPasteboard(img)
-                                        showClipFeedback("Image copied to clipboard")
+                                        showClipFeedback("Copied ✓")
                                     } label: {
                                         Label("Copy", systemImage: "doc.on.doc")
                                             .font(.caption.weight(.medium))
@@ -155,7 +173,7 @@ struct ClipboardTab: View {
                         .contentShape(Rectangle())
                         .onTapGesture {
                             manager.copyTextToPasteboard(item.text)
-                            showClipFeedback("Copied to clipboard")
+                            showClipFeedback("Copied ✓")
                         }
                     }
                 }
@@ -168,12 +186,49 @@ struct ClipboardTab: View {
     }
 
     private func showClipFeedback(_ message: String) {
-        clipFeedback = message
+        if reduceMotion {
+            clipFeedback = message
+            jellyScaleX = 1.0
+            jellyScaleY = 1.0
+        } else {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.72)) {
+                clipFeedback = message
+            }
+            triggerJellyPop()
+        }
         clipFeedbackTask?.cancel()
         clipFeedbackTask = Task {
             try? await Task.sleep(nanoseconds: 1_800_000_000)
             if !Task.isCancelled {
-                clipFeedback = nil
+                if reduceMotion {
+                    clipFeedback = nil
+                } else {
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        clipFeedback = nil
+                    }
+                }
+            }
+        }
+    }
+
+    private func triggerJellyPop() {
+        jellyTask?.cancel()
+        jellyTask = Task { @MainActor in
+            withAnimation(.easeOut(duration: 0.09)) {
+                jellyScaleX = 1.12
+                jellyScaleY = 0.88
+            }
+            try? await Task.sleep(nanoseconds: 90_000_000)
+            if Task.isCancelled { return }
+            withAnimation(.easeInOut(duration: 0.11)) {
+                jellyScaleX = 0.95
+                jellyScaleY = 1.06
+            }
+            try? await Task.sleep(nanoseconds: 110_000_000)
+            if Task.isCancelled { return }
+            withAnimation(.spring(response: 0.24, dampingFraction: 0.58)) {
+                jellyScaleX = 1.0
+                jellyScaleY = 1.0
             }
         }
     }
@@ -183,7 +238,7 @@ struct ClipboardTab: View {
             if let err = err {
                 actionError = err.localizedDescription
             } else {
-                showClipFeedback("Saved image to Photos")
+                showClipFeedback("Saved to Photos ✓")
             }
         }
     }

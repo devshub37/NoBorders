@@ -44,7 +44,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -153,8 +152,9 @@ fun ClipboardTab(
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
                 items(clipHistory) { item ->
                     if (item.kind == "image" && !item.imageB64.isNullOrBlank()) {
-                        val bmp by produceState<Bitmap?>(initialValue = null, item.imageB64) {
-                            value = withContext(Dispatchers.IO) {
+                        var bmp by remember(item.imageB64) { mutableStateOf<Bitmap?>(null) }
+                        LaunchedEffect(item.imageB64) {
+                            bmp = withContext(Dispatchers.IO) {
                                 manager.decodeClipboardBitmap(item.imageB64)
                             }
                         }

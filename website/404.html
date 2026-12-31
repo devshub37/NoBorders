@@ -7,6 +7,8 @@
   <title>Page Not Found — NoBorders</title>
   <meta name="description" content="The page you requested could not be found on NoBorders." />
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="icon" href="/assets/favicon-32.png" type="image/png" sizes="32x32" />
+  <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png" sizes="180x180" />
   <style>
     :root {
       --obsidian: #110F0D;
@@ -73,6 +75,8 @@
       justify-content: center;
     }
     a {
+      position: relative;
+      overflow: hidden;
       display: inline-flex;
       align-items: center;
       justify-content: center;
@@ -82,7 +86,7 @@
       font-size: 14px;
       font-weight: 700;
       text-decoration: none;
-      transition: transform 0.14s ease, background 0.14s ease;
+      transition: transform 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
     }
     a:hover { transform: translateY(-1px); }
     a:focus-visible { outline: 3px solid var(--lime); outline-offset: 3px; }
@@ -93,6 +97,35 @@
       border: 1px solid rgba(248, 245, 240, 0.28);
     }
     .secondary:hover { background: rgba(248, 245, 240, 0.08); }
+    @media (prefers-reduced-motion: no-preference) {
+      .actions .primary {
+        box-shadow: 0 4px 0 #1f6b47;
+      }
+      .actions .secondary {
+        box-shadow: 0 4px 0 rgba(198, 154, 114, 0.24);
+      }
+      .actions a:active {
+        transform: translateY(4px);
+        box-shadow: 0 0 0 transparent;
+      }
+      .actions a::after {
+        content: "";
+        position: absolute;
+        top: -10px;
+        bottom: -10px;
+        left: -44px;
+        width: 32px;
+        background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.45), transparent);
+        transform: skewX(-22deg) translateX(0);
+        pointer-events: none;
+      }
+      .actions a:hover::after {
+        animation: notFoundShine 580ms cubic-bezier(0.22, 1, 0.36, 1);
+      }
+    }
+    @keyframes notFoundShine {
+      to { transform: skewX(-22deg) translateX(260px); }
+    }
   </style>
 </head>
 <body>

@@ -28,6 +28,7 @@ from ..hub.server import WEB_STATIC_DIR
 from .controller import CustomRootEntry, DesktopSettings, HubController
 from .dialogs import open_folders_dialog, open_guide_dialog, open_settings_dialog, open_update_dialog
 from .theme import (
+    LivePulseIndicator,
     THEME,
     build_app_icon_image,
     build_media_player_url,
@@ -42,6 +43,7 @@ from .theme import (
     windows_startup_command,
 )
 from .views import ClipboardView, PairingView, PeersView, build_media_player_button
+from .views.splash import LaunchSplashOverlay
 
 __all__ = [
     "CustomRootEntry",
@@ -353,6 +355,17 @@ def launch_gui() -> None:
         bg=THEME["obsidian"],
     ).pack(side="left")
 
+    hub_pulse = LivePulseIndicator(
+        title_row,
+        bg=THEME["obsidian"],
+        active=False,
+        size=14,
+        dot_color="#4ADE80",
+        idle_color=THEME["muted"],
+        scale=scale,
+    )
+    hub_pulse.pack(side="left", padx=(s(8), 0))
+
     status_pill = tk.Label(
         title_row,
         text="Starting...",
@@ -362,7 +375,7 @@ def launch_gui() -> None:
         padx=s(8),
         pady=s(2),
     )
-    status_pill.pack(side="left", padx=(s(10), 0))
+    status_pill.pack(side="left", padx=(s(4), 0))
 
     version_pill = styled_button(
         title_row,
@@ -648,6 +661,7 @@ def launch_gui() -> None:
             text=pill_txt,
             bg=THEME["green"] if online else THEME["brown"],
         )
+        hub_pulse.set_active(online)
         device_lbl.configure(text=f"{snap.get('mac_name', '')}  ·  http://127.0.0.1:{snap.get('port', 8765)}")
 
         roots_cnt = len(snap.get("roots") or [])
@@ -745,6 +759,7 @@ def launch_gui() -> None:
         quit_app()
 
     root.protocol("WM_DELETE_WINDOW", on_close)
+    LaunchSplashOverlay(root, scale=scale)
     refresh_ui_now()
     root.after(700, tick)
     root.after(int(controller.update_poll_interval_sec * 1000), periodic_update_poll)

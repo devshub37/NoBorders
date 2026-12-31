@@ -52,9 +52,13 @@ body.nb-modal-open .app-shell {
 body.nb-fast-nav .app-shell,
 body.nb-fast-nav .modal,
 body.nb-fast-nav .clipboard-panel,
-body.nb-fast-nav .m-tab svg {
+body.nb-fast-nav .m-tab svg,
+body.nb-fast-nav .file-list.nb-handoff .file-row,
+body.nb-fast-nav .connected-dot::after,
+body.nb-fast-nav #peerCountPill.online::after {
   transition-duration: 0.01ms !important;
   animation-duration: 0.01ms !important;
+  animation-delay: 0ms !important;
 }
 
 /* Obsidian Top Bar */
@@ -69,11 +73,28 @@ body.nb-fast-nav .m-tab svg {
   color: inherit; cursor: pointer; font: inherit;
 }
 .brand-btn:hover .brand-title { color: var(--brown-light); }
+.nb-roll-clip {
+  display: inline-block; overflow: hidden; height: 1.2em; line-height: 1.2; vertical-align: bottom;
+}
+.nb-roll-text { display: inline-block; position: relative; }
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .nb-roll-text { transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1); }
+  .nb-roll-text::after {
+    content: attr(data-roll); position: absolute; left: 0; top: 100%; color: var(--brown-light);
+  }
+  .brand-btn:hover .nb-roll-text,
+  .brand-btn:focus-visible .nb-roll-text,
+  #btnPopOutPlayer:hover .nb-roll-text,
+  #btnPopOutPlayer:focus-visible .nb-roll-text {
+    transform: translateY(-100%);
+  }
+}
 .brand-text { display: flex; flex-direction: column; min-width: 0; }
 .brand-mark {
   width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; flex-shrink: 0;
-  background: var(--charcoal); border: 1px solid #3c3024;
+  overflow: hidden; background: transparent;
 }
+.brand-mark img { width: 100%; height: 100%; display: block; object-fit: cover; }
 .brand-title { font-weight: 700; font-size: 15px; line-height: 1.15; letter-spacing: -0.015em; color: var(--white); }
 .brand-sub {
   font-size: 11.5px; color: var(--brown-light); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -86,12 +107,22 @@ body.nb-fast-nav .m-tab svg {
   white-space: nowrap;
 }
 .pill-status {
+  position: relative;
   cursor: pointer; background: var(--charcoal); color: #d8c8b6; border-color: #382f27;
   transition: background .14s, border-color .14s, color .14s;
 }
 .pill-status:hover { background: #2c251f; border-color: #544638; color: var(--white); }
 .pill-status.online {
   background: rgba(45, 106, 79, 0.28); color: #b7ebd0; border-color: rgba(116, 198, 157, 0.42);
+}
+#peerCountPill.online::after {
+  content: ""; position: absolute; inset: -1px; border-radius: 999px; pointer-events: none;
+  border: 1.5px solid rgba(116, 198, 157, 0.68);
+  animation: nbPillBeacon 2s ease-out infinite;
+}
+@keyframes nbPillBeacon {
+  0% { transform: scale(1); opacity: 0.7; }
+  100% { transform: scale(1.14, 1.38); opacity: 0; }
 }
 .pill.warn { background: rgba(217, 119, 6, 0.16); color: #fcd34d; border-color: rgba(217, 119, 6, 0.35); }
 .pill-bridge { background: #ffffff; color: var(--obsidian); border: 1px solid #ffffff; }
@@ -111,8 +142,25 @@ body.nb-fast-nav .m-tab svg {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   border: 1px solid var(--border); background: var(--white); color: var(--ink);
   border-radius: 8px; padding: 7px 12px; font-size: 12.5px; font-weight: 600; cursor: pointer;
-  text-decoration: none; white-space: nowrap; position: relative;
+  text-decoration: none; white-space: nowrap; position: relative; overflow: hidden;
   transition: background .14s, border-color .14s, color .14s, transform .12s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .connected-storage-btn::after,
+  .share-big-btn::after,
+  #btnMountFinder::after {
+    content: ""; position: absolute; top: -8px; bottom: -8px; left: -44px; width: 32px;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.46), transparent);
+    transform: skewX(-22deg) translateX(0); pointer-events: none;
+  }
+  .connected-storage-btn:hover::after,
+  .share-big-btn:hover::after,
+  #btnMountFinder:hover::after {
+    animation: nbBtnShine 600ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+@keyframes nbBtnShine {
+  to { transform: skewX(-22deg) translateX(360px); }
 }
 .btn:hover { background: var(--linen); border-color: var(--border-hi); }
 .btn:active { transform: scale(0.965); }
@@ -552,11 +600,11 @@ body.nb-fast-nav .m-tab svg {
   0% { background-position: 200% 0; }
   100% { background-position: -200% 0; }
 }
-.file-list.nb-handoff .file-row {
-  animation: nbRowReveal 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+.file-list.nb-handoff .file-row.nb-row-in {
+  animation: nbRowReveal 200ms cubic-bezier(0.22, 1, 0.36, 1) calc(min(var(--nb-i, 0), 10) * 22ms) backwards;
 }
 @keyframes nbRowReveal {
-  from { opacity: 0; transform: translateY(4px); }
+  from { opacity: 0; transform: translateY(8px); }
   to { opacity: 1; transform: translateY(0); }
 }
 
@@ -636,8 +684,18 @@ body.nb-fast-nav .m-tab svg {
 .connected-hero-meta { min-width: 0; flex: 1; }
 .connected-hero-title-row { display: flex; align-items: center; gap: 7px; flex-wrap: nowrap; min-width: 0; }
 .connected-dot {
+  position: relative;
   width: 8px; height: 8px; border-radius: 999px; flex-shrink: 0;
   background: var(--ok); box-shadow: 0 0 0 3px rgba(45, 106, 79, 0.25);
+}
+.connected-dot:not(.reconnecting)::after {
+  content: ""; position: absolute; inset: 0; border-radius: 999px; pointer-events: none;
+  border: 1.5px solid var(--ok);
+  animation: nbBeaconRing 1.8s ease-out infinite;
+}
+@keyframes nbBeaconRing {
+  0% { transform: scale(1); opacity: 0.72; }
+  100% { transform: scale(2.6); opacity: 0; }
 }
 .connected-dot.reconnecting { background: #d9a05b; box-shadow: 0 0 0 3px rgba(217, 160, 91, 0.25); }
 .connected-hero-title-row h3 {
@@ -1248,11 +1306,18 @@ body.nb-fast-nav .m-tab svg {
   width: 74px;
   height: 74px;
   border-radius: 20px;
-  background: var(--charcoal);
+  background: var(--obsidian);
   border: 1.5px solid rgba(198, 154, 114, 0.48);
   display: grid;
   place-items: center;
   box-shadow: 0 18px 46px rgba(0, 0, 0, 0.45);
+}
+.nb-launch-emblem img {
+  width: 66px;
+  height: 66px;
+  display: block;
+  object-fit: cover;
+  border-radius: 16px;
 }
 .nb-launch-ring {
   position: absolute;

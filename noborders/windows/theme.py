@@ -164,31 +164,72 @@ def build_qr_pil_image(text: str, size: int = 232) -> Image.Image:
     return canvas
 
 
+def _squircle_mask(size: int, n: float = 4.6) -> Image.Image:
+    """Build a smooth supersampled Apple-style continuous squircle alpha mask."""
+    import math
+
+    ss = 4 if size <= 256 else 2
+    sw = size * ss
+    c = (sw - 1) / 2.0
+    r = sw * 0.495
+    steps = 360 if size <= 128 else 540
+    pts = []
+    for i in range(steps):
+        t = 2.0 * math.pi * i / steps
+        ct, st = math.cos(t), math.sin(t)
+        pts.append(
+            (
+                c + math.copysign(abs(ct) ** (2.0 / n), ct) * r,
+                c + math.copysign(abs(st) ** (2.0 / n), st) * r,
+            )
+        )
+    mask = Image.new("L", (sw, sw), 0)
+    ImageDraw.Draw(mask).polygon(pts, fill=255)
+    return mask.resize((size, size), Image.Resampling.LANCZOS)
+
+
+def _find_brand_icon_source() -> Optional[Path]:
+    """Locate the bundled Concept A brand artwork for runtime window/tray icons."""
+    candidates: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "noborders" / "web" / "icons" / "icon-512.png")
+    repo_root = Path(__file__).resolve().parents[1]
+    candidates.extend(
+        [
+            repo_root / "web" / "icons" / "icon-512.png",
+            repo_root / "mac" / "app" / "icon_master.png",
+        ]
+    )
+    for path in candidates:
+        if path.is_file():
+            return path
+    return None
+
+
 def build_app_icon_image(size: int = 128) -> Image.Image:
-    """Render the NoBorders Obsidian/White/Brown bridge icon."""
+    """Render the NoBorders Obsidian/Ivory/Bronze Concept A bridge icon."""
+    src_path = _find_brand_icon_source()
+    if src_path is not None:
+        raw = Image.open(src_path).convert("RGBA").resize((size, size), Image.Resampling.LANCZOS)
+        out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+        out.paste(raw, (0, 0), _squircle_mask(size))
+        return out
+
+    # Fallback vector-like render matching Concept A if asset files are absent
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
-    pad = max(2, int(size * 0.06))
-    rad = max(6, int(size * 0.22))
+    s = size / 128.0
+    draw.rounded_rectangle([0, 0, size - 1, size - 1], radius=max(6, int(round(28 * s))), fill=(17, 15, 13, 255))
+    draw.rounded_rectangle([22 * s, 37 * s, 68 * s, 91 * s], radius=max(3, 11 * s), fill=(246, 240, 230, 255))
     draw.rounded_rectangle(
-        [pad, pad, size - pad, size - pad],
-        radius=rad,
-        fill=(17, 15, 13, 255),
-        outline=(125, 78, 45, 255),
-        width=max(2, size // 32),
-    )
-    draw.rounded_rectangle(
-        [int(size * 0.22), int(size * 0.30), int(size * 0.56), int(size * 0.66)],
-        radius=max(3, size // 12),
-        fill=(255, 255, 255, 255),
-    )
-    draw.rounded_rectangle(
-        [int(size * 0.44), int(size * 0.34), int(size * 0.78), int(size * 0.70)],
-        radius=max(3, size // 12),
+        [65 * s, 24 * s, 105 * s, 104 * s],
+        radius=max(3, 13 * s),
         fill=(125, 78, 45, 255),
-        outline=(17, 15, 13, 255),
-        width=max(2, size // 36),
+        outline=(198, 154, 114, 255),
+        width=max(1, int(round(2 * s))),
     )
+    draw.rounded_rectangle([46 * s, 56 * s, 82 * s, 72 * s], radius=max(2, 8 * s), fill=(251, 246, 238, 255))
     return img
 
 
@@ -264,7 +305,7 @@ def styled_button(
     pady: int = 6,
     scale: float = 1.0,
 ) -> "tk.Button":
-    """Create a flat, hover-responsive NoBorders button."""
+    """Create a flat, hover- and press-responsive NoBorders button (`press-down` #01)."""
     import tkinter as tk
 
     font_family, _ = resolve_fonts()
@@ -283,16 +324,49 @@ def styled_button(
         padx=s(padx),
         pady=s(pady),
         cursor="hand2",
-        highlightthickness=0,
+        highlightthickness=1,
+        highlightbackground=bg,
     )
     btn._nb_base_bg = bg  # type: ignore[attr-defined]
     btn._nb_base_fg = fg  # type: ignore[attr-defined]
     btn._nb_base_hover = hover_bg or bg  # type: ignore[attr-defined]
     btn._nb_base_text = text  # type: ignore[attr-defined]
     btn._nb_confirm_active = False  # type: ignore[attr-defined]
-    if hover_bg:
-        btn.bind("<Enter>", lambda _e: None if getattr(btn, "_nb_confirm_active", False) else btn.configure(bg=hover_bg))
-        btn.bind("<Leave>", lambda _e: None if getattr(btn, "_nb_confirm_active", False) else btn.configure(bg=bg))
+    btn._nb_hovered = False  # type: ignore[attr-defined]
+
+    hover_border = THEME["border_strong"] if bg in (THEME["white"], THEME["ivory"], THEME["linen"]) else THEME["brown_soft"]
+
+    def _on_enter(_e: Any) -> None:
+        btn._nb_hovered = True  # type: ignore[attr-defined]
+        if getattr(btn, "_nb_confirm_active", False):
+            return
+        btn.configure(bg=hover_bg or bg, highlightbackground=hover_border)
+
+    def _on_leave(_e: Any) -> None:
+        btn._nb_hovered = False  # type: ignore[attr-defined]
+        if getattr(btn, "_nb_confirm_active", False):
+            return
+        btn.configure(bg=bg, highlightbackground=bg, relief="flat")
+
+    def _on_press(_e: Any) -> None:
+        if getattr(btn, "_nb_confirm_active", False):
+            return
+        btn.configure(relief="sunken", highlightbackground=THEME["brown"])
+
+    def _on_release(_e: Any) -> None:
+        if getattr(btn, "_nb_confirm_active", False):
+            return
+        hovered = bool(getattr(btn, "_nb_hovered", False))
+        btn.configure(
+            relief="flat",
+            bg=(hover_bg or bg) if hovered else bg,
+            highlightbackground=hover_border if hovered else bg,
+        )
+
+    btn.bind("<Enter>", _on_enter)
+    btn.bind("<Leave>", _on_leave)
+    btn.bind("<ButtonPress-1>", _on_press)
+    btn.bind("<ButtonRelease-1>", _on_release)
     return btn
 
 
@@ -321,10 +395,11 @@ def pulse_confirm_button(root: "tk.Misc", btn: Optional["tk.Button"], ok_text: s
         activeforeground=THEME["white"],
         highlightbackground=ok_bg,
         highlightthickness=2,
+        relief="flat",
     )
     root.after(
         140,
-        lambda: btn.winfo_exists() and getattr(btn, "_nb_confirm_active", False) and btn.configure(highlightthickness=0),
+        lambda: btn.winfo_exists() and getattr(btn, "_nb_confirm_active", False) and btn.configure(highlightthickness=1),
     )
 
     def _restore() -> None:
@@ -342,9 +417,175 @@ def pulse_confirm_button(root: "tk.Misc", btn: Optional["tk.Button"], ok_text: s
                     fg=base_fg,
                     activebackground=base_hover,
                     activeforeground=base_fg,
-                    highlightthickness=0,
+                    highlightbackground=base_bg,
+                    highlightthickness=1,
+                    relief="flat",
                 )
         except Exception:
             pass
 
     btn._nb_confirm_after = root.after(1350, _restore)  # type: ignore[attr-defined]
+
+
+def _parse_hex_rgb(color: str) -> tuple[int, int, int]:
+    c = color.strip().lstrip("#")
+    if len(c) == 3:
+        c = "".join(ch * 2 for ch in c)
+    if len(c) != 6:
+        return (31, 110, 67)
+    return (int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16))
+
+
+def _blend_hex(fg_hex: str, bg_hex: str, alpha: float) -> str:
+    a = max(0.0, min(1.0, float(alpha)))
+    fr, fg, fb = _parse_hex_rgb(fg_hex)
+    br, bg, bb = _parse_hex_rgb(bg_hex)
+    r = int(round(br + (fr - br) * a))
+    g = int(round(bg + (fg - bg) * a))
+    b = int(round(bb + (fb - bb) * a))
+    return f"#{r:02X}{g:02X}{b:02X}"
+
+
+class LivePulseIndicator:
+    """Canvas concentric `live-pulse` (#66/seq #64) indicator with strict `<Destroy>` cleanup."""
+
+    def __init__(
+        self,
+        parent: "tk.Misc",
+        *,
+        bg: str,
+        active: bool = False,
+        size: int = 16,
+        dot_color: str = THEME["green"],
+        idle_color: str = THEME["border_strong"],
+        scale: float = 1.0,
+        reduce_motion: Optional[bool] = None,
+    ) -> None:
+        import tkinter as tk
+
+        s = make_scaler(scale)
+        self.px = max(12, s(size))
+        self.bg = bg
+        self.dot_color = dot_color
+        self.idle_color = idle_color
+        if reduce_motion is None:
+            env_flag = os.environ.get("NOBORDERS_REDUCE_MOTION", "").strip().lower()
+            reduce_motion = env_flag in ("1", "true", "yes", "on")
+        self.reduce_motion = bool(reduce_motion)
+        self._active = False
+        self._destroyed = False
+        self._after_id: Optional[str] = None
+        self._phase = 0
+        self._steps = 16
+
+        self.canvas = tk.Canvas(
+            parent,
+            width=self.px,
+            height=self.px,
+            bg=bg,
+            highlightthickness=0,
+            bd=0,
+        )
+        cx = self.px / 2.0
+        dot_r = max(2.5, self.px * 0.22)
+        self._ring_id = self.canvas.create_oval(
+            cx - dot_r,
+            cx - dot_r,
+            cx + dot_r,
+            cx + dot_r,
+            outline=bg,
+            width=1.4,
+        )
+        self._dot_id = self.canvas.create_oval(
+            cx - dot_r,
+            cx - dot_r,
+            cx + dot_r,
+            cx + dot_r,
+            fill=idle_color,
+            outline="",
+        )
+        self.canvas.bind("<Destroy>", self._on_destroy)
+        self.set_active(active)
+
+    def pack(self, **kwargs: Any) -> None:
+        self.canvas.pack(**kwargs)
+
+    def set_active(self, active: bool) -> None:
+        active_flag = bool(active)
+        if self._destroyed:
+            return
+        if active_flag == self._active and (not active_flag or self._after_id is not None or self.reduce_motion):
+            return
+        self._active = active_flag
+        self._cancel_after()
+        try:
+            if not self.canvas.winfo_exists():
+                return
+        except Exception:
+            return
+        if not self._active:
+            cx = self.px / 2.0
+            dot_r = max(2.5, self.px * 0.22)
+            self.canvas.itemconfigure(self._dot_id, fill=self.idle_color)
+            self.canvas.coords(self._ring_id, cx - dot_r, cx - dot_r, cx + dot_r, cx + dot_r)
+            self.canvas.itemconfigure(self._ring_id, outline=self.bg)
+            return
+
+        self.canvas.itemconfigure(self._dot_id, fill=self.dot_color)
+        if self.reduce_motion:
+            return
+        self._phase = 0
+        self._tick()
+
+    def _cancel_after(self) -> None:
+        aid = self._after_id
+        self._after_id = None
+        if aid is not None:
+            try:
+                self.canvas.after_cancel(aid)
+            except Exception:
+                pass
+
+    def _tick(self) -> None:
+        if self._destroyed or not self._active:
+            return
+        try:
+            if not self.canvas.winfo_exists():
+                self._cancel_after()
+                return
+        except Exception:
+            self._cancel_after()
+            return
+
+        t = (self._phase % self._steps) / float(self._steps)
+        eased = 1.0 - (1.0 - t) ** 2
+        cx = self.px / 2.0
+        min_r = max(2.5, self.px * 0.22)
+        max_r = max(min_r + 2.0, (self.px / 2.0) - 1.5)
+        r = min_r + (max_r - min_r) * eased
+        ring_color = _blend_hex(self.dot_color, self.bg, 0.72 * (1.0 - eased))
+
+        try:
+            self.canvas.coords(self._ring_id, cx - r, cx - r, cx + r, cx + r)
+            self.canvas.itemconfigure(self._ring_id, outline=ring_color)
+            self._phase = (self._phase + 1) % self._steps
+            self._after_id = self.canvas.after(95, self._tick)
+        except Exception:
+            self._cancel_after()
+
+    def _on_destroy(self, event: Any = None) -> None:
+        if event is not None and getattr(event, "widget", None) is not self.canvas:
+            return
+        self._destroyed = True
+        self._active = False
+        self._cancel_after()
+
+    def destroy(self) -> None:
+        self._destroyed = True
+        self._active = False
+        self._cancel_after()
+        try:
+            if self.canvas.winfo_exists():
+                self.canvas.destroy()
+        except Exception:
+            pass

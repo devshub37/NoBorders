@@ -123,19 +123,56 @@ struct ViewOnlyBadge: View {
 struct NBMarkView: View {
     var size: CGFloat = 34
 
-    var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
-                .fill(NBTheme.charcoal)
-                .overlay(
-                    RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
-                        .stroke(Color(red: 60 / 255, green: 48 / 255, blue: 36 / 255), lineWidth: 1)
-                )
-            Image(systemName: "arrow.left.arrow.right.circle.fill")
-                .font(.system(size: size * 0.52, weight: .semibold))
-                .foregroundStyle(NBTheme.white, NBTheme.brownLight)
+    private var bundledIcon: NSImage? {
+        guard let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns") else {
+            return nil
         }
-        .frame(width: size, height: size)
+        return NSImage(contentsOf: url)
+    }
+
+    var body: some View {
+        if let icon = bundledIcon {
+            Image(nsImage: icon)
+                .resizable()
+                .interpolation(.high)
+                .aspectRatio(contentMode: .fit)
+                .frame(width: size * 1.18, height: size * 1.18)
+                .frame(width: size, height: size)
+        } else {
+            // Crisp Concept A Dissolving Bridge fallback for non-bundled contexts/tests
+            let s = size / 128.0
+            ZStack {
+                RoundedRectangle(cornerRadius: 28 * s, style: .continuous)
+                    .fill(NBTheme.obsidian)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 28 * s, style: .continuous)
+                            .stroke(Color(red: 60 / 255, green: 48 / 255, blue: 36 / 255), lineWidth: max(1, 2 * s))
+                    )
+                // Left landscape ivory desktop card
+                RoundedRectangle(cornerRadius: 11 * s, style: .continuous)
+                    .fill(NBTheme.ivory)
+                    .frame(width: 46 * s, height: 54 * s)
+                    .offset(x: -19 * s, y: 0)
+                // Right portrait saddle-brown phone card
+                RoundedRectangle(cornerRadius: 13 * s, style: .continuous)
+                    .fill(NBTheme.brown)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 13 * s, style: .continuous)
+                            .stroke(NBTheme.brownLight, lineWidth: max(1, 2 * s))
+                    )
+                    .frame(width: 40 * s, height: 80 * s)
+                    .offset(x: 21 * s, y: 0)
+                // Dissolving center bridge pill + two glowing nodes
+                Capsule()
+                    .fill(Color(red: 251 / 255, green: 246 / 255, blue: 238 / 255))
+                    .frame(width: 36 * s, height: 16 * s)
+                HStack(spacing: 12.8 * s) {
+                    Circle().fill(Color.white).frame(width: 7.2 * s, height: 7.2 * s)
+                    Circle().fill(Color.white).frame(width: 7.2 * s, height: 7.2 * s)
+                }
+            }
+            .frame(width: size, height: size)
+        }
     }
 }
 
@@ -152,6 +189,31 @@ struct NBActionButtonStyle: ButtonStyle {
     var compact: Bool = false
 
     func makeBody(configuration: Configuration) -> some View {
+        NBActionButtonBody(
+            configuration: configuration,
+            variant: variant,
+            compact: compact
+        )
+    }
+}
+
+private struct NBActionButtonBody: View {
+    let configuration: ButtonStyleConfiguration
+    let variant: NBActionButtonStyle.Variant
+    let compact: Bool
+
+    @State private var isHovered: Bool = false
+    @State private var shineProgress: CGFloat = -0.4
+
+    private var supportsShine: Bool {
+        variant == .black || variant == .brown
+    }
+
+    var body: some View {
+        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let pressed = configuration.isPressed
+        let cornerRadius: CGFloat = compact ? 8 : 9
+
         configuration.label
             .font(.system(size: compact ? 12 : 12.5, weight: .semibold))
             .lineLimit(1)
@@ -159,14 +221,53 @@ struct NBActionButtonStyle: ButtonStyle {
             .padding(.horizontal, compact ? 10 : 14)
             .padding(.vertical, compact ? 6 : 8)
             .foregroundStyle(foreground)
-            .background(background(isPressed: configuration.isPressed))
-            .clipShape(RoundedRectangle(cornerRadius: compact ? 8 : 9, style: .continuous))
+            .background(background(isPressed: pressed, isHovered: isHovered))
+            .overlay {
+                if supportsShine && !reduce {
+                    GeometryReader { geo in
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(0.0),
+                                Color.white.opacity(0.24),
+                                Color.white.opacity(0.0),
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                        .frame(width: max(24, geo.size.width * 0.48))
+                        .rotationEffect(.degrees(18))
+                        .offset(x: geo.size.width * shineProgress)
+                        .opacity(isHovered ? 1.0 : 0.0)
+                    }
+                    .allowsHitTesting(false)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: compact ? 8 : 9, style: .continuous)
-                    .stroke(border, lineWidth: 1)
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .stroke(border(isHovered: isHovered), lineWidth: 1)
             )
-            .scaleEffect(configuration.isPressed ? 0.985 : 1.0)
-            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
+            .shadow(
+                color: pressLipColor,
+                radius: 0,
+                x: 0,
+                y: pressed ? 0 : (compact ? 1.5 : 2)
+            )
+            .offset(y: pressed ? (compact ? 1.25 : 1.5) : 0)
+            .scaleEffect(pressed ? 0.985 : 1.0)
+            .animation(reduce ? .linear(duration: 0.01) : .easeOut(duration: 0.1), value: pressed)
+            .onHover { hovering in
+                isHovered = hovering
+                guard supportsShine && !reduce else { return }
+                if hovering {
+                    shineProgress = -0.45
+                    withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.44)) {
+                        shineProgress = 1.35
+                    }
+                } else {
+                    shineProgress = -0.45
+                }
+            }
     }
 
     private var foreground: Color {
@@ -178,28 +279,43 @@ struct NBActionButtonStyle: ButtonStyle {
         }
     }
 
-    private func background(isPressed: Bool) -> Color {
+    private func background(isPressed: Bool, isHovered: Bool) -> Color {
         switch variant {
         case .black:
-            return isPressed ? Color(red: 38 / 255, green: 32 / 255, blue: 26 / 255) : NBTheme.obsidian
+            if isPressed { return Color(red: 38 / 255, green: 32 / 255, blue: 26 / 255) }
+            return isHovered ? Color(red: 28 / 255, green: 24 / 255, blue: 20 / 255) : NBTheme.obsidian
         case .brown:
-            return isPressed ? NBTheme.brownHover : NBTheme.brown
+            if isPressed { return NBTheme.brownHover }
+            return isHovered ? Color(red: 140 / 255, green: 88 / 255, blue: 52 / 255) : NBTheme.brown
         case .outline:
-            return isPressed ? NBTheme.linen : NBTheme.white
+            if isPressed { return NBTheme.linen }
+            return isHovered ? Color(red: 247 / 255, green: 244 / 255, blue: 239 / 255) : NBTheme.white
         case .subtleDark:
-            return isPressed ? Color(red: 44 / 255, green: 37 / 255, blue: 31 / 255) : NBTheme.charcoal
+            if isPressed { return Color(red: 44 / 255, green: 37 / 255, blue: 31 / 255) }
+            return isHovered ? Color(red: 38 / 255, green: 32 / 255, blue: 27 / 255) : NBTheme.charcoal
         case .danger:
-            return isPressed ? Color(red: 155 / 255, green: 44 / 255, blue: 44 / 255, opacity: 0.16) : NBTheme.dangerBg
+            if isPressed { return Color(red: 155 / 255, green: 44 / 255, blue: 44 / 255, opacity: 0.16) }
+            return isHovered ? Color(red: 155 / 255, green: 44 / 255, blue: 44 / 255, opacity: 0.13) : NBTheme.dangerBg
         }
     }
 
-    private var border: Color {
+    private func border(isHovered: Bool) -> Color {
         switch variant {
         case .black: return NBTheme.obsidian
         case .brown: return NBTheme.brown
-        case .outline: return NBTheme.border
-        case .subtleDark: return Color(red: 56 / 255, green: 47 / 255, blue: 39 / 255)
-        case .danger: return Color(red: 155 / 255, green: 44 / 255, blue: 44 / 255, opacity: 0.28)
+        case .outline: return isHovered ? NBTheme.borderStrong : NBTheme.border
+        case .subtleDark: return Color(red: isHovered ? 78 / 255 : 56 / 255, green: isHovered ? 66 / 255 : 47 / 255, blue: isHovered ? 56 / 255 : 39 / 255)
+        case .danger: return Color(red: 155 / 255, green: 44 / 255, blue: 44 / 255, opacity: isHovered ? 0.42 : 0.28)
+        }
+    }
+
+    private var pressLipColor: Color {
+        switch variant {
+        case .black: return Color.black.opacity(0.28)
+        case .brown: return Color(red: 82 / 255, green: 48 / 255, blue: 24 / 255, opacity: 0.45)
+        case .outline: return NBTheme.borderStrong.opacity(0.75)
+        case .subtleDark: return Color.black.opacity(0.32)
+        case .danger: return Color(red: 155 / 255, green: 44 / 255, blue: 44 / 255, opacity: 0.18)
         }
     }
 }

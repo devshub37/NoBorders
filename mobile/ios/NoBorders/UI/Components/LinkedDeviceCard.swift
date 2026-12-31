@@ -12,6 +12,9 @@ struct LinkedDeviceCard: View {
     let onAccess: () -> Void
     let onUnlink: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var appeared = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+
     private var dotColor: Color {
         if isActive {
             return isConnected ? Color.nbGreen : Color.nbBrown
@@ -40,9 +43,11 @@ struct LinkedDeviceCard: View {
         VStack(alignment: .leading, spacing: 8) {
             Button(action: onSelect) {
                 HStack(spacing: 10) {
-                    Circle()
-                        .fill(dotColor)
-                        .frame(width: 8, height: 8)
+                    LivePulseDot(
+                        color: dotColor,
+                        isPulsing: isActive && isConnected,
+                        size: 8
+                    )
 
                     Image(systemName: isActive ? "laptopcomputer.and.arrow.down" : "laptopcomputer")
                         .font(.body.weight(.medium))
@@ -123,5 +128,17 @@ struct LinkedDeviceCard: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .stroke(isActive ? Color.nbBrown.opacity(0.45) : Color.nbBorder, lineWidth: 1)
         )
+        .opacity(appeared || reduceMotion ? 1 : 0)
+        .offset(y: (appeared || reduceMotion) ? 0 : 12)
+        .onAppear {
+            guard !appeared else { return }
+            if reduceMotion {
+                appeared = true
+            } else {
+                withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
+                    appeared = true
+                }
+            }
+        }
     }
 }

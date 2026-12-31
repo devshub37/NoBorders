@@ -473,7 +473,7 @@ export async function loadPane(side, vpath, opts = {}) {
     pState.entries = data.entries || [];
     folderEntriesCache.set(`${side}:${pState.path}`, pState.entries);
     renderBreadcrumbs(side);
-    renderEntries(side, { handoff: showedSkeleton });
+    renderEntries(side, { handoff: showedSkeleton, stagger: true });
     if (isMediaDrawerOpen()) syncMediaDrawerFromFolder(side);
     if (listEl) listEl.removeAttribute('aria-busy');
     restorePaneScroll(side, pState.path, restoreScroll);
@@ -824,7 +824,12 @@ export function renderEntries(side, opts = {}) {
   pState._thumbQueue = [];
   listEl.innerHTML = '';
   syncViewModeBtn(side);
-  listEl.classList.toggle('nb-handoff', Boolean(opts.handoff && !prefersReducedMotion()));
+  const useRowMotion = Boolean(
+    (opts.handoff || opts.stagger) &&
+      !prefersReducedMotion() &&
+      !document.body.classList.contains('nb-fast-nav')
+  );
+  listEl.classList.toggle('nb-handoff', useRowMotion);
   if ('IntersectionObserver' in window) {
     const dropEl = $(side === 'mac' ? 'dropMac' : 'dropPhone');
     pState._thumbObserver = new IntersectionObserver(
@@ -935,8 +940,9 @@ export function renderEntries(side, opts = {}) {
   pState.entries.forEach((entry, idx) => {
     const row = document.createElement('div');
     row.className = 'file-row' + (pState.selected.has(entry.path) ? ' selected' : '');
-    if (opts.handoff && !prefersReducedMotion() && idx < 12) {
-      row.style.animationDelay = `${idx * 22}ms`;
+    if (useRowMotion && idx < 12) {
+      row.classList.add('nb-row-in');
+      row.style.setProperty('--nb-i', String(Math.min(idx, 10)));
     }
 
     const chk = document.createElement('input');

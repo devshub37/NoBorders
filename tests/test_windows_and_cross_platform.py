@@ -276,6 +276,121 @@ def test_windows_smoke_and_version_info(tmp_path: Path):
     assert content.startswith("OK ")
 
 
+def test_windows_launch_splash_overlay_lifecycle_and_destroy_cancels_afters():
+    import time
+    import pytest
+    tk = pytest.importorskip("tkinter")
+    from noborders.windows.theme import LivePulseIndicator, styled_button
+    from noborders.windows.views.splash import LaunchSplashOverlay
+
+    try:
+        root = tk.Tk()
+    except tk.TclError as exc:
+        pytest.skip(f"Tk display unavailable: {exc}")
+
+    root.withdraw()
+    try:
+        # 1) Reduced-motion bypasses overlay and schedules zero callbacks
+        reduced_calls = 0
+
+        def _on_reduced() -> None:
+            nonlocal reduced_calls
+            reduced_calls += 1
+
+        reduced = LaunchSplashOverlay(root, duration_ms=520, reduce_motion=True, on_complete=_on_reduced)
+        assert not reduced.is_active
+        assert reduced.dismissed
+        assert reduced.frame is None
+        assert len(reduced.after_ids) == 0
+        assert reduced_calls == 1
+
+        # 2) Bounded duration clamp <= 800ms + natural completion teardown
+        completed_calls = 0
+
+        def _on_done() -> None:
+            nonlocal completed_calls
+            completed_calls += 1
+
+        splash = LaunchSplashOverlay(root, duration_ms=2400, reduce_motion=False, on_complete=_on_done)
+        assert splash.duration_ms <= LaunchSplashOverlay.MAX_DURATION_MS
+        assert splash.duration_ms == 800
+        splash.dismiss()
+        assert completed_calls == 1
+        assert len(splash.after_ids) == 0
+
+        fast_done = 0
+
+        def _on_fast_done() -> None:
+            nonlocal fast_done
+            fast_done += 1
+
+        fast = LaunchSplashOverlay(root, duration_ms=90, reduce_motion=False, on_complete=_on_fast_done)
+        assert fast.is_active
+        assert fast.frame is not None and fast.frame.winfo_exists()
+        assert len(fast.after_ids) > 0
+
+        deadline = time.monotonic() + 1.5
+        while fast.is_active and time.monotonic() < deadline:
+            root.update()
+            time.sleep(0.01)
+
+        assert not fast.is_active
+        assert fast.dismissed
+        assert fast.progress == 1.0
+        assert len(fast.after_ids) == 0
+        assert fast_done == 1
+        assert fast.frame is not None and not fast.frame.winfo_exists()
+
+        # 3) Click / key event dismisses immediately and cleans up after callbacks
+        btn = styled_button(
+            root,
+            text="Test",
+            command=lambda: None,
+            bg="#110F0D",
+            fg="#FFFFFF",
+            hover_bg="#241F1A",
+        )
+        btn.pack()
+
+        clickable = LaunchSplashOverlay(root, duration_ms=520, reduce_motion=False)
+        assert clickable.is_active and len(clickable.after_ids) > 0
+        assert clickable.frame is not None
+        clickable._on_dismiss_event()
+        assert clickable.dismissed and not clickable.is_active
+        assert len(clickable.after_ids) == 0
+        assert not clickable.frame.winfo_exists()
+        root.update()
+    finally:
+        try:
+            root.destroy()
+        except tk.TclError:
+            pass
+
+    # 4) Early root.destroy() mid-animation cancels all scheduled after IDs cleanly on <Destroy>
+    root2 = tk.Tk()
+    root2.withdraw()
+    early_done = 0
+
+    def _on_early_done() -> None:
+        nonlocal early_done
+        early_done += 1
+
+    splash2 = LaunchSplashOverlay(root2, duration_ms=520, reduce_motion=False, on_complete=_on_early_done)
+    pulse = LivePulseIndicator(root2, bg="#110F0D", active=True, reduce_motion=False)
+    pulse.pack()
+    assert len(splash2.after_ids) > 0
+    assert pulse._after_id is not None
+
+    root2.update()
+    root2.destroy()
+
+    assert splash2._destroyed is True
+    assert len(splash2.after_ids) == 0
+    assert early_done == 1
+    assert pulse._destroyed is True
+    assert pulse._after_id is None
+
+
 def test_hub_smoke_and_macos_build_guards(tmp_path: Path):
     import json
     from noborders.hub.cli import main as hub_main

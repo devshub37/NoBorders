@@ -32,6 +32,43 @@ struct ViewOnlyBadge: View {
     }
 }
 
+/// Live pulse beacon status dot (`live-pulse`, #66 / seq #64).
+struct LivePulseDot: View {
+    let color: Color
+    var isPulsing: Bool = true
+    var size: CGFloat = 8
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pulseCycle = false
+
+    private static let isRunningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+
+    var body: some View {
+        ZStack {
+            if isPulsing && !reduceMotion && !Self.isRunningTests {
+                Circle()
+                    .stroke(color.opacity(0.65), lineWidth: 1.5)
+                    .frame(width: size, height: size)
+                    .scaleEffect(pulseCycle ? 2.4 : 1.0)
+                    .opacity(pulseCycle ? 0.0 : 0.65)
+                    .animation(.easeOut(duration: 1.7).repeatForever(autoreverses: false), value: pulseCycle)
+                    .onAppear {
+                        pulseCycle = true
+                    }
+                    .onDisappear {
+                        pulseCycle = false
+                    }
+            }
+
+            Circle()
+                .fill(color)
+                .frame(width: size, height: size)
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
 /// Compact transport / status capsule pill.
 struct StatusBadgePill: View {
     let text: String
@@ -52,6 +89,37 @@ struct StatusBadgePill: View {
     }
 }
 
+private struct CompactActionButtonBody<Label: View>: View {
+    let label: Label
+    let compact: Bool
+    let fillWidth: Bool
+    let foreground: Color
+    let background: Color
+    let border: Color
+    let isPressed: Bool
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        label
+            .font(.system(size: compact ? 12 : 13, weight: .semibold))
+            .lineLimit(1)
+            .fixedSize(horizontal: !fillWidth, vertical: false)
+            .frame(maxWidth: fillWidth ? .infinity : nil)
+            .padding(.horizontal, compact ? 10 : 14)
+            .padding(.vertical, compact ? 6 : 8)
+            .foregroundStyle(foreground)
+            .background(background)
+            .clipShape(RoundedRectangle(cornerRadius: compact ? 8 : 9, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: compact ? 8 : 9, style: .continuous)
+                    .stroke(border, lineWidth: 1)
+            )
+            .scaleEffect(isPressed && !reduceMotion ? 0.97 : 1.0)
+            .animation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.72), value: isPressed)
+    }
+}
+
 /// Standardized compact rounded action button aligned across Android, iOS, and macOS.
 struct CompactActionButtonStyle: ButtonStyle {
     enum Variant {
@@ -66,22 +134,15 @@ struct CompactActionButtonStyle: ButtonStyle {
     var fillWidth: Bool = false
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: compact ? 12 : 13, weight: .semibold))
-            .lineLimit(1)
-            .fixedSize(horizontal: !fillWidth, vertical: false)
-            .frame(maxWidth: fillWidth ? .infinity : nil)
-            .padding(.horizontal, compact ? 10 : 14)
-            .padding(.vertical, compact ? 6 : 8)
-            .foregroundStyle(foreground)
-            .background(background(isPressed: configuration.isPressed))
-            .clipShape(RoundedRectangle(cornerRadius: compact ? 8 : 9, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: compact ? 8 : 9, style: .continuous)
-                    .stroke(border, lineWidth: 1)
-            )
-            .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
-            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
+        CompactActionButtonBody(
+            label: configuration.label,
+            compact: compact,
+            fillWidth: fillWidth,
+            foreground: foreground,
+            background: background(isPressed: configuration.isPressed),
+            border: border,
+            isPressed: configuration.isPressed
+        )
     }
 
     private var foreground: Color {

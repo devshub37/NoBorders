@@ -207,6 +207,23 @@ function updateMobileTabIndicator(activeBtn, snap = false) {
 }
 
 function bindShellEvents() {
+  const wrapTextRoll = (el) => {
+    if (!el || el.querySelector('.nb-roll-clip')) return;
+    const text = (el.textContent || '').trim();
+    if (!text) return;
+    el.textContent = '';
+    const clip = document.createElement('span');
+    clip.className = 'nb-roll-clip';
+    const inner = document.createElement('span');
+    inner.className = 'nb-roll-text';
+    inner.dataset.roll = text;
+    inner.textContent = text;
+    clip.appendChild(inner);
+    el.appendChild(clip);
+  };
+  wrapTextRoll(document.querySelector('#btnBrandHome .brand-title'));
+  wrapTextRoll($('btnPopOutPlayer'));
+
   const brandBtn = $('btnBrandHome');
   if (brandBtn) {
     brandBtn.onclick = () => {

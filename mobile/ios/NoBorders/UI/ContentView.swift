@@ -4,37 +4,54 @@ import UIKit
 struct ContentView: View {
     @EnvironmentObject var manager: HybridConnectionManager
     @Environment(\.openURL) private var openURL
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var showingFolderPicker = false
     @State private var actionError: String? = nil
     @State private var altStoreFallbackNotice: String? = nil
     @State private var accessTarget: (macId: String?, title: String)? = nil
     @State private var showingAccessSheet = false
+    @State private var showLaunchOverlay = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
 
     var body: some View {
-        TabView {
-            FilesTab(actionError: $actionError)
-                .tabItem { Label("Device", systemImage: "laptopcomputer") }
+        ZStack {
+            TabView {
+                FilesTab(actionError: $actionError)
+                    .tabItem { Label("Device", systemImage: "laptopcomputer") }
 
-            PhoneStorageTab(
-                showingFolderPicker: $showingFolderPicker,
-                onOpenAccess: openAccessSheet
-            )
-            .tabItem { Label("Phone", systemImage: "folder.badge.plus") }
+                PhoneStorageTab(
+                    showingFolderPicker: $showingFolderPicker,
+                    onOpenAccess: openAccessSheet
+                )
+                .tabItem { Label("Phone", systemImage: "folder.badge.plus") }
 
-            ClipboardTab(actionError: $actionError)
-                .tabItem { Label("Clipboard", systemImage: "doc.on.clipboard") }
+                ClipboardTab(actionError: $actionError)
+                    .tabItem { Label("Clipboard", systemImage: "doc.on.clipboard") }
 
-            ConnectTab(onOpenAccess: openAccessSheet)
-                .tabItem { Label("Connect", systemImage: "qrcode.viewfinder") }
+                ConnectTab(onOpenAccess: openAccessSheet)
+                    .tabItem { Label("Connect", systemImage: "qrcode.viewfinder") }
 
-            SettingsTab(
-                showingFolderPicker: $showingFolderPicker,
-                altStoreFallbackNotice: $altStoreFallbackNotice,
-                onOpenAccess: openAccessSheet,
-                onOpenSideStoreOrAltStore: openSideStoreOrAltStore
-            )
-            .tabItem { Label("Settings", systemImage: "gearshape.fill") }
+                SettingsTab(
+                    showingFolderPicker: $showingFolderPicker,
+                    altStoreFallbackNotice: $altStoreFallbackNotice,
+                    onOpenAccess: openAccessSheet,
+                    onOpenSideStoreOrAltStore: openSideStoreOrAltStore
+                )
+                .tabItem { Label("Settings", systemImage: "gearshape.fill") }
+            }
+
+            if showLaunchOverlay && !reduceMotion {
+                LaunchOverlayView {
+                    showLaunchOverlay = false
+                }
+                .transition(.opacity)
+                .zIndex(100)
+            }
+        }
+        .onAppear {
+            if reduceMotion {
+                showLaunchOverlay = false
+            }
         }
         .sheet(isPresented: $showingFolderPicker) {
             FolderPicker { url in

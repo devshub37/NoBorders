@@ -1,5 +1,6 @@
 package com.noborders.app.ui.components
 
+import android.animation.ValueAnimator
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -11,8 +12,13 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -22,6 +28,8 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -51,7 +59,9 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.noborders.app.storage.NoBordersDocumentsProvider
@@ -116,6 +126,58 @@ fun SettingsCard(
 }
 
 @Composable
+fun LivePulseDot(
+    isLive: Boolean,
+    modifier: Modifier = Modifier,
+    color: Color = NbOnlineGreen,
+    inactiveColor: Color = NbMuted,
+    size: Dp = 8.dp
+) {
+    val animatorsEnabled = remember { ValueAnimator.areAnimatorsEnabled() }
+    if (isLive && animatorsEnabled) {
+        val transition = rememberInfiniteTransition(label = "livePulse")
+        val ringScale by transition.animateFloat(
+            initialValue = 1f,
+            targetValue = 2.4f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1700, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "livePulseScale"
+        )
+        val ringAlpha by transition.animateFloat(
+            initialValue = 0.62f,
+            targetValue = 0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1700, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "livePulseAlpha"
+        )
+        Canvas(modifier = modifier.size(size)) {
+            val baseRadius = this.size.minDimension / 2f
+            drawCircle(
+                color = color.copy(alpha = ringAlpha),
+                radius = baseRadius * ringScale,
+                style = Stroke(width = 1.5.dp.toPx())
+            )
+            drawCircle(
+                color = color,
+                radius = baseRadius
+            )
+        }
+    } else {
+        val dotColor = if (isLive) color else inactiveColor
+        Canvas(modifier = modifier.size(size)) {
+            drawCircle(
+                color = dotColor,
+                radius = this.size.minDimension / 2f
+            )
+        }
+    }
+}
+
+@Composable
 fun CompactActionButton(
     text: String,
     variant: NbActionVariant = NbActionVariant.OUTLINE,
@@ -130,7 +192,17 @@ fun CompactActionButton(
     } else {
         PaddingValues(horizontal = 14.dp, vertical = 8.dp)
     }
-    val minMod = modifier.defaultMinSize(minWidth = 1.dp, minHeight = if (compact) 34.dp else 40.dp)
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val animatorsEnabled = remember { ValueAnimator.areAnimatorsEnabled() }
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed && enabled && animatorsEnabled) 0.965f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessHigh),
+        label = "compactBtnPress"
+    )
+    val minMod = modifier
+        .scale(pressScale)
+        .defaultMinSize(minWidth = 1.dp, minHeight = if (compact) 34.dp else 40.dp)
 
     when (variant) {
         NbActionVariant.BLACK -> {
@@ -140,6 +212,7 @@ fun CompactActionButton(
                 shape = shape,
                 colors = ButtonDefaults.buttonColors(containerColor = NbObsidian, contentColor = NbWhite),
                 contentPadding = contentPadding,
+                interactionSource = interactionSource,
                 modifier = minMod
             ) {
                 Text(text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
@@ -152,6 +225,7 @@ fun CompactActionButton(
                 shape = shape,
                 colors = ButtonDefaults.buttonColors(containerColor = NbBrown, contentColor = NbWhite),
                 contentPadding = contentPadding,
+                interactionSource = interactionSource,
                 modifier = minMod
             ) {
                 Text(text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
@@ -165,6 +239,7 @@ fun CompactActionButton(
                 border = BorderStroke(1.dp, NbBorder),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = NbInk),
                 contentPadding = contentPadding,
+                interactionSource = interactionSource,
                 modifier = minMod
             ) {
                 Text(text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
@@ -178,6 +253,7 @@ fun CompactActionButton(
                 border = BorderStroke(1.dp, NbDanger.copy(alpha = 0.35f)),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = NbDanger),
                 contentPadding = contentPadding,
+                interactionSource = interactionSource,
                 modifier = minMod
             ) {
                 Text(text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)

@@ -330,7 +330,7 @@ struct FilesTab: View {
             }
             .sheet(item: $textEditItem) { item in
                 RemoteTextEditorSheet(item: item) { updated in
-                    try await manager.callMac(method: "fs.write_text", params: ["path": item.path, "text": updated])
+                    _ = try await manager.callMac(method: "fs.write_text", params: ["path": item.path, "text": updated])
                     await reloadMac()
                 }
             }

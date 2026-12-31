@@ -283,6 +283,8 @@
 }
 
 .nbp-btn {
+  position: relative;
+  overflow: hidden;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -297,11 +299,11 @@
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
-  transition: background 0.12s ease, border-color 0.12s ease;
+  transition: background 0.12s ease, border-color 0.12s ease, transform 0.12s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.12s ease;
 }
 
 .nbp-btn:hover { background: rgba(58, 48, 38, 0.94); border-color: rgba(198, 154, 114, 0.55); }
-.nbp-btn:disabled { opacity: 0.35; cursor: default; }
+.nbp-btn:disabled { opacity: 0.35; cursor: default; transform: none !important; box-shadow: none !important; }
 .nbp-btn-brown { background: var(--nbp-brown); border-color: var(--nbp-brown); }
 .nbp-btn-brown:hover { background: var(--nbp-brown-hover); border-color: var(--nbp-brown-light); }
 .nbp-btn-icon { width: 32px; padding: 0; }
@@ -314,6 +316,41 @@
   padding: 0;
 }
 .nbp-btn-play:hover { background: var(--nbp-brown-hover); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .nbp-btn-brown,
+  .nbp-btn-play {
+    box-shadow: 0 3px 0 #3f2513;
+  }
+  .nbp-btn-brown:active,
+  .nbp-btn-play:active {
+    transform: translateY(2px) scale(0.97);
+    box-shadow: 0 0 0 #3f2513;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .nbp-btn-brown::after,
+  .nbp-btn-play::after {
+    content: "";
+    position: absolute;
+    top: -10px;
+    bottom: -10px;
+    left: -40px;
+    width: 28px;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.42), transparent);
+    transform: skewX(-22deg) translateX(0);
+    pointer-events: none;
+  }
+  .nbp-btn-brown:hover::after,
+  .nbp-btn-play:hover::after {
+    animation: nbpBtnShine 580ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+
+@keyframes nbpBtnShine {
+  to { transform: skewX(-22deg) translateX(260px); }
+}
 
 .nbp-scrub-row {
   display: flex;

@@ -56,10 +56,15 @@ final class NBiOSMediaPlayerViewModel: ObservableObject {
     private var bannerTask: Task<Void, Never>? = nil
     private var sleepTask: Task<Void, Never>? = nil
     private var loadTask: Task<Void, Never>? = nil
+    private var metadataTask: Task<Void, Never>? = nil
+    private var audioSelectionTask: Task<Void, Never>? = nil
+    private var subtitleSelectionTask: Task<Void, Never>? = nil
     private var lastSavedSec: Int64 = -1
     private var isScrubbing = false
     private var tokenRefreshAttempted = false
     private var pendingResumeAfterRefreshMs: Int64? = nil
+    private var audioSelectionGroup: AVMediaSelectionGroup? = nil
+    private var legibleSelectionGroup: AVMediaSelectionGroup? = nil
     private let volumeView = MPVolumeView(frame: .zero)
 
     var currentEntry: NBiOSMediaEntry {
@@ -84,6 +89,12 @@ final class NBiOSMediaPlayerViewModel: ObservableObject {
         saveResume(force: true)
         loadTask?.cancel()
         loadTask = nil
+        metadataTask?.cancel()
+        metadataTask = nil
+        audioSelectionTask?.cancel()
+        audioSelectionTask = nil
+        subtitleSelectionTask?.cancel()
+        subtitleSelectionTask = nil
         hudTask?.cancel()
         bannerTask?.cancel()
         sleepTask?.cancel()
@@ -117,10 +128,18 @@ final class NBiOSMediaPlayerViewModel: ObservableObject {
         }
         loadTask?.cancel()
         loadTask = nil
+        metadataTask?.cancel()
+        metadataTask = nil
+        audioSelectionTask?.cancel()
+        audioSelectionTask = nil
+        subtitleSelectionTask?.cancel()
+        subtitleSelectionTask = nil
         cleanupPlayerObservers()
         player?.pause()
         assetLoader?.invalidate()
         assetLoader = nil
+        audioSelectionGroup = nil
+        legibleSelectionGroup = nil
 
         isBuffering = true
         errorText = nil
@@ -199,7 +218,10 @@ final class NBiOSMediaPlayerViewModel: ObservableObject {
                         p.rate = self.playbackRate
                         self.isPlaying = true
                         self.scheduleHudHide()
-                        Task { await self.loadMetadata(asset: avItem.asset) }
+                        self.metadataTask?.cancel()
+                        self.metadataTask = Task { @MainActor [weak self] in
+                            await self?.loadMetadata(asset: avItem.asset)
+                        }
                     case .failed:
                         if self.resolveMediaURL != nil,
                            entry.vpath != nil,
@@ -479,29 +501,60 @@ final class NBiOSMediaPlayerViewModel: ObservableObject {
     }
 
     func selectAudio(_ track: NBiOSTrackItem) {
+        audioSelectionTask?.cancel()
+        audioSelectionTask = nil
         selectedAudioId = track.id
-        if let item = player?.currentItem,
-           let group = item.asset.mediaSelectionGroup(forMediaCharacteristic: .audible) {
-            item.select(track.option, in: group)
+        if let item = player?.currentItem {
+            if let group = audioSelectionGroup {
+                item.select(track.option, in: group)
+            } else {
+                audioSelectionTask = Task { @MainActor [weak self] in
+                    guard let self,
+                          !Task.isCancelled,
+                          self.player?.currentItem === item else { return }
+                    let group = try? await item.asset.loadMediaSelectionGroup(for: .audible)
+                    guard !Task.isCancelled,
+                          self.player?.currentItem === item,
+                          let group else { return }
+                    self.audioSelectionGroup = group
+                    if self.selectedAudioId == track.id {
+                        item.select(track.option, in: group)
+                    }
+                }
+            }
         }
         showBanner("Audio: \(track.title)")
     }
 
     func selectSubtitle(_ track: NBiOSTrackItem) {
+        subtitleSelectionTask?.cancel()
+        subtitleSelectionTask = nil
         selectedSubId = track.id
-        if track.id == "external" {
-            if let item = player?.currentItem,
-               let group = item.asset.mediaSelectionGroup(forMediaCharacteristic: .legible) {
-                item.select(nil, in: group)
+        let selectedOption = track.id == "external" ? nil : track.option
+        if let item = player?.currentItem {
+            if let group = legibleSelectionGroup {
+                item.select(selectedOption, in: group)
+            } else {
+                subtitleSelectionTask = Task { @MainActor [weak self] in
+                    guard let self,
+                          !Task.isCancelled,
+                          self.player?.currentItem === item else { return }
+                    let group = try? await item.asset.loadMediaSelectionGroup(for: .legible)
+                    guard !Task.isCancelled,
+                          self.player?.currentItem === item,
+                          let group else { return }
+                    self.legibleSelectionGroup = group
+                    if self.selectedSubId == track.id {
+                        item.select(selectedOption, in: group)
+                    }
+                }
             }
+        }
+        if track.id == "external" {
             updateExternalSub()
             return
         }
         activeSubText = nil
-        if let item = player?.currentItem,
-           let group = item.asset.mediaSelectionGroup(forMediaCharacteristic: .legible) {
-            item.select(track.option, in: group)
-        }
         showBanner("Subtitles: \(track.title)")
     }
 
@@ -571,32 +624,53 @@ final class NBiOSMediaPlayerViewModel: ObservableObject {
         return String(bytes: bytes, encoding: .ascii)?.trimmingCharacters(in: .whitespaces) ?? "—"
     }
 
+    private func isCurrentAsset(_ asset: AVAsset) -> Bool {
+        !Task.isCancelled && player?.currentItem?.asset === asset
+    }
+
     private func loadMetadata(asset: AVAsset) async {
+        guard isCurrentAsset(asset) else { return }
         if let vTrack = (try? await asset.loadTracks(withMediaType: .video))?.first {
+            guard isCurrentAsset(asset) else { return }
             if let sz = try? await vTrack.load(.naturalSize),
                let tx = try? await vTrack.load(.preferredTransform) {
+                guard isCurrentAsset(asset) else { return }
                 let rect = CGRect(origin: .zero, size: sz).applying(tx)
                 statsResolution = "\(Int(abs(rect.width))) × \(Int(abs(rect.height)))"
             }
+            guard isCurrentAsset(asset) else { return }
             if let fps = try? await vTrack.load(.nominalFrameRate), fps > 0 {
+                guard isCurrentAsset(asset) else { return }
                 statsFps = String(format: "%.2f fps", fps)
             }
+            guard isCurrentAsset(asset) else { return }
             if let bps = try? await vTrack.load(.estimatedDataRate), bps > 0 {
+                guard isCurrentAsset(asset) else { return }
                 statsBitrate = NBiOSMediaCore.formatBitrate(bps: Double(bps))
             }
+            guard isCurrentAsset(asset) else { return }
             if let descs = try? await vTrack.load(.formatDescriptions), let first = descs.first {
+                guard isCurrentAsset(asset) else { return }
                 statsVideoCodec = fourCC(CMFormatDescriptionGetMediaSubType(first))
             }
         }
+        guard isCurrentAsset(asset) else { return }
         if let aTrack = (try? await asset.loadTracks(withMediaType: .audio))?.first {
+            guard isCurrentAsset(asset) else { return }
             if let descs = try? await aTrack.load(.formatDescriptions), let first = descs.first {
+                guard isCurrentAsset(asset) else { return }
                 statsAudioCodec = fourCC(CMFormatDescriptionGetMediaSubType(first))
             }
+            guard isCurrentAsset(asset) else { return }
             if statsBitrate == "—", let bps = try? await aTrack.load(.estimatedDataRate), bps > 0 {
+                guard isCurrentAsset(asset) else { return }
                 statsBitrate = NBiOSMediaCore.formatBitrate(bps: Double(bps))
             }
         }
+        guard isCurrentAsset(asset) else { return }
         if let audible = try? await asset.loadMediaSelectionGroup(for: .audible) {
+            guard isCurrentAsset(asset) else { return }
+            audioSelectionGroup = audible
             audioTracks = audible.options.enumerated().map { idx, opt in
                 NBiOSTrackItem(id: "a_\(idx)", title: opt.displayName, option: opt)
             }
@@ -604,19 +678,25 @@ final class NBiOSMediaPlayerViewModel: ObservableObject {
                 selectedAudioId = m.id
             }
         }
+        guard isCurrentAsset(asset) else { return }
         if let legible = try? await asset.loadMediaSelectionGroup(for: .legible) {
+            guard isCurrentAsset(asset) else { return }
+            legibleSelectionGroup = legible
             var list: [NBiOSTrackItem] = [NBiOSTrackItem(id: "off", title: "Off", option: nil)]
             for (idx, opt) in legible.options.enumerated() {
                 list.append(NBiOSTrackItem(id: "s_\(idx)", title: opt.displayName, option: opt))
             }
             subtitleTracks = list
         }
+        guard isCurrentAsset(asset) else { return }
         if let locales = try? await asset.load(.availableChapterLocales), let loc = locales.first,
            let groups = try? await asset.loadChapterMetadataGroups(withTitleLocale: loc, containingItemsWithCommonKeys: [.commonKeyTitle]) {
+            guard isCurrentAsset(asset) else { return }
             var chs: [NBiOSChapterItem] = []
             for (idx, grp) in groups.enumerated() {
                 let titleItem = AVMetadataItem.metadataItems(from: grp.items, withKey: AVMetadataKey.commonKeyTitle, keySpace: .common).first
                 let title = (try? await titleItem?.load(.stringValue)) ?? "Chapter \(idx + 1)"
+                guard isCurrentAsset(asset) else { return }
                 chs.append(NBiOSChapterItem(id: idx, title: title, startMs: Int64(max(0, grp.timeRange.start.seconds) * 1000)))
             }
             chapters = chs

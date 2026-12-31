@@ -1003,9 +1003,22 @@ exec python3 -m noborders.phone.agent --name "$(getprop ro.product.model || echo
             "short_name": "NoBorders",
             "start_url": ".",
             "display": "standalone",
-            "background_color": "#12100E",
-            "theme_color": "#8B5A34",
-            "icons": [],
+            "background_color": "#110F0D",
+            "theme_color": "#7D4E2D",
+            "icons": [
+                {
+                    "src": "static/icons/icon-192.png",
+                    "sizes": "192x192",
+                    "type": "image/png",
+                    "purpose": "any",
+                },
+                {
+                    "src": "static/icons/icon-512.png",
+                    "sizes": "512x512",
+                    "type": "image/png",
+                    "purpose": "any",
+                },
+            ],
         }
         return web.json_response(manifest)
 

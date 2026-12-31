@@ -2,6 +2,8 @@
    PILL BUTTONS, FLOATING NAV, MENU DRAWER & TOAST
    ========================================================= */
 .pill-btn {
+  position: relative;
+  overflow: hidden;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -137,8 +139,22 @@ button:focus-visible {
 }
 
 /* =========================================================
-   FLOATING TOP NAVIGATION
+   SCROLL PROGRESS BAR (#52) & FLOATING TOP NAVIGATION
    ========================================================= */
+.site-scroll-progress {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  z-index: 90;
+  pointer-events: none;
+  transform-origin: left center;
+  transform: scaleX(var(--page-prog, 0));
+  background: linear-gradient(90deg, var(--coral), var(--pink), var(--lime));
+  will-change: transform;
+}
+
 .top-nav {
   position: fixed;
   top: 14px;
@@ -197,6 +213,13 @@ button:focus-visible {
   display: grid;
   place-items: center;
   flex-shrink: 0;
+}
+
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .nav-brand .nb-mark {
+    transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+    will-change: transform;
+  }
 }
 
 .nav-links {

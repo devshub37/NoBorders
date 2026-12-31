@@ -1,6 +1,7 @@
 package com.noborders.app.ui
 
 import android.Manifest
+import android.animation.ValueAnimator
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -29,6 +30,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -40,7 +42,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -67,6 +68,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,6 +77,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -92,6 +95,8 @@ import com.noborders.app.network.HybridConnectionManager
 import com.noborders.app.service.NoBordersForegroundService
 import com.noborders.app.ui.components.AccessPolicyDialog
 import com.noborders.app.ui.components.GuideDialog
+import com.noborders.app.ui.components.LaunchOverlay
+import com.noborders.app.ui.components.LivePulseDot
 import com.noborders.app.ui.components.NbBorder
 import com.noborders.app.ui.components.NbBrown
 import com.noborders.app.ui.components.NbBrownLight
@@ -333,6 +338,14 @@ fun NoBordersApp(
     var showGuideDialog by remember { mutableStateOf(false) }
     var accessDialogTarget by remember { mutableStateOf<Pair<String?, String>?>(null) }
     var recentTick by remember { mutableIntStateOf(0) }
+    var showLaunchOverlay by rememberSaveable { mutableStateOf(ValueAnimator.areAnimatorsEnabled()) }
+    var connectEntrancePlayed by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(pendingShare, openUpdateRequested) {
+        if (pendingShare != null || openUpdateRequested) {
+            showLaunchOverlay = false
+        }
+    }
 
     val multiPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -653,9 +666,11 @@ fun NoBordersApp(
             tab = next
         }
     }
+    val displayLaunchOverlay = showLaunchOverlay && pendingShare == null && !openUpdateRequested
 
-    Scaffold(
-        modifier = Modifier.scale(focusScale).blur(focusBlur),
+    Box(modifier = Modifier.fillMaxSize()) {
+        Scaffold(
+            modifier = Modifier.scale(focusScale).blur(focusBlur),
         containerColor = NbIvory,
         topBar = {
             TopAppBar(
@@ -669,20 +684,14 @@ fun NoBordersApp(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Box(
+                        Image(
+                            painter = painterResource(R.drawable.nb_brand_icon),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .size(32.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(NbCharcoal),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_mac),
-                                contentDescription = null,
-                                tint = NbBrownLight,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
+                        )
                         Column {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -716,11 +725,11 @@ fun NoBordersApp(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(if (connState.connected) NbOnlineGreen else NbMuted)
+                                LivePulseDot(
+                                    isLive = connState.connected,
+                                    color = NbOnlineGreen,
+                                    inactiveColor = NbMuted,
+                                    size = 7.dp
                                 )
                                 val roSuffix = if (connState.connected && connState.readonly) " · View Only" else ""
                                 Text(
@@ -1007,7 +1016,9 @@ fun NoBordersApp(
                             },
                             onOpenAccessDialog = { id, title ->
                                 accessDialogTarget = id to title
-                            }
+                            },
+                            skipEntranceAnimation = connectEntrancePlayed,
+                            onEntranceAnimated = { connectEntrancePlayed = true }
                         )
 
                         1 -> ClipboardTab(
@@ -1045,6 +1056,13 @@ fun NoBordersApp(
                     }
                 }
             }
+        }
+        }
+
+        if (displayLaunchOverlay) {
+            LaunchOverlay(
+                onFinished = { showLaunchOverlay = false }
+            )
         }
     }
 }

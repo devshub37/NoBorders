@@ -1,4 +1,46 @@
+import AppKit
 import SwiftUI
+
+/// Live Pulse Beacon (`live-pulse`, #66/seq #64) around the peer status dot when connected.
+private struct NBPeerPulseDot: View {
+    let connected: Bool
+    @State private var pulseActive = false
+
+    var body: some View {
+        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        ZStack {
+            if connected && !reduce {
+                Circle()
+                    .stroke(NBTheme.ok.opacity(pulseActive ? 0.0 : 0.65), lineWidth: 1.5)
+                    .frame(width: 9, height: 9)
+                    .scaleEffect(pulseActive ? 2.45 : 1.0)
+                    .allowsHitTesting(false)
+            }
+            Circle()
+                .fill(connected ? NBTheme.ok : NBTheme.borderStrong)
+                .frame(width: 9, height: 9)
+                .overlay(Circle().stroke(NBTheme.ivory, lineWidth: 1.5))
+        }
+        .onAppear {
+            startPulseIfNeeded()
+        }
+        .onChange(of: connected) { _ in
+            startPulseIfNeeded()
+        }
+    }
+
+    private func startPulseIfNeeded() {
+        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        guard connected && !reduce else {
+            pulseActive = false
+            return
+        }
+        pulseActive = false
+        withAnimation(.easeOut(duration: 1.8).repeatForever(autoreverses: false)) {
+            pulseActive = true
+        }
+    }
+}
 
 /// Shared LinkedDeviceCard primitive (SPEC §3.4): corner radius 12pt, inner padding 12pt,
 /// header/action gap 8pt, hairline divider, online indicator, transport pill, ViewOnlyBadge,
@@ -7,8 +49,10 @@ struct PeerRowView: View {
     let peer: PeerInfo
     @ObservedObject var client: NoBordersHubClient
     @ObservedObject var ui: NoBordersUIState
+    @State private var spotlightPoint: CGPoint? = nil
 
     var body: some View {
+        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         VStack(alignment: .leading, spacing: NBTheme.linkedDeviceGap) {
             HStack(alignment: .center, spacing: 11) {
                 ZStack(alignment: .bottomTrailing) {
@@ -20,10 +64,7 @@ struct PeerRowView: View {
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(peer.connected ? NBTheme.brownLight : NBTheme.muted)
                     }
-                    Circle()
-                        .fill(peer.connected ? NBTheme.ok : NBTheme.borderStrong)
-                        .frame(width: 9, height: 9)
-                        .overlay(Circle().stroke(NBTheme.ivory, lineWidth: 1.5))
+                    NBPeerPulseDot(connected: peer.connected)
                         .offset(x: 2, y: 2)
                 }
 
@@ -162,11 +203,39 @@ struct PeerRowView: View {
         .padding(NBTheme.linkedDevicePadding)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(NBTheme.ivory)
+        .overlay {
+            if let pt = spotlightPoint, !reduce {
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [
+                                NBTheme.brownLight.opacity(0.20),
+                                NBTheme.brown.opacity(0.06),
+                                Color.clear,
+                            ],
+                            center: .center,
+                            startRadius: 0,
+                            endRadius: 96
+                        )
+                    )
+                    .frame(width: 192, height: 192)
+                    .position(pt)
+                    .allowsHitTesting(false)
+            }
+        }
         .clipShape(RoundedRectangle(cornerRadius: NBTheme.linkedDeviceCornerRadius, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: NBTheme.linkedDeviceCornerRadius, style: .continuous)
-                .stroke(NBTheme.border, lineWidth: 1)
+                .stroke(spotlightPoint != nil ? NBTheme.borderStrong : NBTheme.border, lineWidth: 1)
         )
+        .onContinuousHover(coordinateSpace: .local) { phase in
+            switch phase {
+            case .active(let location):
+                spotlightPoint = location
+            case .ended:
+                spotlightPoint = nil
+            }
+        }
     }
 }
 

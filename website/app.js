@@ -901,7 +901,13 @@
     }
   }
 
-  // Reveal animations via IntersectionObserver
+  // Reveal animations via IntersectionObserver + #129 staggered card/FAQ indices
+  document.querySelectorAll('.feature-cards, .download-grid, #faqList').forEach((group) => {
+    Array.from(group.children).forEach((child, idx) => {
+      child.style.setProperty('--stagger-i', String(Math.min(idx, 5)));
+    });
+  });
+
   const revealTargets = document.querySelectorAll('.observe-reveal');
   if (reducedMotion) {
     revealTargets.forEach((el) => el.classList.add('is-in'));
@@ -921,6 +927,48 @@
     revealTargets.forEach((el) => el.classList.add('is-in'));
   }
 
+  // #04 Magnetic Brand Mark & #71 Spotlight Card radial pointer tracking
+  const finePointerQuery = window.matchMedia ? window.matchMedia('(hover: hover) and (pointer: fine)') : null;
+  const isFinePointer = () => Boolean(finePointerQuery && finePointerQuery.matches);
+  const navBrand = document.querySelector('.nav-brand');
+  const navMark = navBrand?.querySelector('.nb-mark');
+  if (navBrand && navMark && !reducedMotion) {
+    navBrand.addEventListener(
+      'pointermove',
+      (e) => {
+        if (e.pointerType !== 'mouse' || !isFinePointer()) return;
+        const r = navMark.getBoundingClientRect();
+        if (!r.width || !r.height) return;
+        const dx = Math.max(-5, Math.min(5, (e.clientX - (r.left + r.width / 2)) * 0.28));
+        const dy = Math.max(-5, Math.min(5, (e.clientY - (r.top + r.height / 2)) * 0.28));
+        navMark.style.transform = `translate3d(${dx.toFixed(2)}px, ${dy.toFixed(2)}px, 0)`;
+      },
+      { passive: true }
+    );
+    navBrand.addEventListener(
+      'pointerleave',
+      () => {
+        navMark.style.transform = '';
+      },
+      { passive: true }
+    );
+  }
+
+  if (!reducedMotion) {
+    document.querySelectorAll('.feature-card, .dl-card').forEach((card) => {
+      card.addEventListener(
+        'pointermove',
+        (e) => {
+          if (e.pointerType !== 'mouse' || !isFinePointer()) return;
+          const r = card.getBoundingClientRect();
+          card.style.setProperty('--sx', `${(e.clientX - r.left).toFixed(1)}px`);
+          card.style.setProperty('--sy', `${(e.clientY - r.top).toFixed(1)}px`);
+        },
+        { passive: true }
+      );
+    });
+  }
+
   // Main scroll animation frame loop (Border Break Hero + Navbar + Semicircular Wheel)
   let ticking = false;
 
@@ -928,6 +976,8 @@
     ticking = false;
     const scrollY = window.scrollY || window.pageYOffset;
     const vh = window.innerHeight || 900;
+    const maxDocScroll = Math.max(1, document.documentElement.scrollHeight - vh);
+    root.style.setProperty('--page-prog', clamp01(scrollY / maxDocScroll).toFixed(4));
 
     // 1. Border-Break Hero Physics:
     //    fence (icons collide at center) -> impact (icons vanish + surface glitch) -> topview (POV shifts top-down) -> submerge (surface comes forward into screen) -> revealed

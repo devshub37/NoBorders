@@ -1395,3 +1395,87 @@ async def test_website_r7_surface_submerge_and_auto_scroll_past_break(
                 f"Expected upward wheel to cancel auto-scroll: scrollY={cancelled}"
             )
             page.assert_no_errors(f"r7_autoscroll_{width}x{height}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("width,height,is_mobile", [(1280, 800, False), (390, 844, True)])
+async def test_website_r8_scroll_progress_reveals_and_404(
+    width: int, height: int, is_mobile: bool
+) -> None:
+    """R8: Verify scroll progress bar, staggered section reveals on scroll, and clean 404.html rendering."""
+    async with serve_website() as url:
+        async with open_cdp_page(url, width, height, is_mobile=is_mobile) as page:
+            await page.scroll_to(0)
+            init_prog = await page.eval(
+                """(() => {
+                    const bar = document.getElementById('siteScrollProgress');
+                    if (!bar) return null;
+                    const cs = getComputedStyle(bar);
+                    const prog = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--page-prog') || '0');
+                    return { pointerEvents: cs.pointerEvents, prog };
+                })()"""
+            )
+            assert init_prog is not None, "Missing #siteScrollProgress element"
+            assert init_prog["pointerEvents"] == "none", f"Progress bar must not intercept pointers: {init_prog}"
+            assert init_prog["prog"] <= 0.05, f"Expected initial --page-prog near 0: {init_prog}"
+
+            for group_sel, child_sel in (
+                (".feature-cards", ".feature-card"),
+                (".download-grid", ".dl-card"),
+                ("#faqList", ".faq-item"),
+            ):
+                await page.eval(
+                    f"document.querySelector({json.dumps(group_sel)}).scrollIntoView({{ block: 'center', behavior: 'instant' }})"
+                )
+                settled = None
+                for _ in range(20):
+                    await page.wait_frames(2)
+                    settled = await page.eval(
+                        f"""(() => {{
+                            const group = document.querySelector({json.dumps(group_sel)});
+                            if (!group) return null;
+                            const children = Array.from(group.querySelectorAll({json.dumps(child_sel)}));
+                            const opacities = children.map(el => parseFloat(getComputedStyle(el).opacity || '0'));
+                            return {{
+                                isIn: group.classList.contains('is-in'),
+                                count: children.length,
+                                minOpacity: opacities.length ? Math.min(...opacities) : 0,
+                            }};
+                        }})()"""
+                    )
+                    if settled and settled["isIn"] and settled["minOpacity"] >= 0.99:
+                        break
+                    await asyncio.sleep(0.05)
+
+                assert settled is not None and settled["count"] > 0, f"Missing reveal group {group_sel}: {settled}"
+                assert settled["isIn"] is True, f"Expected {group_sel} to gain .is-in when scrolled into view: {settled}"
+                assert settled["minOpacity"] >= 0.99, (
+                    f"Expected all {group_sel} > {child_sel} to reveal with opacity=1: {settled}"
+                )
+
+            end_prog = await page.eval(
+                "parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--page-prog') || '0')"
+            )
+            assert end_prog >= 0.50, f"Expected --page-prog to advance when scrolling down page, got {end_prog}"
+            page.assert_no_errors(f"r8_website_reveals_{width}x{height}")
+
+        async with open_cdp_page(f"{url}404.html", width, height, is_mobile=is_mobile) as page404:
+            info = await page404.eval(
+                """(() => {
+                    const links = Array.from(document.querySelectorAll('.actions a')).map(a => {
+                        const r = a.getBoundingClientRect();
+                        return { text: a.textContent.trim(), w: r.width, h: r.height };
+                    });
+                    return {
+                        title: document.title,
+                        overflow: document.documentElement.scrollWidth - window.innerWidth,
+                        hasMain: Boolean(document.querySelector('main h1')),
+                        links,
+                    };
+                })()"""
+            )
+            assert "404" in info["title"] or "Not Found" in info["title"], f"Unexpected 404 title: {info}"
+            assert info["hasMain"] is True and len(info["links"]) >= 2, f"Missing 404 actions: {info}"
+            assert info["overflow"] <= 1, f"404.html horizontal overflow at {width}x{height}: {info}"
+            assert all(lk["w"] > 40 and lk["h"] >= 40 for lk in info["links"]), f"404.html links undersized: {info}"
+            page404.assert_no_errors(f"r8_404_{width}x{height}")

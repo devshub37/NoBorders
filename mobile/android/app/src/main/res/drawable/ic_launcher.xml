@@ -1,27 +1,30 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
-    android:viewportWidth="24"
-    android:viewportHeight="24">
+    android:viewportWidth="128"
+    android:viewportHeight="128">
     <path
         android:fillColor="#110F0D"
-        android:pathData="M0,0h24v24h-24z" />
+        android:pathData="M0,0h128v128h-128z" />
+    <!-- Left landscape desktop card (warm ivory ceramic) -->
     <path
-        android:fillColor="#00000000"
-        android:strokeColor="#FFFFFF"
-        android:strokeWidth="1.6"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:pathData="M3,6h11a2,2 0 0,1 2,2v6a2,2 0 0,1 -2,2h-11a2,2 0 0,1 -2,-2v-6a2,2 0 0,1 2,-2z" />
-    <path
-        android:fillColor="#00000000"
-        android:strokeColor="#C69A72"
-        android:strokeWidth="1.6"
-        android:strokeLineCap="round"
-        android:pathData="M6,19h5" />
+        android:fillColor="#F6F0E6"
+        android:pathData="M33,37h24a11,11 0 0,1 11,11v32a11,11 0 0,1 -11,11h-24a11,11 0 0,1 -11,-11v-32a11,11 0 0,1 11,-11z" />
+    <!-- Right portrait phone card sculpted with a semicircular bridge cutout -->
     <path
         android:fillColor="#7D4E2D"
-        android:strokeColor="#FFFFFF"
-        android:strokeWidth="1.4"
-        android:pathData="M15.5,9.5h5a1.5,1.5 0 0,1 1.5,1.5v8.5a1.5,1.5 0 0,1 -1.5,1.5h-5a1.5,1.5 0 0,1 -1.5,-1.5v-8.5a1.5,1.5 0 0,1 1.5,-1.5z" />
+        android:strokeColor="#C69A72"
+        android:strokeWidth="2"
+        android:strokeLineJoin="round"
+        android:pathData="M78,24H92A13,13 0 0,1 105,37V91A13,13 0 0,1 92,104H78A13,13 0 0,1 65,91V79C65,74.5 68.5,72 72.5,72H75A8,8 0 0,0 75,56H72.5C68.5,56 65,53.5 65,49V37A13,13 0 0,1 78,24Z" />
+    <!-- Center dissolving bridge pill + glowing nodes -->
+    <path
+        android:fillColor="#FBF6EE"
+        android:pathData="M54,56h20a8,8 0 0,1 0,16h-20a8,8 0 0,1 0,-16z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,60.4a3.6,3.6 0 1,1 0,7.2a3.6,3.6 0 1,1 0,-7.2z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M74,60.4a3.6,3.6 0 1,1 0,7.2a3.6,3.6 0 1,1 0,-7.2z" />
 </vector>
