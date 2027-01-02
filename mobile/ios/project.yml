@@ -36,6 +36,7 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
+        IPHONEOS_DEPLOYMENT_TARGET: "17.0"
         PRODUCT_BUNDLE_IDENTIFIER: com.noborders.ios.tests
         SWIFT_VERSION: "5.9"
         BUNDLE_LOADER: "$(TEST_HOST)"

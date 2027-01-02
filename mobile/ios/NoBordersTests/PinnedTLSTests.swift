@@ -89,20 +89,32 @@ final class PinnedTLSTests: XCTestCase {
             return Self.testCertSha256[start..<end].uppercased()
         }.joined(separator: ":")
 
-        let (matchDisp, matchCred) = PinnedTLSDelegate.verifyServerTrust(challenge, expectedSha256Hex: upperColonPin)
-        XCTAssertEqual(matchDisp, .useCredential)
-        XCTAssertNotNil(matchCred)
+        let exp = expectation(description: "verifyServerTrust off main thread")
+        var results: (
+            match: (URLSession.AuthChallengeDisposition, URLCredential?),
+            mismatch: (URLSession.AuthChallengeDisposition, URLCredential?),
+            empty: (URLSession.AuthChallengeDisposition, URLCredential?)
+        )?
 
-        let (mismatchDisp, mismatchCred) = PinnedTLSDelegate.verifyServerTrust(
-            challenge,
-            expectedSha256Hex: String(repeating: "0", count: 64)
-        )
-        XCTAssertEqual(mismatchDisp, .cancelAuthenticationChallenge)
-        XCTAssertNil(mismatchCred)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let match = PinnedTLSDelegate.verifyServerTrust(challenge, expectedSha256Hex: upperColonPin)
+            let mismatch = PinnedTLSDelegate.verifyServerTrust(
+                challenge,
+                expectedSha256Hex: String(repeating: "0", count: 64)
+            )
+            let empty = PinnedTLSDelegate.verifyServerTrust(challenge, expectedSha256Hex: "")
+            results = (match, mismatch, empty)
+            exp.fulfill()
+        }
 
-        let (emptyDisp, emptyCred) = PinnedTLSDelegate.verifyServerTrust(challenge, expectedSha256Hex: "")
-        XCTAssertEqual(emptyDisp, .cancelAuthenticationChallenge)
-        XCTAssertNil(emptyCred)
+        wait(for: [exp], timeout: 5.0)
+        let unwrapped = try XCTUnwrap(results)
+        XCTAssertEqual(unwrapped.match.0, .useCredential)
+        XCTAssertNotNil(unwrapped.match.1)
+        XCTAssertEqual(unwrapped.mismatch.0, .cancelAuthenticationChallenge)
+        XCTAssertNil(unwrapped.mismatch.1)
+        XCTAssertEqual(unwrapped.empty.0, .cancelAuthenticationChallenge)
+        XCTAssertNil(unwrapped.empty.1)
     }
 
     func testNonServerTrustChallengeUsesDefaultHandling() {
