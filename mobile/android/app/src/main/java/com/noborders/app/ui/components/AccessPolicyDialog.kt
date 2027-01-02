@@ -23,19 +23,28 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.noborders.app.storage.AccessPolicy
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun AccessControlTree(
@@ -44,10 +53,21 @@ fun AccessControlTree(
     onPolicyChange: (AccessPolicy) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val scope = rememberCoroutineScope()
     var expanded by remember { mutableStateOf(setOf<String>()) }
-    val rootEntries = remember { loadChildren("") }
+    var loadingRoots by remember { mutableStateOf(true) }
+    var rootEntries by remember { mutableStateOf<List<Triple<String, String, Boolean>>>(emptyList()) }
     val allRootIds = remember(rootEntries) { rootEntries.map { it.second } }
     val childrenCache = remember { mutableStateMapOf<String, List<Triple<String, String, Boolean>>>() }
+    var loadingPaths by remember { mutableStateOf(setOf<String>()) }
+
+    LaunchedEffect(Unit) {
+        loadingRoots = true
+        rootEntries = runCatching {
+            withContext(Dispatchers.IO) { loadChildren("") }
+        }.getOrDefault(emptyList())
+        loadingRoots = false
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = modifier) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -118,6 +138,14 @@ fun AccessControlTree(
                 .padding(6.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
+            if (loadingRoots) {
+                Text(
+                    text = "Loading folders…",
+                    fontSize = 12.5.sp,
+                    color = NbMuted,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
             for ((entry, depth, isRoot) in flatRows) {
                 val (name, vp, isDir) = entry
                 val allowed = policy.isPathAllowed(vp)
@@ -140,17 +168,33 @@ fun AccessControlTree(
                         .padding(start = (depth * 16).dp, top = 2.dp, bottom = 2.dp)
                 ) {
                     if (isDir) {
+                        val isExpanded = vp in expanded
+                        val isLoading = vp in loadingPaths
                         Text(
-                            text = if (vp in expanded) "▾" else "▸",
+                            text = if (isLoading) "…" else if (isExpanded) "▾" else "▸",
                             fontSize = 14.sp,
                             color = NbMuted,
                             modifier = Modifier
                                 .width(24.dp)
+                                .semantics {
+                                    role = Role.Button
+                                    contentDescription = if (isExpanded) "Collapse $name" else "Expand $name"
+                                }
                                 .clickable {
-                                    if (vp in expanded) expanded = expanded - vp
-                                    else {
-                                        if (vp !in childrenCache) childrenCache[vp] = loadChildren(vp)
+                                    if (isExpanded) {
+                                        expanded = expanded - vp
+                                    } else if (vp in childrenCache) {
                                         expanded = expanded + vp
+                                    } else if (!isLoading) {
+                                        loadingPaths = loadingPaths + vp
+                                        scope.launch {
+                                            val kids = runCatching {
+                                                withContext(Dispatchers.IO) { loadChildren(vp) }
+                                            }.getOrDefault(emptyList())
+                                            childrenCache[vp] = kids
+                                            loadingPaths = loadingPaths - vp
+                                            expanded = expanded + vp
+                                        }
                                     }
                                 }
                         )
@@ -162,6 +206,10 @@ fun AccessControlTree(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier
                             .weight(1f)
+                            .semantics {
+                                role = Role.Checkbox
+                                contentDescription = "$name access: $stateLabel"
+                            }
                             .clickable { onPolicyChange(policy.toggle(vp, isRoot, allRootIds)) }
                     ) {
                         Text(

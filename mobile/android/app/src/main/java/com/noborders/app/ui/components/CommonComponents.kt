@@ -115,6 +115,7 @@ fun SettingsCard(
         shape = RoundedCornerShape(14.dp),
         color = NbWhite,
         border = BorderStroke(1.dp, NbBorder),
+        shadowElevation = 0.75.dp,
         modifier = modifier.fillMaxWidth()
     ) {
         Column(
@@ -180,10 +181,10 @@ fun LivePulseDot(
 @Composable
 fun CompactActionButton(
     text: String,
+    modifier: Modifier = Modifier,
     variant: NbActionVariant = NbActionVariant.OUTLINE,
     compact: Boolean = true,
     enabled: Boolean = true,
-    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     val shape = RoundedCornerShape(if (compact) 8.dp else 9.dp)
@@ -301,14 +302,16 @@ fun AnimatedCheckDraw(
 @Composable
 fun NbPulseButton(
     text: String,
+    modifier: Modifier = Modifier,
     confirmedText: String = "Copied",
+    enabled: Boolean = true,
     containerColor: Color = NbBrown,
     contentColor: Color = NbWhite,
-    modifier: Modifier = Modifier,
     shape: RoundedCornerShape = RoundedCornerShape(9.dp),
     contentPadding: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-    onClick: () -> Unit
+    onClick: () -> Boolean
 ) {
+    val animatorsEnabled = remember { ValueAnimator.areAnimatorsEnabled() }
     var confirmed by remember { mutableStateOf(false) }
     var pulseSeq by remember { mutableIntStateOf(0) }
     LaunchedEffect(pulseSeq) {
@@ -320,24 +323,30 @@ fun NbPulseButton(
     }
     val bg by animateColorAsState(
         targetValue = if (confirmed) NbOk else containerColor,
-        animationSpec = tween(180),
+        animationSpec = tween(if (animatorsEnabled) 180 else 0),
         label = "confirmBg"
     )
     val scale by animateFloatAsState(
-        targetValue = if (confirmed) 1.04f else 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        targetValue = if (confirmed && animatorsEnabled) 1.04f else 1f,
+        animationSpec = if (animatorsEnabled) {
+            spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)
+        } else {
+            tween(0)
+        },
         label = "confirmScale"
     )
     val checkProgress by animateFloatAsState(
         targetValue = if (confirmed) 1f else 0f,
-        animationSpec = tween(durationMillis = if (confirmed) 260 else 120),
+        animationSpec = tween(durationMillis = if (!animatorsEnabled) 0 else if (confirmed) 260 else 120),
         label = "checkDraw"
     )
     Button(
         onClick = {
-            onClick()
-            pulseSeq++
+            if (onClick()) {
+                pulseSeq++
+            }
         },
+        enabled = enabled,
         shape = shape,
         colors = ButtonDefaults.buttonColors(containerColor = bg, contentColor = contentColor),
         contentPadding = contentPadding,
@@ -368,30 +377,26 @@ fun NbPulseButton(
 
 fun openConnectedDeviceInFiles(ctx: Context, macId: String) {
     val rootUri = DocumentsContract.buildRootUri(NoBordersDocumentsProvider.AUTHORITY, macId)
-    val attempts = listOf(
+    val docUri = DocumentsContract.buildDocumentUri(NoBordersDocumentsProvider.AUTHORITY, "$macId:")
+    val attempts = mutableListOf(
         Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(rootUri, DocumentsContract.Root.MIME_TYPE_ITEM)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         },
         Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(
-                DocumentsContract.buildDocumentUri(NoBordersDocumentsProvider.AUTHORITY, "$macId:"),
-                DocumentsContract.Document.MIME_TYPE_DIR
-            )
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        },
-        Intent(Intent.ACTION_VIEW).apply {
-            setClassName("com.google.android.documentsui", "com.android.documentsui.files.FilesActivity")
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        },
-        Intent(Intent.ACTION_VIEW).apply {
-            setClassName("com.android.documentsui", "com.android.documentsui.files.FilesActivity")
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            setDataAndType(docUri, DocumentsContract.Document.MIME_TYPE_DIR)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
     )
+    val pm = ctx.packageManager
+    for (pkg in listOf("com.google.android.documentsui", "com.android.documentsui")) {
+        pm.getLaunchIntentForPackage(pkg)?.let { launchIntent ->
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            attempts.add(launchIntent)
+        }
+    }
     for (intent in attempts) {
+        if (intent.resolveActivity(pm) == null) continue
         try {
             ctx.startActivity(intent)
             return

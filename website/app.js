@@ -127,12 +127,25 @@
 
   const clamp01 = (v) => Math.min(1, Math.max(0, v));
 
-  // Frequency tracker (07: the more it's used, the less it should animate)
+  function escapeHtml(str) {
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  // Frequency tracker (07: scoped per gesture so one interaction never untoggles another)
   const interactionFreq = {};
-  function recordFreq(key, threshold = 3) {
+  function recordFreq(key, container = null, threshold = 3) {
     interactionFreq[key] = (interactionFreq[key] || 0) + 1;
     const isFast = interactionFreq[key] > threshold;
-    document.body.classList.toggle('site-fast-nav', isFast);
+    if (container) {
+      container.classList.toggle('is-fast-nav', isFast);
+    } else {
+      document.body.classList.toggle('site-fast-nav', isFast);
+    }
     return isFast;
   }
 
@@ -147,7 +160,7 @@
     btn.innerHTML =
       `<span class="site-icon-swap">` +
       `<svg class="site-check-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>` +
-      `<span>${label}</span>` +
+      `<span>${escapeHtml(label)}</span>` +
       `</span>`;
     btn._confirmTimer = setTimeout(() => {
       btn.classList.remove('is-confirmed');
@@ -170,8 +183,16 @@
     }, 2200);
   }
 
-  // Menu Drawer open / close (02 Expand from trigger origin + 06 Stage background)
+  // Menu Drawer open / close (02 Expand from trigger origin + 06 Stage background + focus trap)
   let lastFocusedEl = null;
+  const topNavHeader = document.getElementById('topNav');
+  const mainContent = document.getElementById('top');
+  function getDrawerFocusable() {
+    if (!menuDrawer) return [];
+    return Array.from(
+      menuDrawer.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')
+    ).filter((el) => el.offsetParent !== null || el.getClientRects().length > 0);
+  }
   function syncDrawerOrigin() {
     if (!menuDrawer || !menuOpenBtn) return;
     const r = menuOpenBtn.getBoundingClientRect();
@@ -189,6 +210,8 @@
       menuDrawer.classList.add('is-open');
       menuDrawer.setAttribute('aria-hidden', 'false');
       menuOpenBtn.setAttribute('aria-expanded', 'true');
+      if (topNavHeader) topNavHeader.inert = true;
+      if (mainContent) mainContent.inert = true;
       document.body.style.overflow = 'hidden';
       menuCloseBtn?.focus();
     } else {
@@ -197,6 +220,8 @@
       menuDrawer.classList.remove('is-open');
       menuDrawer.setAttribute('aria-hidden', 'true');
       menuOpenBtn.setAttribute('aria-expanded', 'false');
+      if (topNavHeader) topNavHeader.inert = false;
+      if (mainContent) mainContent.inert = false;
       document.body.style.overflow = '';
       if (lastFocusedEl && typeof lastFocusedEl.focus === 'function') {
         lastFocusedEl.focus();
@@ -208,8 +233,24 @@
   menuCloseBtn?.addEventListener('click', () => setMenuOpen(false));
   drawerLinks.forEach((link) => link.addEventListener('click', () => setMenuOpen(false)));
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && menuDrawer?.classList.contains('is-open')) {
+    if (!menuDrawer?.classList.contains('is-open')) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
       setMenuOpen(false);
+      return;
+    }
+    if (event.key === 'Tab') {
+      const focusables = getDrawerFocusable();
+      if (!focusables.length) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (event.shiftKey && (document.activeElement === first || !menuDrawer.contains(document.activeElement))) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (document.activeElement === last || !menuDrawer.contains(document.activeElement))) {
+        event.preventDefault();
+        first.focus();
+      }
     }
   });
 
@@ -789,20 +830,34 @@
     }
   });
 
-  // Loopsii Semicircular Rotational Wheel tab jumping
-  wheelTabs.forEach((tab) => {
+  // Loopsii Semicircular Rotational Wheel tab jumping + keyboard arrow navigation
+  wheelTabs.forEach((tab, idx) => {
     tab.addEventListener('click', () => {
       if (!wheelSection) return;
-      const idx = Number(tab.dataset.stepTarget || 0);
+      const stepIdx = Number(tab.dataset.stepTarget || 0);
       const maxTravel = Math.max(1, wheelSection.offsetHeight - window.innerHeight);
-      const targetY = wheelSection.offsetTop + maxTravel * (idx / 3);
+      const targetY = wheelSection.offsetTop + maxTravel * (stepIdx / 3);
       window.scrollTo({ top: targetY, behavior: reducedMotion ? 'auto' : 'smooth' });
+    });
+    tab.addEventListener('keydown', (event) => {
+      if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft' && event.key !== 'Home' && event.key !== 'End') return;
+      event.preventDefault();
+      let nextIdx = idx;
+      if (event.key === 'ArrowRight') nextIdx = (idx + 1) % wheelTabs.length;
+      else if (event.key === 'ArrowLeft') nextIdx = (idx - 1 + wheelTabs.length) % wheelTabs.length;
+      else if (event.key === 'Home') nextIdx = 0;
+      else if (event.key === 'End') nextIdx = wheelTabs.length - 1;
+      const nextTab = wheelTabs[nextIdx];
+      if (nextTab) {
+        nextTab.focus();
+        nextTab.click();
+      }
     });
   });
 
   // Step-by-step Install Guide switcher (07 frequency-aware + 05 mask reveal)
   function selectGuide(platform) {
-    recordFreq('install_tab', 3);
+    recordFreq('install_tab', installGuideBox, 3);
     installTabs.forEach((tab) => {
       const active = tab.dataset.guide === platform;
       tab.classList.toggle('is-active', active);
@@ -815,9 +870,23 @@
     });
   }
 
-  installTabs.forEach((tab) => {
+  installTabs.forEach((tab, idx) => {
     tab.addEventListener('click', () => {
       if (tab.dataset.guide) selectGuide(tab.dataset.guide);
+    });
+    tab.addEventListener('keydown', (event) => {
+      if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft' && event.key !== 'Home' && event.key !== 'End') return;
+      event.preventDefault();
+      let nextIdx = idx;
+      if (event.key === 'ArrowRight') nextIdx = (idx + 1) % installTabs.length;
+      else if (event.key === 'ArrowLeft') nextIdx = (idx - 1 + installTabs.length) % installTabs.length;
+      else if (event.key === 'Home') nextIdx = 0;
+      else if (event.key === 'End') nextIdx = installTabs.length - 1;
+      const nextTab = installTabs[nextIdx];
+      if (nextTab && nextTab.dataset.guide) {
+        selectGuide(nextTab.dataset.guide);
+        nextTab.focus();
+      }
     });
   });
 
@@ -839,7 +908,7 @@
       const toggle = btn.querySelector('.faq-toggle');
       if (!item || !answer) return;
 
-      const isFast = recordFreq('faq_toggle', 3);
+      const isFast = recordFreq('faq_toggle', faqList, 3);
       const startH = (!reducedMotion && !isFast) ? item.getBoundingClientRect().height : 0;
       const isOpen = item.classList.toggle('is-open');
       btn.setAttribute('aria-expanded', String(isOpen));
@@ -863,16 +932,35 @@
     });
   }
 
-  // Copy CLI / build commands (01 Pulse to confirm + check draws)
+  // Copy CLI / build commands (01 Pulse to confirm after clipboard write succeeds)
   copyBtns.forEach((btn) => {
     btn.addEventListener('click', async () => {
       const cmd = btn.dataset.copy;
       if (!cmd) return;
-      confirmPillButton(btn, 'Copied');
+      let copied = false;
       try {
-        await navigator.clipboard.writeText(cmd);
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(cmd);
+          copied = true;
+        }
+      } catch {}
+      if (!copied) {
+        const ta = document.createElement('textarea');
+        ta.value = cmd;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+          copied = Boolean(document.execCommand('copy'));
+        } catch {}
+        ta.remove();
+      }
+      if (copied) {
+        confirmPillButton(btn, 'Copied');
         showToast(`Copied: ${cmd}`);
-      } catch {
+      } else {
         showToast(cmd);
       }
     });
@@ -1269,10 +1357,20 @@
     });
   }
 
-  // Dynamic release version hydration (skipped on localhost/127.0.0.1 unless opted in)
+  function formatAssetSize(bytes) {
+    const n = Number(bytes);
+    if (!Number.isFinite(n) || n <= 0) return '';
+    if (n >= 1048576) return `${(n / 1048576).toFixed(1)} MB`;
+    if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+    return `${Math.round(n)} B`;
+  }
+
+  // Dynamic release version & asset size hydration (skipped on localhost/127.0.0.1 unless opted in)
   async function hydrateReleaseVersion() {
     const versionEls = document.querySelectorAll('[data-nb-version]');
-    if (!versionEls.length) return;
+    const assetTagEls = document.querySelectorAll('[data-nb-asset]');
+    const assetSizeEls = document.querySelectorAll('[data-nb-asset-size]');
+    if (!versionEls.length && !assetTagEls.length && !assetSizeEls.length) return;
 
     const host = (window.location && window.location.hostname) || '';
     const isLoopback = host === '127.0.0.1' || host === 'localhost' || host === '';
@@ -1294,15 +1392,42 @@
       const rawVer = typeof data?.version === 'string'
         ? data.version.trim().replace(/^[vV]+/, '')
         : '';
-      if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(rawVer)) return;
+      if (/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(rawVer)) {
+        versionEls.forEach((el) => {
+          const prefix = el.dataset.nbVersionPrefix ?? 'v';
+          const formatted = el.dataset.nbVersionUpper === '1'
+            ? `${prefix}${rawVer}`.toUpperCase()
+            : `${prefix}${rawVer}`;
+          el.textContent = formatted;
+        });
+      }
 
-      versionEls.forEach((el) => {
-        const prefix = el.dataset.nbVersionPrefix ?? 'v';
-        const formatted = el.dataset.nbVersionUpper === '1'
-          ? `${prefix}${rawVer}`.toUpperCase()
-          : `${prefix}${rawVer}`;
-        el.textContent = formatted;
-      });
+      const assets = data?.assets;
+      if (assets && typeof assets === 'object') {
+        const lookupSize = (key) => {
+          if (!Array.isArray(assets) && assets[key] && typeof assets[key].size === 'number') {
+            return formatAssetSize(assets[key].size);
+          }
+          if (Array.isArray(assets)) {
+            const match = assets.find((a) => a && (a.platform === key || a.name === key || a.filename === key));
+            if (match && typeof match.size === 'number') return formatAssetSize(match.size);
+          }
+          return '';
+        };
+        assetTagEls.forEach((el) => {
+          const platKey = el.dataset.nbAsset || '';
+          const ext = el.dataset.nbExt || '';
+          const sz = lookupSize(platKey);
+          if (sz && ext && platKey !== 'ios') {
+            el.textContent = `${ext} · ${sz}`;
+          }
+        });
+        assetSizeEls.forEach((el) => {
+          const platKey = el.dataset.nbAssetSize || '';
+          const sz = lookupSize(platKey);
+          if (sz) el.textContent = sz;
+        });
+      }
     } catch {
       // Preserve static fallback version text on timeout or offline errors
     } finally {

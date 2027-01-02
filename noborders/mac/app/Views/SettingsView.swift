@@ -38,18 +38,14 @@ struct SettingsSheetView: View {
             })
         case "shared_folders":
             return ("Shared Folders", "folder.badge.plus", {
+                ui.pendingSettingsFollowUp = .folders
                 ui.showingSettingsSheet = false
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                    ui.showingFoldersSheet = true
-                }
             })
         case "relay":
             return ("Relay Setup", "network", {
                 ui.relayDraft = client.settings.relayUrl
+                ui.pendingSettingsFollowUp = .relay
                 ui.showingSettingsSheet = false
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                    ui.showingRelaySheet = true
-                }
             })
         case "updates":
             return ("Check Updates", "arrow.down.circle", {
@@ -364,7 +360,8 @@ struct SettingsSheetView: View {
                     Spacer()
                     CompactActionButton("Configure…", variant: .outline, compact: true) {
                         ui.relayDraft = client.settings.relayUrl
-                        ui.showingRelaySheet = true
+                        ui.pendingSettingsFollowUp = .relay
+                        ui.showingSettingsSheet = false
                     }
                 }
 
@@ -381,7 +378,8 @@ struct SettingsSheetView: View {
                     }
                     Spacer()
                     CompactActionButton("Manage…", variant: .outline, compact: true) {
-                        ui.showingFoldersSheet = true
+                        ui.pendingSettingsFollowUp = .folders
+                        ui.showingSettingsSheet = false
                     }
                     CompactActionButton("Add Folder…", variant: .black, compact: true) {
                         client.addSharedFolder()
@@ -431,7 +429,9 @@ struct SettingsSheetView: View {
                     }
                 } else {
                     if client.updateAvailable, let latest = client.latestVersion {
-                        if let notesStr = client.latestReleaseNotesUrl, let notesURL = URL(string: notesStr) {
+                        if let notesStr = client.latestReleaseNotesUrl,
+                           let notesURL = URL(string: notesStr),
+                           HubApiClient.isSafeExternalNotesURL(notesURL) {
                             CompactActionButton("Notes", variant: .outline, compact: true) {
                                 NSWorkspace.shared.open(notesURL)
                             }

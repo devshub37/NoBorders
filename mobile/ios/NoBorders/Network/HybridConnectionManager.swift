@@ -28,6 +28,11 @@ final class HybridConnectionManager: ObservableObject {
     @Published var recentOptions: [String] = []
     @Published var permissionStatuses: [String: String] = [:]
     @Published var customDeviceName: String = ""
+    @Published var autoClipboardSync: Bool = true {
+        didSet {
+            UserDefaults.standard.set(autoClipboardSync, forKey: autoClipboardSyncKey)
+        }
+    }
 
     static let releaseManifestUrl = AppUpdater.releaseManifestUrl
     static let releasesApiUrl = AppUpdater.releasesApiUrl
@@ -57,16 +62,32 @@ final class HybridConnectionManager: ObservableObject {
     private let skippedUpdateVersionKey = "nb.skipped_update_ver"
     private let recentOptionsKey = "nb.recent_options"
     private let customDeviceNameKey = "nb.custom_device_name"
+    private let autoClipboardSyncKey = "nb.ios.auto_clipboard_sync"
     private let didPromptPermsKey = "nb.did_prompt_initial_permissions_v1"
+    private let rejectAllTlsSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.waitsForConnectivity = false
+        return URLSession(
+            configuration: cfg,
+            delegate: PinnedTLSDelegate(expectedSha256Hex: ""),
+            delegateQueue: nil
+        )
+    }()
     private let autoUpdatePollIntervalSeconds: TimeInterval = 15 * 60
     private let foregroundUpdateStaleSeconds: TimeInterval = 5 * 60
 
     init() {
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: autoClipboardSyncKey) != nil {
+            self.autoClipboardSync = defaults.bool(forKey: autoClipboardSyncKey)
+        } else {
+            self.autoClipboardSync = true
+        }
         loadPairingState()
-        recentOptions = UserDefaults.standard.stringArray(forKey: recentOptionsKey) ?? []
-        customDeviceName = UserDefaults.standard.string(forKey: customDeviceNameKey) ?? ""
+        recentOptions = defaults.stringArray(forKey: recentOptionsKey) ?? []
+        customDeviceName = defaults.string(forKey: customDeviceNameKey) ?? ""
         refreshPermissionStatuses()
-        let savedSkipped = UserDefaults.standard.string(forKey: skippedUpdateVersionKey)?
+        let savedSkipped = defaults.string(forKey: skippedUpdateVersionKey)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         skippedUpdateVersion = (savedSkipped?.isEmpty == false) ? savedSkipped : nil
         let notifDel = UpdateNotificationDelegate { [weak self] in
@@ -96,14 +117,13 @@ final class HybridConnectionManager: ObservableObject {
                 await self?.syncClipboardIfChanged()
             }
         }
+        let pollNs = UInt64(autoUpdatePollIntervalSeconds * 1_000_000_000)
         backgroundUpdateLoopTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            await self.checkForAppUpdate(userInitiated: false)
-            let pollNs = UInt64(self.autoUpdatePollIntervalSeconds * 1_000_000_000)
+            await self?.checkForAppUpdate(userInitiated: false)
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: pollNs)
-                if Task.isCancelled { break }
-                await self.checkForAppUpdate(userInitiated: false)
+                guard !Task.isCancelled, let strongSelf = self else { break }
+                await strongSelf.checkForAppUpdate(userInitiated: false)
             }
         }
     }
@@ -115,6 +135,7 @@ final class HybridConnectionManager: ObservableObject {
         }
         monitor.cancel()
         pinnedLanSession?.invalidateAndCancel()
+        rejectAllTlsSession.invalidateAndCancel()
     }
 
     var activeHost: SavedHost? {
@@ -131,6 +152,9 @@ final class HybridConnectionManager: ObservableObject {
 
     private func pinnedSession(for sha256: String) -> URLSession {
         let norm = PinnedTLSDelegate.normalizeSha256(sha256)
+        guard !norm.isEmpty else {
+            return rejectAllTlsSession
+        }
         if let existing = pinnedLanSession, pinnedLanSha256 == norm {
             return existing
         }
@@ -149,10 +173,7 @@ final class HybridConnectionManager: ObservableObject {
 
     private func lanSession(for url: URL) -> URLSession {
         if url.scheme?.lowercased() == "https" {
-            let sha = activeTlsCertSha256
-            if !sha.isEmpty {
-                return pinnedSession(for: sha)
-            }
+            return pinnedSession(for: activeTlsCertSha256)
         }
         return URLSession.shared
     }
@@ -164,7 +185,6 @@ final class HybridConnectionManager: ObservableObject {
     ) -> (player: AVPlayer, loader: PinnedTLSAssetLoader?) {
         let sha = PinnedTLSDelegate.normalizeSha256(tlsCertSha256)
         if url.scheme?.lowercased() == "https",
-           !sha.isEmpty,
            let customUrl = PinnedTLSAssetLoader.rewriteToCustomScheme(url) {
             let loader = PinnedTLSAssetLoader(expectedSha256Hex: sha, fileExtension: fileExtension)
             let asset = AVURLAsset(url: customUrl)
@@ -176,7 +196,18 @@ final class HybridConnectionManager: ObservableObject {
     }
 
     private func persistSavedHosts() {
+        let previousHosts = savedHosts
         savedHosts = PairingClient.persistSavedHosts(savedHosts)
+        if !activeMacId.isEmpty && !savedHosts.contains(where: { $0.macId == activeMacId }) {
+            let reconciled = PairingClient.reconcileActiveMacId(
+                currentActiveId: activeMacId,
+                previousHosts: previousHosts,
+                mergedHosts: savedHosts,
+                fallbackTlsSha256: UserDefaults.standard.string(forKey: "nb.tls_cert_sha256")
+            ) ?? ""
+            activeMacId = reconciled
+            UserDefaults.standard.set(reconciled, forKey: activeMacIdKey)
+        }
     }
 
     func recordRecentOption(_ label: String) {
@@ -264,7 +295,18 @@ final class HybridConnectionManager: ObservableObject {
         let targetId: String?
         if d.object(forKey: activeMacIdKey) != nil {
             let stored = d.string(forKey: activeMacIdKey) ?? ""
-            targetId = stored.isEmpty ? nil : stored
+            if stored.isEmpty {
+                targetId = nil
+            } else if savedHosts.contains(where: { $0.macId == stored }) {
+                targetId = stored
+            } else {
+                targetId = PairingClient.reconcileActiveMacId(
+                    currentActiveId: stored,
+                    previousHosts: [],
+                    mergedHosts: savedHosts,
+                    fallbackTlsSha256: d.string(forKey: "nb.tls_cert_sha256")
+                )
+            }
         } else {
             targetId = savedHosts.first?.macId
         }
@@ -489,8 +531,9 @@ final class HybridConnectionManager: ObservableObject {
                 UserDefaults.standard.set(n, forKey: "nb.mac_name")
             }
         }
+        let existingSha = PinnedTLSDelegate.normalizeSha256(savedHosts[idx].tlsCertSha256)
         let normSha = PinnedTLSDelegate.normalizeSha256(newSha)
-        if !normSha.isEmpty && savedHosts[idx].tlsCertSha256 != normSha {
+        if existingSha.isEmpty && !normSha.isEmpty {
             savedHosts[idx].tlsCertSha256 = normSha
             changed = true
             if activeMacId == macId {
@@ -567,10 +610,15 @@ final class HybridConnectionManager: ObservableObject {
                 guard let self else { return }
                 self.isConnected = true
                 self.transportMode = mode
+                let authTlsSha = PairingClient.resolvedTlsShaForAuthMetadata(
+                    existing: self.savedHosts.first(where: { $0.macId == targetMacId })?.tlsCertSha256,
+                    incoming: rawObj["tls_cert_sha256"] as? String,
+                    transportMode: mode
+                )
                 self.updateHostMetadata(
                     macId: targetMacId,
                     macName: rawObj["mac_name"] as? String,
-                    tlsSha: rawObj["tls_cert_sha256"] as? String
+                    tlsSha: authTlsSha
                 )
                 if let nestedRo = (rawObj["access_policy"] as? [String: Any])?["readonly"] as? Bool {
                     self.updateHostReadOnly(macId: targetMacId, readonly: nestedRo)
@@ -624,10 +672,12 @@ final class HybridConnectionManager: ObservableObject {
             lanHttp: lanHttp,
             sharedKey: sharedKey,
             deviceInfo: devInfo,
-            wsSessionForLan: { [weak self] lan, tlsPin in
-                guard let self else { return URLSession.shared }
-                if lan.hasPrefix("https://") && !tlsPin.isEmpty {
-                    return self.pinnedSession(for: tlsPin)
+            wsSessionForLan: { [weak self, rejectAllTlsSession] lan, tlsPin in
+                guard let self else { return rejectAllTlsSession }
+                if lan.lowercased().hasPrefix("https://") {
+                    let normPin = PinnedTLSDelegate.normalizeSha256(tlsPin)
+                    guard !normPin.isEmpty else { return self.rejectAllTlsSession }
+                    return self.pinnedSession(for: normPin)
                 }
                 return URLSession.shared
             },
@@ -725,7 +775,16 @@ final class HybridConnectionManager: ObservableObject {
         let rawId = (dict["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let id = rawId.isEmpty ? UUID().uuidString : rawId
         let text = (dict["text"] as? String) ?? ""
+        if text.count > NoBordersLimits.maxClipboardTextChars {
+            return nil
+        }
         let imageB64 = (dict["image_b64"] as? String) ?? (dict["imageB64"] as? String)
+        if let b64 = imageB64, !b64.isEmpty {
+            guard let decoded = Data(base64Encoded: b64),
+                  decoded.count <= NoBordersLimits.maxClipboardImageBytes else {
+                return nil
+            }
+        }
         let kind = (dict["kind"] as? String) ?? ((imageB64?.isEmpty == false) ? "image" : "text")
         if text.isEmpty && (imageB64?.isEmpty ?? true) {
             return nil
@@ -749,14 +808,16 @@ final class HybridConnectionManager: ObservableObject {
     }
 
     private func applyRemoteClipboardEntry(_ item: ClipboardEntryItem) {
-        if item.isImage, let data = item.imageData, let img = UIImage(data: data) {
-            lastSyncedClipboardImageHash = Self.sha256Hex(of: data)
-            UIPasteboard.general.image = img
-            lastHandledPasteboardChangeCount = UIPasteboard.general.changeCount
-        } else if !item.text.isEmpty {
-            lastSyncedClipboard = item.text
-            UIPasteboard.general.string = item.text
-            lastHandledPasteboardChangeCount = UIPasteboard.general.changeCount
+        if autoClipboardSync {
+            if item.isImage, let data = item.imageData, let img = UIImage(data: data) {
+                lastSyncedClipboardImageHash = Self.sha256Hex(of: data)
+                UIPasteboard.general.image = img
+                lastHandledPasteboardChangeCount = UIPasteboard.general.changeCount
+            } else if !item.text.isEmpty {
+                lastSyncedClipboard = item.text
+                UIPasteboard.general.string = item.text
+                lastHandledPasteboardChangeCount = UIPasteboard.general.changeCount
+            }
         }
         insertClipboardHistory(item)
     }
@@ -801,14 +862,14 @@ final class HybridConnectionManager: ObservableObject {
         } else {
             rendered = image
         }
-        if let png = rendered.pngData(), png.count <= 1_500_000 {
+        if let png = rendered.pngData(), png.count <= NoBordersLimits.maxClipboardImageBytes {
             return (png, "image/png")
         }
-        if let jpeg = rendered.jpegData(compressionQuality: 0.85) {
-            return (jpeg, "image/jpeg")
-        }
-        if let png = rendered.pngData() {
-            return (png, "image/png")
+        for quality in [CGFloat(0.85), 0.7, 0.5, 0.3] {
+            if let jpeg = rendered.jpegData(compressionQuality: quality),
+               jpeg.count <= NoBordersLimits.maxClipboardImageBytes {
+                return (jpeg, "image/jpeg")
+            }
         }
         return nil
     }
@@ -828,7 +889,7 @@ final class HybridConnectionManager: ObservableObject {
     }
 
     func syncClipboardIfChanged() async {
-        guard isConnected else { return }
+        guard isConnected, autoClipboardSync else { return }
         let currentChangeCount = UIPasteboard.general.changeCount
         guard currentChangeCount != lastHandledPasteboardChangeCount else { return }
         lastHandledPasteboardChangeCount = currentChangeCount
@@ -841,52 +902,74 @@ final class HybridConnectionManager: ObservableObject {
             if let encoded = Self.encodeClipboardImage(image) {
                 let hash = Self.sha256Hex(of: encoded.data)
                 if hash != lastSyncedClipboardImageHash {
-                    await pushClipboardImageData(encoded.data, mime: encoded.mime)
+                    _ = await pushClipboardImageData(encoded.data, mime: encoded.mime)
                 }
             }
-        } else if let text = cleanedText, !text.isEmpty {
+        } else if let text = cleanedText, !text.isEmpty, text.count <= NoBordersLimits.maxClipboardTextChars {
             if text != lastSyncedClipboard {
-                await pushClipboard(text)
+                _ = await pushClipboard(text)
             }
         }
     }
 
-    func pushClipboard(_ text: String) async {
-        guard !text.isEmpty else { return }
-        lastSyncedClipboard = text
-        try? await wsTransport.sendRpcFrame([
-            "type": "notify",
-            "method": "clipboard.changed",
-            "params": [
-                "kind": "text",
-                "text": text
-            ]
-        ], sharedKey: sharedKey)
-        let entry = ClipboardEntryItem(id: UUID().uuidString, text: text, kind: "text", imageB64: nil)
-        insertClipboardHistory(entry)
+    @discardableResult
+    func pushClipboard(_ text: String) async -> Bool {
+        guard isConnected,
+              !text.isEmpty,
+              text.count <= NoBordersLimits.maxClipboardTextChars else {
+            return false
+        }
+        do {
+            try await wsTransport.sendRpcFrame([
+                "type": "notify",
+                "method": "clipboard.changed",
+                "params": [
+                    "kind": "text",
+                    "text": text
+                ]
+            ], sharedKey: sharedKey)
+            lastSyncedClipboard = text
+            let entry = ClipboardEntryItem(id: UUID().uuidString, text: text, kind: "text", imageB64: nil)
+            insertClipboardHistory(entry)
+            return true
+        } catch {
+            return false
+        }
     }
 
-    func pushClipboardImage(_ image: UIImage) async {
-        guard let encoded = Self.encodeClipboardImage(image) else { return }
-        await pushClipboardImageData(encoded.data, mime: encoded.mime)
+    @discardableResult
+    func pushClipboardImage(_ image: UIImage) async -> Bool {
+        guard let encoded = Self.encodeClipboardImage(image) else { return false }
+        return await pushClipboardImageData(encoded.data, mime: encoded.mime)
     }
 
-    private func pushClipboardImageData(_ data: Data, mime: String) async {
+    @discardableResult
+    private func pushClipboardImageData(_ data: Data, mime: String) async -> Bool {
+        guard isConnected,
+              !data.isEmpty,
+              data.count <= NoBordersLimits.maxClipboardImageBytes else {
+            return false
+        }
         let hash = Self.sha256Hex(of: data)
-        lastSyncedClipboardImageHash = hash
         let b64 = data.base64EncodedString()
-        try? await wsTransport.sendRpcFrame([
-            "type": "notify",
-            "method": "clipboard.changed",
-            "params": [
-                "kind": "image",
-                "text": "[Image]",
-                "image_b64": b64,
-                "mime": mime
-            ]
-        ], sharedKey: sharedKey)
-        let entry = ClipboardEntryItem(id: UUID().uuidString, text: "[Image]", kind: "image", imageB64: b64)
-        insertClipboardHistory(entry)
+        do {
+            try await wsTransport.sendRpcFrame([
+                "type": "notify",
+                "method": "clipboard.changed",
+                "params": [
+                    "kind": "image",
+                    "text": "[Image]",
+                    "image_b64": b64,
+                    "mime": mime
+                ]
+            ], sharedKey: sharedKey)
+            lastSyncedClipboardImageHash = hash
+            let entry = ClipboardEntryItem(id: UUID().uuidString, text: "[Image]", kind: "image", imageB64: b64)
+            insertClipboardHistory(entry)
+            return true
+        } catch {
+            return false
+        }
     }
 
     // MARK: - App Update Notifier
@@ -1057,7 +1140,7 @@ final class HybridConnectionManager: ObservableObject {
                 let (data, resp) = try await lanSession(for: diagUrl).data(for: req)
                 if let http = resp as? HTTPURLResponse, http.statusCode == 200,
                    let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                    bundle["hub_diagnostics"] = json
+                    bundle["hub_diagnostics"] = HubDiagnosticsRedactor.redact(json)
                 } else if let http = resp as? HTTPURLResponse {
                     bundle["hub_diagnostics_status"] = http.statusCode
                 }

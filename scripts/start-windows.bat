@@ -15,7 +15,7 @@ if not exist ".venv\Scripts\python.exe" (
 
 if "%~1"=="--cli" (
     shift
-    ".venv\Scripts\python.exe" -m noborders.mac.cli --open %*
+    ".venv\Scripts\python.exe" -m noborders.hub.cli --open %*
     exit /b %errorlevel%
 )
 

@@ -36,6 +36,7 @@ struct ClipboardTab: View {
                                 .foregroundStyle(Color.nbObsidian, Color.nbIvory)
                                 .padding(8)
                         }
+                        .accessibilityLabel("Clear draft image")
                     }
                 } else {
                     TextEditor(text: $clipDraft)
@@ -43,6 +44,7 @@ struct ClipboardTab: View {
                         .padding(6)
                         .background(Color.white, in: RoundedRectangle(cornerRadius: 10))
                         .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.nbLinen, lineWidth: 1))
+                        .accessibilityLabel("Clipboard text draft")
                 }
 
                 HStack(spacing: 12) {
@@ -62,6 +64,7 @@ struct ClipboardTab: View {
                         Image(systemName: "photo")
                             .foregroundStyle(Color.nbBrown)
                     }
+                    .accessibilityLabel("Attach image from Photos")
                     .onChange(of: clipPhotoItem) { newItem in
                         guard let newItem else { return }
                         clipPhotoItem = nil
@@ -78,17 +81,29 @@ struct ClipboardTab: View {
 
                     Button("Send to Device") {
                         if let img = clipDraftImage {
-                            clipDraftImage = nil
                             Task {
-                                await manager.pushClipboardImage(img)
-                                showClipFeedback("Image sent ✓")
+                                let ok = await manager.pushClipboardImage(img)
+                                if ok {
+                                    clipDraftImage = nil
+                                    showClipFeedback("Image sent ✓")
+                                } else {
+                                    actionError = manager.isConnected
+                                        ? "Could not send image (exceeds 1.5 MB limit)."
+                                        : "Connect to a device first."
+                                }
                             }
                         } else {
                             let val = clipDraft
-                            clipDraft = ""
                             Task {
-                                await manager.pushClipboard(val)
-                                showClipFeedback("Sent ✓")
+                                let ok = await manager.pushClipboard(val)
+                                if ok {
+                                    clipDraft = ""
+                                    showClipFeedback("Sent ✓")
+                                } else {
+                                    actionError = manager.isConnected
+                                        ? "Could not send text (exceeds 2M character limit)."
+                                        : "Connect to a device first."
+                                }
                             }
                         }
                     }
@@ -118,66 +133,90 @@ struct ClipboardTab: View {
                     .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .leading)))
                 }
 
-                List(manager.clipboardHistory) { item in
-                    if item.isImage {
-                        if let data = item.imageData, let img = UIImage(data: data) {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Image(uiImage: img)
-                                    .resizable()
-                                    .scaledToFit()
-                                    .frame(maxWidth: .infinity, maxHeight: 180)
-                                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.nbLinen, lineWidth: 1))
+                if manager.clipboardHistory.isEmpty {
+                    VStack(spacing: 10) {
+                        Spacer()
+                        Image(systemName: "doc.on.clipboard")
+                            .font(.system(size: 36))
+                            .foregroundStyle(Color.nbBrown.opacity(0.7))
+                        Text("No Clipboard History Yet")
+                            .font(.headline)
+                            .foregroundStyle(Color.nbInk)
+                        Text(manager.autoClipboardSync
+                            ? "Copy text or images on either device, or send a note above."
+                            : "Auto-sync is off. Use Send to Device above to share clipboard items manually.")
+                            .font(.subheadline)
+                            .foregroundStyle(Color.nbMuted)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 24)
+                        Spacer()
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    List(manager.clipboardHistory) { item in
+                        if item.isImage {
+                            if let data = item.imageData, let img = UIImage(data: data) {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Image(uiImage: img)
+                                        .resizable()
+                                        .scaledToFit()
+                                        .frame(maxWidth: .infinity, maxHeight: 180)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.nbLinen, lineWidth: 1))
 
-                                HStack(spacing: 10) {
-                                    Button {
-                                        manager.copyImageToPasteboard(img)
-                                        showClipFeedback("Copied ✓")
-                                    } label: {
-                                        Label("Copy", systemImage: "doc.on.doc")
-                                            .font(.caption.weight(.medium))
+                                    HStack(spacing: 10) {
+                                        Button {
+                                            manager.copyImageToPasteboard(img)
+                                            showClipFeedback("Copied ✓")
+                                        } label: {
+                                            Label("Copy", systemImage: "doc.on.doc")
+                                                .font(.caption.weight(.medium))
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .tint(Color.nbBrown)
+
+                                        Button {
+                                            saveClipboardImageToPhotos(img)
+                                        } label: {
+                                            Label("Save Image", systemImage: "square.and.arrow.down")
+                                                .font(.caption.weight(.medium))
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .tint(Color.nbObsidian)
+
+                                        Spacer()
                                     }
-                                    .buttonStyle(.bordered)
-                                    .tint(Color.nbBrown)
-
-                                    Button {
-                                        saveClipboardImageToPhotos(img)
-                                    } label: {
-                                        Label("Save Image", systemImage: "square.and.arrow.down")
-                                            .font(.caption.weight(.medium))
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .tint(Color.nbObsidian)
-
-                                    Spacer()
+                                }
+                                .padding(.vertical, 4)
+                            } else {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "photo")
+                                        .foregroundStyle(Color.nbMuted)
+                                    Text(item.text.isEmpty ? "[Image]" : item.text)
+                                        .foregroundStyle(Color.nbMuted)
                                 }
                             }
-                            .padding(.vertical, 4)
                         } else {
-                            HStack(spacing: 8) {
-                                Image(systemName: "photo")
-                                    .foregroundStyle(Color.nbMuted)
-                                Text(item.text.isEmpty ? "[Image]" : item.text)
-                                    .foregroundStyle(Color.nbMuted)
+                            Button {
+                                manager.copyTextToPasteboard(item.text)
+                                showClipFeedback("Copied ✓")
+                            } label: {
+                                HStack {
+                                    Text(item.text)
+                                        .foregroundStyle(Color.nbInk)
+                                        .lineLimit(3)
+                                    Spacer()
+                                    Image(systemName: "doc.on.doc")
+                                        .foregroundStyle(Color.nbBrown)
+                                }
+                                .contentShape(Rectangle())
                             }
-                        }
-                    } else {
-                        HStack {
-                            Text(item.text)
-                                .foregroundStyle(Color.nbInk)
-                                .lineLimit(3)
-                            Spacer()
-                            Image(systemName: "doc.on.doc")
-                                .foregroundStyle(Color.nbBrown)
-                        }
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            manager.copyTextToPasteboard(item.text)
-                            showClipFeedback("Copied ✓")
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Copy clipboard text: \(item.text)")
                         }
                     }
+                    .scrollContentBackground(.hidden)
                 }
-                .scrollContentBackground(.hidden)
             }
             .padding()
             .background(Color.nbIvory)

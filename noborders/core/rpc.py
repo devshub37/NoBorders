@@ -5,12 +5,18 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
 import uuid
 from collections import deque
 from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
 from .crypto import decrypt_envelope, encrypt_envelope
 from .storage import LocalStorageProvider, PermissionDeniedError, StorageError
+
+logger = logging.getLogger(__name__)
+
+MAX_CONCURRENT_RPC_REQUESTS = 64
+MAX_QUEUED_RPC_TASKS = 256
 
 RequestHandler = Callable[[dict[str, Any]], Awaitable[Any]]
 NotifyHandler = Callable[[dict[str, Any]], Awaitable[None]]
@@ -61,6 +67,8 @@ class RpcPeer:
         self._request_handlers: dict[str, RequestHandler] = {}
         self._notify_handlers: dict[str, list[NotifyHandler]] = {}
         self._send_lock = asyncio.Lock()
+        self._dispatch_sem = asyncio.Semaphore(MAX_CONCURRENT_RPC_REQUESTS)
+        self._active_tasks: set[asyncio.Task[Any]] = set()
         self._closed = False
 
     def set_e2ee_key(
@@ -206,7 +214,25 @@ class RpcPeer:
             req_id = msg.get("id")
             method = msg.get("method", "")
             params = msg.get("params") or {}
+            if len(self._active_tasks) >= MAX_QUEUED_RPC_TASKS:
+                try:
+                    await self._send_msg(
+                        {
+                            "type": "res",
+                            "id": req_id,
+                            "error": {
+                                "code": "busy",
+                                "message": "Too many concurrent RPC requests",
+                                "status": 429,
+                            },
+                        }
+                    )
+                except (ConnectionError, OSError):
+                    pass
+                return
             task = asyncio.create_task(self._dispatch_request(req_id, method, params))
+            self._active_tasks.add(task)
+            task.add_done_callback(self._active_tasks.discard)
             task.add_done_callback(_swallow_task_exception)
             return
 
@@ -215,6 +241,8 @@ class RpcPeer:
             params = msg.get("params") or {}
             for handler in self._notify_handlers.get(method, []):
                 task = asyncio.create_task(handler(params))
+                self._active_tasks.add(task)
+                task.add_done_callback(self._active_tasks.discard)
                 task.add_done_callback(_swallow_task_exception)
 
     async def _dispatch_request(
@@ -241,7 +269,8 @@ class RpcPeer:
                 pass
             return
         try:
-            result = await handler(params)
+            async with self._dispatch_sem:
+                result = await handler(params)
             await self._send_msg({"type": "res", "id": req_id, "result": result})
         except StorageError as exc:
             try:
@@ -273,9 +302,10 @@ class RpcPeer:
                 )
             except (ConnectionError, OSError):
                 pass
-        except (ConnectionError, OSError):
+        except (ConnectionError, OSError, asyncio.CancelledError):
             pass
-        except Exception as exc:
+        except Exception:
+            logger.exception("Unhandled RPC handler error for method=%s", method)
             try:
                 await self._send_msg(
                     {
@@ -283,7 +313,7 @@ class RpcPeer:
                         "id": req_id,
                         "error": {
                             "code": "internal_error",
-                            "message": str(exc),
+                            "message": "Internal storage error",
                             "status": 500,
                         },
                     }
@@ -293,6 +323,10 @@ class RpcPeer:
 
     def close(self) -> None:
         self._closed = True
+        for task in list(self._active_tasks):
+            if not task.done():
+                task.cancel()
+        self._active_tasks.clear()
         for fut in self._pending.values():
             if not fut.done():
                 fut.set_exception(ConnectionError("RPC peer disconnected"))
@@ -579,7 +613,7 @@ async def write_remote_file_bytes(
     chunk_size: int = DEFAULT_CHUNK_SIZE,
     concurrency: int = PIPELINE_CONCURRENCY,
 ) -> dict[str, Any]:
-    """Upload bytes to a remote RpcPeer using 1MB chunks and sliding-window pipelining."""
+    """Upload bytes to a remote RpcPeer using 512 KiB chunks and sliding-window pipelining."""
     if not data:
         return await rpc.call(
             "fs.write_chunk",

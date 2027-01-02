@@ -304,16 +304,16 @@ def test_windows_launch_splash_overlay_lifecycle_and_destroy_cancels_afters():
         assert len(reduced.after_ids) == 0
         assert reduced_calls == 1
 
-        # 2) Bounded duration clamp <= 800ms + natural completion teardown
+        # 2) Bounded duration clamp <= MAX_DURATION_MS (2400ms) + natural completion teardown
         completed_calls = 0
 
         def _on_done() -> None:
             nonlocal completed_calls
             completed_calls += 1
 
-        splash = LaunchSplashOverlay(root, duration_ms=2400, reduce_motion=False, on_complete=_on_done)
+        splash = LaunchSplashOverlay(root, duration_ms=4200, reduce_motion=False, on_complete=_on_done)
         assert splash.duration_ms <= LaunchSplashOverlay.MAX_DURATION_MS
-        assert splash.duration_ms == 800
+        assert splash.duration_ms == 2400
         splash.dismiss()
         assert completed_calls == 1
         assert len(splash.after_ids) == 0

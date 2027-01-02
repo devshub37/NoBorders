@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import os
 import platform
@@ -10,16 +11,17 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Coroutine, Optional
+from typing import Any, AsyncIterator, Callable, Coroutine, Optional
 from urllib.parse import urlsplit
 
 from .. import __version__
 from ..core.config import MacConfig, PhoneAgentConfig, RootSpec, default_host_roots, default_state_dir
 from ..core.discovery import get_local_ipv4_interfaces
 from ..core.logging_setup import read_log_tail
-from ..core.rpc import write_remote_file_bytes
+from ..core.rpc import write_remote_file_stream
 from ..core.updater import (
     check_for_updates,
     download_verified_asset,
@@ -55,19 +57,25 @@ class DesktopSettings:
     @classmethod
     def settings_path(cls, state_dir: Optional[Path] = None) -> Path:
         base = state_dir or default_state_dir()
-        primary = base / "desktop_settings.json"
-        legacy = base / "app_settings.json"
-        if not primary.exists() and legacy.exists():
-            return legacy
-        return primary
+        return base / "desktop_settings.json"
 
     @classmethod
     def load(cls, state_dir: Optional[Path] = None) -> "DesktopSettings":
-        path = cls.settings_path(state_dir)
-        if not path.exists():
+        base = state_dir or default_state_dir()
+        primary = cls.settings_path(base)
+        legacy = base / "app_settings.json"
+        migrating = False
+        if primary.exists():
+            source = primary
+        elif legacy.exists():
+            source = legacy
+            migrating = True
+        else:
             return cls()
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
+            raw = json.loads(source.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                return cls()
             roots = [
                 CustomRootEntry(
                     id=str(item.get("id", "")),
@@ -79,15 +87,15 @@ class DesktopSettings:
             ]
             recent = [
                 str(item).strip()
-                for item in (raw.get("recent_options") or [])
+                for item in (raw.get("recent_options") or raw.get("recentlyUsedOptions") or [])
                 if isinstance(item, str) and item.strip()
             ][:8]
-            return cls(
-                relay_url=str(raw.get("relay_url", "") or ""),
+            loaded = cls(
+                relay_url=str(raw.get("relay_url", raw.get("relayURL", "")) or ""),
                 public_relay_url=str(raw.get("public_relay_url", "") or ""),
-                device_name=str(raw.get("device_name", "") or ""),
-                auto_mount_finder=bool(raw.get("auto_mount_finder", True)),
-                allow_permanent_delete=bool(raw.get("allow_permanent_delete", False)),
+                device_name=str(raw.get("device_name", raw.get("deviceName", "")) or ""),
+                auto_mount_finder=bool(raw.get("auto_mount_finder", raw.get("autoMountFinder", True))),
+                allow_permanent_delete=bool(raw.get("allow_permanent_delete", raw.get("allowPermanentDelete", False))),
                 minimize_to_tray=bool(raw.get("minimize_to_tray", True)),
                 run_at_startup=bool(raw.get("run_at_startup", False)),
                 last_notified_update_version=str(raw.get("last_notified_update_version", "") or ""),
@@ -96,6 +104,14 @@ class DesktopSettings:
                 recent_options=recent,
                 custom_roots=roots,
             )
+            if migrating:
+                # Persist migrated copy to desktop_settings.json; NEVER delete app_settings.json
+                # because macOS NoBordersHubClient shares ~/.noborders/app_settings.json.
+                try:
+                    loaded.save(base)
+                except OSError:
+                    pass
+            return loaded
         except Exception:
             return cls()
 
@@ -109,9 +125,27 @@ class DesktopSettings:
     def save(self, state_dir: Optional[Path] = None) -> Path:
         base = state_dir or default_state_dir()
         base.mkdir(parents=True, exist_ok=True)
-        path = base / "desktop_settings.json"
-        payload = asdict(self)
-        path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        path = self.settings_path(base)
+        payload = json.dumps(asdict(self), indent=2)
+        tmp = base / f".desktop_settings.{uuid.uuid4().hex[:8]}.tmp"
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                os.write(fd, payload.encode("utf-8"))
+            finally:
+                os.close(fd)
+            os.replace(tmp, path)
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
+        except Exception:
+            try:
+                if tmp.exists():
+                    tmp.unlink()
+            except OSError:
+                pass
+            raise
         return path
 
 
@@ -299,8 +333,15 @@ class HubController:
                         next(it, None)
             except PermissionError:
                 status = "denied"
-            except OSError:
-                status = "denied"
+            except FileNotFoundError:
+                status = "missing"
+            except OSError as exc:
+                if getattr(exc, "errno", None) in (errno.ENOENT, errno.ENOTDIR):
+                    status = "missing"
+                elif getattr(exc, "errno", None) in (errno.EACCES, errno.EPERM):
+                    status = "denied"
+                else:
+                    status = "denied"
             results.append(
                 {
                     "id": str(spec.id),
@@ -728,6 +769,17 @@ class HubController:
         return self.submit(_mount, timeout=15.0)
 
     def send_files_to_peer(self, peer_id: str, peer_name: str, paths: list[Path]) -> int:
+        async def _iter_file(path_obj: Path, chunk_size: int = 512 * 1024) -> AsyncIterator[bytes]:
+            fh = await asyncio.to_thread(path_obj.open, "rb")
+            try:
+                while True:
+                    chunk = await asyncio.to_thread(fh.read, chunk_size)
+                    if not chunk:
+                        break
+                    yield chunk
+            finally:
+                await asyncio.to_thread(fh.close)
+
         async def _send_bg(h: MacHubServer) -> int:
             conn = h.connected_peers.get(peer_id)
             if conn is None:
@@ -740,12 +792,17 @@ class HubController:
             dest_root = str(writable[0].get("path") or "shared").strip("/") or "shared"
             sent = 0
             for fp in paths:
-                raw = await asyncio.to_thread(fp.read_bytes)
-                await write_remote_file_bytes(conn.rpc, f"{dest_root}/{fp.name}", raw)
+                total_bytes = (await asyncio.to_thread(fp.stat)).st_size
+                await write_remote_file_stream(
+                    conn.rpc,
+                    f"{dest_root}/{fp.name}",
+                    _iter_file(fp),
+                    known_total=total_bytes,
+                )
                 sent += 1
             return sent
 
-        return int(self.submit(_send_bg, timeout=300.0))
+        return int(self.submit(_send_bg, timeout=3600.0))
 
     def revoke_peer(self, peer_id: str) -> None:
         async def _revoke(h: MacHubServer) -> None:

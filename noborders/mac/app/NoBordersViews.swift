@@ -4,12 +4,18 @@ import SwiftUI
 
 @MainActor
 final class NoBordersUIState: ObservableObject {
+    enum PendingSettingsFollowUp {
+        case folders
+        case relay
+    }
+
     @Published var qrMode: Int = 0 // 0 = LAN/Hotspot, 1 = Relay, 2 = Get APK
     @Published var clipDraft: String = ""
     @Published var showingRelaySheet: Bool = false
     @Published var showingFoldersSheet: Bool = false
     @Published var showingSettingsSheet: Bool = false
     @Published var showingGuideSheet: Bool = false
+    @Published var pendingSettingsFollowUp: PendingSettingsFollowUp? = nil
     @Published var openAccessPopoverPeerId: String? = nil
     @Published var showingDefaultAccessPopover: Bool = false
     @Published var relayDraft: String = ""
@@ -107,7 +113,8 @@ struct NoBordersMainView: View {
                     .padding(.vertical, 8)
                     .background(NBTheme.obsidian)
                     .clipShape(Capsule())
-                    .shadow(color: Color.black.opacity(0.22), radius: 8, y: 3)
+                    .overlay(Capsule().stroke(NBTheme.brownLight.opacity(0.45), lineWidth: 1))
+                    .shadow(color: Color.black.opacity(0.24), radius: 10, y: 4)
                     .padding(.bottom, 14)
                     .transition(.asymmetric(
                         insertion: .opacity.combined(with: .scale(scale: 0.92, anchor: .bottom)).combined(with: .move(edge: .bottom)),
@@ -127,7 +134,17 @@ struct NoBordersMainView: View {
         .sheet(isPresented: $ui.showingFoldersSheet) {
             SharedFoldersSheet(client: client, ui: ui)
         }
-        .sheet(isPresented: $ui.showingSettingsSheet) {
+        .sheet(isPresented: $ui.showingSettingsSheet, onDismiss: {
+            if let followUp = ui.pendingSettingsFollowUp {
+                ui.pendingSettingsFollowUp = nil
+                switch followUp {
+                case .folders:
+                    ui.showingFoldersSheet = true
+                case .relay:
+                    ui.showingRelaySheet = true
+                }
+            }
+        }) {
             SettingsSheetView(client: client, ui: ui)
         }
         .sheet(isPresented: $ui.showingGuideSheet) {
@@ -138,7 +155,9 @@ struct NoBordersMainView: View {
                 client.dismissUpdatePrompt(skipVersion: false)
                 Task { await client.installAvailableUpdate() }
             }
-            if let notesStr = client.latestReleaseNotesUrl, let notesURL = URL(string: notesStr) {
+            if let notesStr = client.latestReleaseNotesUrl,
+               let notesURL = URL(string: notesStr),
+               HubApiClient.isSafeExternalNotesURL(notesURL) {
                 Button("Release Notes") {
                     client.dismissUpdatePrompt(skipVersion: false)
                     NSWorkspace.shared.open(notesURL)
@@ -182,6 +201,7 @@ struct NoBordersMainView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 5))
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Installed version \(client.currentAppVersion), check for updates")
                     .help("Installed v\(client.currentAppVersion) — click to check for updates")
                 }
                 Text(statusSubtitle)
@@ -231,6 +251,7 @@ struct NoBordersMainView: View {
                 } label: {
                     Image(systemName: "questionmark.circle")
                 }
+                .accessibilityLabel("Quick Guide")
                 .help("Quick Guide")
 
                 CompactActionButton(variant: .subtleDark, compact: true) {
@@ -276,6 +297,7 @@ struct NoBordersMainView: View {
                         Image(systemName: "arrow.clockwise")
                             .font(.system(size: 12, weight: .semibold))
                     }
+                    .accessibilityLabel("Generate new QR code and PIN")
                     .help("Generate new QR code and PIN")
                 }
 
@@ -305,6 +327,7 @@ struct NoBordersMainView: View {
                     HStack(spacing: 10) {
                         Text(formattedPin)
                             .font(.system(size: 24, weight: .bold, design: .monospaced))
+                            .monospacedDigit()
                             .foregroundStyle(NBTheme.ink)
                             .tracking(2)
                         Spacer()

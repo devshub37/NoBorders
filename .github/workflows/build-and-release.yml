@@ -26,7 +26,7 @@ on:
         default: false
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -43,7 +43,7 @@ jobs:
       macos: ${{ steps.filter.outputs.macos }}
       ios: ${{ steps.filter.outputs.ios }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - name: Determine affected jobs
@@ -159,8 +159,11 @@ jobs:
               noborders/mac/app/make_icon.py)
                 RUN_WINDOWS=true; RUN_MACOS=true
                 ;;
-              noborders/mac/app/*|scripts/build-mac-app.sh|scripts/hub_entry.py)
+              noborders/mac/app/*|scripts/build-mac-app.sh)
                 RUN_MACOS=true
+                ;;
+              scripts/hub_entry.py)
+                RUN_MACOS=true; RUN_PYTHON=true
                 ;;
               mobile/ios/*|scripts/run-ios-unit-tests.sh)
                 RUN_IOS=true
@@ -190,22 +193,26 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/pip
           key: pip-linux-${{ hashFiles('pyproject.toml') }}
           restore-keys: pip-linux-
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
       - name: Install dependencies
         run: pip install --prefer-binary -e . pytest pytest-asyncio pyflakes
       - name: Lint and test
         env:
           NOBORDERS_REQUIRE_BROWSER_TEST: "1"
         run: |
-          python -m pyflakes noborders tests scripts/windows_entry.py scripts/make_win_version_info.py
+          python -m pyflakes noborders tests scripts/*.py
+          for f in noborders/web/app.js noborders/web/player.js noborders/web/js/*.js noborders/web/js/player/*.js website/app.js website/launch-init.js website/api/download.mjs; do node --check "$f"; done
           pytest -v
 
   build-windows:
@@ -214,11 +221,11 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/AppData/Local/pip/Cache
           key: pip-win-${{ hashFiles('pyproject.toml') }}
@@ -227,7 +234,7 @@ jobs:
         run: pip install --prefer-binary . pytest pytest-asyncio pyflakes pyinstaller
       - name: Lint and test on Windows
         run: |
-          python -m pyflakes noborders tests scripts/windows_entry.py scripts/make_win_version_info.py
+          python -m pyflakes noborders tests scripts/*.py
           # Browser E2E suite (test_cross_env_web.py) already runs in test-python on Ubuntu.
           pytest -v --ignore=tests/test_website.py --ignore=tests/test_cross_env_web.py
       - name: Resolve release version
@@ -254,7 +261,7 @@ jobs:
         shell: pwsh
         run: |
           Compress-Archive -Path dist\NoBorders -DestinationPath dist\NoBorders-Windows.zip -Force
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: NoBorders-Windows-App
           path: dist/NoBorders-Windows.zip
@@ -265,12 +272,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-java@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: "17"
-      - uses: gradle/actions/setup-gradle@v6
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
         with:
           gradle-version: "8.10.2"
       - name: Ensure Android SDK 35 licenses accepted
@@ -303,7 +310,7 @@ jobs:
           # Reuse a single Gradle daemon across unit tests and APK build (avoids double cold startup)
           # while still failing fast before assembleRelease if unit tests fail.
           trap 'rm -f release.keystore; gradle --stop >/dev/null 2>&1 || true' EXIT
-          gradle testDebugUnitTest --parallel --build-cache
+          gradle testDebugUnitTest testReleaseUnitTest lintDebug lintVitalRelease --parallel --build-cache
           if [ -n "${KEYSTORE_B64:-}" ] && [ -n "${NOBORDERS_KEYSTORE_PASSWORD:-}" ] && [ -n "${NOBORDERS_KEY_ALIAS:-}" ] && [ -n "${NOBORDERS_KEY_PASSWORD:-}" ]; then
             echo "$KEYSTORE_B64" | base64 -d > release.keystore
             export NOBORDERS_KEYSTORE_PATH="$PWD/release.keystore"
@@ -347,7 +354,7 @@ jobs:
               fi
             done
           fi
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: NoBorders-Android-APK
           path: dist/*.apk
@@ -359,11 +366,11 @@ jobs:
     runs-on: ${{ inputs.apple_runner || 'macos-15-intel' }}
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/Library/Caches/pip
           key: pip-macos-${{ runner.arch }}-${{ hashFiles('pyproject.toml') }}
@@ -372,7 +379,7 @@ jobs:
         run: python scripts/resolve_version.py --ref "${{ github.ref }}" --ref-name "${{ github.ref_name }}"
       - name: Bundle Android APK into macOS Hub
         if: needs.build-android.result == 'success'
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: NoBorders-Android-APK
           pattern: NoBorders.apk
@@ -392,7 +399,7 @@ jobs:
         run: |
           mkdir -p dist
           ditto -c -k --sequesterRsrc --keepParent NoBorders.app dist/NoBorders-macOS.zip
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: NoBorders-macOS-App
           path: dist/NoBorders-macOS.zip
@@ -404,8 +411,8 @@ jobs:
     runs-on: ${{ inputs.apple_runner || 'macos-15-intel' }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
       - name: Resolve release version
@@ -457,7 +464,7 @@ jobs:
           mkdir -p ../../dist Payload
           cp -R build_ios/Build/Products/Release-iphoneos/NoBorders.app Payload/
           zip -qry ../../dist/NoBorders-iOS-Unsigned.ipa Payload
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: NoBorders-iOS-App
           path: dist/NoBorders-iOS-Unsigned.ipa
@@ -467,12 +474,14 @@ jobs:
     needs: [test-python, build-windows, build-android, build-macos, build-ios]
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/pip
           key: pip-linux-${{ hashFiles('pyproject.toml') }}
@@ -481,14 +490,14 @@ jobs:
         run: pip install --prefer-binary .
       - name: Resolve release version
         run: python scripts/resolve_version.py --ref "${{ github.ref }}" --ref-name "${{ github.ref_name }}"
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: artifacts
       - name: Generate release and AltStore manifests
         run: |
           python scripts/release_manifest.py --tag "${GITHUB_REF_NAME}" --artifacts-dir artifacts --out-manifest dist/noborders-release.json --out-altstore dist/noborders-altstore.json
       - name: Attach binaries to GitHub Release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3
         with:
           generate_release_notes: true
           files: |

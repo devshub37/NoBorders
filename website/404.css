@@ -1,0 +1,116 @@
+:root {
+  --obsidian: #110F0D;
+  --espresso: #221409;
+  --ivory: #F8F5F0;
+  --lime: #A6FF80;
+  --forest: #03492F;
+  --brown: #7D4E2D;
+  --brown-light: #C69A72;
+  --border: #E4DDD3;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--obsidian);
+  color: var(--ivory);
+  font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+main {
+  width: 100%;
+  max-width: 480px;
+  background: #1A1612;
+  border: 1px solid rgba(198, 154, 114, 0.28);
+  border-radius: 20px;
+  padding: 36px 28px;
+  text-align: center;
+}
+.code {
+  display: inline-block;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--brown-light);
+  background: rgba(125, 78, 45, 0.24);
+  border: 1px solid rgba(198, 154, 114, 0.34);
+  padding: 4px 12px;
+  border-radius: 999px;
+  margin-bottom: 14px;
+}
+h1 {
+  margin: 0 0 10px;
+  font-size: 28px;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+}
+p {
+  margin: 0 auto 24px;
+  max-width: 38ch;
+  font-size: 15px;
+  line-height: 1.6;
+  color: #D5C9BC;
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: center;
+}
+a {
+  position: relative;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 10px 20px;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 700;
+  text-decoration: none;
+  transition: transform 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+}
+a:hover { transform: translateY(-1px); }
+a:focus-visible { outline: 3px solid var(--lime); outline-offset: 3px; }
+.primary { background: var(--lime); color: var(--forest); }
+.secondary {
+  background: transparent;
+  color: var(--ivory);
+  border: 1px solid rgba(248, 245, 240, 0.28);
+}
+.secondary:hover { background: rgba(248, 245, 240, 0.08); }
+@media (prefers-reduced-motion: no-preference) {
+  .actions .primary {
+    box-shadow: 0 4px 0 #1f6b47;
+  }
+  .actions .secondary {
+    box-shadow: 0 4px 0 rgba(198, 154, 114, 0.24);
+  }
+  .actions a:active {
+    transform: translateY(4px);
+    box-shadow: 0 0 0 transparent;
+  }
+  .actions a::after {
+    content: "";
+    position: absolute;
+    top: -10px;
+    bottom: -10px;
+    left: -44px;
+    width: 32px;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.45), transparent);
+    transform: skewX(-22deg) translateX(0);
+    pointer-events: none;
+  }
+  .actions a:hover::after {
+    animation: notFoundShine 580ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+@keyframes notFoundShine {
+  to { transform: skewX(-22deg) translateX(260px); }
+}

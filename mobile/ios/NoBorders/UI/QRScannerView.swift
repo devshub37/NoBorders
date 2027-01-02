@@ -69,7 +69,9 @@ private final class QRScannerController: UIViewController, AVCaptureMetadataOutp
     var onError: ((String) -> Void)?
 
     private let session = AVCaptureSession()
+    private let sessionQueue = DispatchQueue(label: "noborders.qr.session")
     private var previewLayer: AVCaptureVideoPreviewLayer?
+    private var isConfigured = false
     private var didDeliver = false
 
     override func viewDidLoad() {
@@ -95,6 +97,7 @@ private final class QRScannerController: UIViewController, AVCaptureMetadataOutp
     }
 
     private func configureSession() {
+        guard !isConfigured else { return }
         guard let device = AVCaptureDevice.default(for: .video) else {
             onError?("Camera unavailable on this device or simulator.")
             return
@@ -113,6 +116,7 @@ private final class QRScannerController: UIViewController, AVCaptureMetadataOutp
         session.addOutput(output)
         output.setMetadataObjectsDelegate(self, queue: .main)
         output.metadataObjectTypes = [.qr]
+        isConfigured = true
 
         let layer = AVCaptureVideoPreviewLayer(session: session)
         layer.videoGravity = .resizeAspectFill
@@ -120,9 +124,26 @@ private final class QRScannerController: UIViewController, AVCaptureMetadataOutp
         view.layer.addSublayer(layer)
         previewLayer = layer
 
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            self?.session.startRunning()
+        startSessionIfNeeded()
+    }
+
+    private func startSessionIfNeeded() {
+        sessionQueue.async { [weak self] in
+            guard let self, self.isConfigured, !self.didDeliver, !self.session.isRunning else { return }
+            self.session.startRunning()
         }
+    }
+
+    private func stopSessionIfNeeded() {
+        sessionQueue.async { [weak self] in
+            guard let self, self.session.isRunning else { return }
+            self.session.stopRunning()
+        }
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        startSessionIfNeeded()
     }
 
     override func viewDidLayoutSubviews() {
@@ -132,11 +153,7 @@ private final class QRScannerController: UIViewController, AVCaptureMetadataOutp
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        DispatchQueue.global(qos: .background).async { [weak self] in
-            if self?.session.isRunning == true {
-                self?.session.stopRunning()
-            }
-        }
+        stopSessionIfNeeded()
     }
 
     func metadataOutput(
@@ -149,7 +166,7 @@ private final class QRScannerController: UIViewController, AVCaptureMetadataOutp
               let str = obj.stringValue,
               !str.isEmpty else { return }
         didDeliver = true
-        session.stopRunning()
+        stopSessionIfNeeded()
         onScan?(str)
     }
 }

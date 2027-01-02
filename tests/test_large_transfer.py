@@ -284,7 +284,10 @@ def test_binary_stream_push_security_resume_and_resumable_http_upload(tmp_path) 
                 data=f1,
                 headers=hdr_a,
             )
-            assert r1.status == 500 or r1.status == 499
+            assert r1.status == 409
+            r1_json = await r1.json()
+            assert r1_json["error"] == "incomplete_upload"
+            assert r1_json["saved_offset"] == len(part1)
             assert not (share_dir / "big.mkv").exists()
             st = await client.get(
                 f"/api/mac/fs/upload/status?dir=downloads&name=big.mkv&size={len(payload)}",

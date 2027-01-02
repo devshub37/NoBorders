@@ -1,4 +1,7 @@
 @import url("./css/tokens.css");
 @import url("./css/layout.css");
 @import url("./css/animations.css");
-@import url("./css/sections.css");
+@import url("./css/sections/hero-border.css");
+@import url("./css/sections/gate-demo.css");
+@import url("./css/sections/how-speed-features.css");
+@import url("./css/sections/downloads-guide-faq-footer.css");

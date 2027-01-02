@@ -1,6 +1,7 @@
 package com.noborders.app.network
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
@@ -10,9 +11,11 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.PersistableBundle
 import android.provider.OpenableColumns
 import android.util.Base64
 import android.util.LruCache
@@ -49,10 +52,112 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.security.KeyPair
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+
+internal object WsE2eePolicy {
+    const val MAX_CLIPBOARD_TEXT_CHARS = 2_000_000
+    const val MAX_CLIPBOARD_IMAGE_BYTES = 1_500_000
+
+    class SessionCryptoState(
+        val key: ByteArray,
+        val version: Int,
+        val sendSeq: AtomicLong = AtomicLong(0L),
+        @Volatile var recvSeq: Long = 0L
+    )
+
+    fun negotiateAuthOk(
+        mode: String,
+        raw: JSONObject,
+        localStaticKey: ByteArray?,
+        ephKeyPair: KeyPair?,
+        macId: String,
+        fallbackPeerId: String
+    ): Result<SessionCryptoState?> {
+        if (localStaticKey != null) {
+            if (raw.has("e2ee") && !raw.optBoolean("e2ee", true)) {
+                return Result.failure(SecurityException("E2EE required"))
+            }
+            val respV = raw.optInt("e2ee_v", 1)
+            if (mode == "relay" && respV != 2) {
+                return Result.failure(SecurityException("E2EE v2 required on relay"))
+            }
+            val peerEphPub = raw.optCleanString("ephemeral_pub_b64", "")
+            val peerId = raw.optCleanString("peer_id", "").ifBlank { fallbackPeerId }
+            return when {
+                respV == 2 && peerEphPub.isNotBlank() && ephKeyPair != null -> {
+                    val sessionKey = runCatching {
+                        CryptoManager.deriveSessionKey(
+                            staticSharedKey = localStaticKey,
+                            ephPrivateKey = ephKeyPair.private,
+                            peerEphPublicB64 = peerEphPub,
+                            macId = macId,
+                            peerId = peerId
+                        )
+                    }.getOrNull() ?: return Result.failure(SecurityException("Invalid ephemeral key"))
+                    Result.success(SessionCryptoState(key = sessionKey, version = 2))
+                }
+                respV == 2 -> Result.failure(SecurityException("Missing server ephemeral key"))
+                else -> Result.success(SessionCryptoState(key = localStaticKey, version = 1))
+            }
+        }
+        if (mode == "relay" || raw.optBoolean("e2ee", false)) {
+            return Result.failure(SecurityException("Missing E2EE key"))
+        }
+        return Result.success(null)
+    }
+
+    fun decryptInboundFrame(cs: SessionCryptoState?, raw: JSONObject): JSONObject {
+        if (cs == null) return raw
+        if (!raw.has("e2ee") || raw.isNull("e2ee")) {
+            throw SecurityException("Plaintext frame rejected while E2EE is active")
+        }
+        val envVerRaw = raw.opt("e2ee")
+        if (envVerRaw !is Int && envVerRaw !is Long) {
+            throw SecurityException("Invalid E2EE version")
+        }
+        val envVer = (envVerRaw as Number).toInt()
+        if (envVer != cs.version) {
+            throw SecurityException("Mismatched E2EE version: $envVer != ${cs.version}")
+        }
+        return if (cs.version == 2) {
+            val seqRaw = raw.opt("seq")
+            if (seqRaw !is Int && seqRaw !is Long) {
+                throw SecurityException("Missing or non-integer E2EE v2 seq")
+            }
+            val seq = (seqRaw as Number).toLong()
+            if (seq <= cs.recvSeq) {
+                throw SecurityException("Replayed or out-of-order seq: $seq <= ${cs.recvSeq}")
+            }
+            val plain = CryptoManager.decryptEnvelopeV2(cs.key, raw, "h2p", seq)
+            cs.recvSeq = seq
+            plain
+        } else {
+            CryptoManager.decryptEnvelope(cs.key, raw)
+        }
+    }
+
+    fun resolvePinnedShaUpdate(currentSha: String, authOkSha: String): String? {
+        return if (authOkSha.isNotBlank() && currentSha.isBlank()) authOkSha else null
+    }
+
+    fun isLikelySensitiveText(text: String): Boolean {
+        if (text.length < 8) return false
+        val lower = text.lowercase()
+        return lower.contains("-----begin ") ||
+            lower.contains("bearer ") ||
+            lower.contains("auth_token") ||
+            lower.contains("shared_key") ||
+            lower.contains("password") ||
+            lower.contains("secret") ||
+            lower.startsWith("sk-") ||
+            lower.startsWith("ghp_") ||
+            lower.startsWith("github_pat_")
+    }
+}
 
 internal class WsTransport(
     private val context: Context,
@@ -66,36 +171,32 @@ internal class WsTransport(
         private const val WS_MAX_BUFFERED_BYTES = 4L * 1024L * 1024L
         private const val WS_BACKPRESSURE_TIMEOUT_MS = 60_000L
         private const val RPC_TIMEOUT_MS = 60_000L
+        private const val CAPABILITIES_WAKE_THROTTLE_MS = 1500L
+        private const val INBOUND_QUEUE_CAPACITY = 512
     }
 
-    var streamPushHandler: ((JSONObject) -> JSONObject)? = null
-    var onCacheReset: () -> Unit = {}
-
-    private class SessionCryptoState(
-        val key: ByteArray,
-        val version: Int,
-        val sendSeq: AtomicLong = AtomicLong(0L),
-        var recvSeq: Long = 0L
-    )
+    @Volatile var streamPushHandler: ((JSONObject) -> JSONObject)? = null
+    @Volatile var onCacheReset: () -> Unit = {}
 
     private val pendingRpc = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
-    private val socketCrypto = ConcurrentHashMap<WebSocket, SessionCryptoState>()
+    private val socketCrypto = ConcurrentHashMap<WebSocket, WsE2eePolicy.SessionCryptoState>()
     private val wsSendMutex = Mutex()
     private val chunkRpcSemaphore = Semaphore(CHUNK_RPC_CONCURRENCY)
     private val clipImageCache = LruCache<String, Bitmap>(24)
     private val wakeSignal = Channel<Unit>(Channel.CONFLATED)
-    private var networkCallback: ConnectivityManager.NetworkCallback? = null
-    private var wifiNetworkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var wifiNetworkCallback: ConnectivityManager.NetworkCallback? = null
     private val connectionGen = AtomicLong(0L)
+    @Volatile private var lastCapabilitiesWakeMs = 0L
 
     @Volatile private var activeConnectDone: CompletableDeferred<Unit>? = null
     @Volatile var activeLanHttpBase: String? = null
         private set
     @Volatile private var lastRemoteClipText: String = ""
     @Volatile private var lastPushedClipText: String = ""
-    private var ws: WebSocket? = null
-    private var loopJob: Job? = null
-    private var sharedKey: ByteArray? = null
+    @Volatile private var ws: WebSocket? = null
+    @Volatile private var loopJob: Job? = null
+    @Volatile private var sharedKey: ByteArray? = null
 
     private val _state = MutableStateFlow(pairingClient.loadInitialState())
     val state: StateFlow<ConnectionState> = _state
@@ -249,7 +350,7 @@ internal class WsTransport(
         val targetId: String
         val wasActive: Boolean
         val oldWs: WebSocket?
-        val oldCrypto: SessionCryptoState?
+        val oldCrypto: WsE2eePolicy.SessionCryptoState?
         val hasRemaining: Boolean
 
         synchronized(pairingClient.hostLock) {
@@ -390,7 +491,11 @@ internal class WsTransport(
                 }
 
                 override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                    wakeSignal.trySend(Unit)
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (now - lastCapabilitiesWakeMs >= CAPABILITIES_WAKE_THROTTLE_MS) {
+                        lastCapabilitiesWakeMs = now
+                        wakeSignal.trySend(Unit)
+                    }
                 }
             }
             cm.registerDefaultNetworkCallback(cb)
@@ -468,6 +573,84 @@ internal class WsTransport(
         val authenticated = AtomicBoolean(false)
         val ephKeyPair = if (sharedKey != null) CryptoManager.generateEphemeralKeyPair() else null
         val localStaticKey = sharedKey
+        val inboundChannel = Channel<Pair<WebSocket, JSONObject>>(INBOUND_QUEUE_CAPACITY)
+        val inboundConsumerJob = scope.launch {
+            for ((msgSocket, msg) in inboundChannel) {
+                if (connectionGen.get() != gen) break
+                when (msg.optString("type")) {
+                    "req" -> {
+                        val id = msg.optString("id", "").trim()
+                        val method = msg.optString("method", "").trim()
+                        if (id.isEmpty() || method.isEmpty()) continue
+                        val params = msg.optJSONObject("params") ?: JSONObject()
+                        val isChunkMethod = method == "fs.read_chunk" || method == "fs.write_chunk"
+                        val dispatch: suspend () -> Unit = {
+                            val resp = try {
+                                val res = if (method == "fs.stream_push") {
+                                    streamPushHandler?.invoke(params)
+                                        ?: throw StorageRpcException("internal_error", 500, "Stream handler unavailable")
+                                } else {
+                                    storageHandler.handle(method, params)
+                                }
+                                JSONObject().put("type", "res").put("id", id).put("result", res)
+                            } catch (e: StorageRpcException) {
+                                JSONObject().put("type", "res").put("id", id).put(
+                                    "error",
+                                    JSONObject().put("code", e.code).put("status", e.status).put("message", e.message)
+                                )
+                            } catch (e: Exception) {
+                                JSONObject().put("type", "res").put("id", id).put(
+                                    "error",
+                                    JSONObject().put("code", "internal_error").put("status", 500).put("message", e.message ?: "Error")
+                                )
+                            }
+                            runCatching { sendRpcFrame(msgSocket, resp) }
+                        }
+                        if (isChunkMethod) {
+                            launch {
+                                chunkRpcSemaphore.withPermit { dispatch() }
+                            }
+                        } else {
+                            dispatch()
+                        }
+                    }
+                    "notify" -> {
+                        when (msg.optString("method")) {
+                            "clipboard.changed" -> {
+                                val paramsObj = msg.optJSONObject("params")
+                                val entry = paramsObj?.optJSONObject("entry") ?: paramsObj
+                                if (entry != null) {
+                                    val kind = entry.optCleanString("kind", "text").ifBlank { "text" }
+                                    val clipText = entry.optCleanString("text", "")
+                                    val imgB64 = entry.optCleanString("image_b64", "")
+                                        .ifBlank { entry.optCleanString("data_b64", "") }
+                                        .ifBlank { null }
+                                    if (kind == "image" && !imgB64.isNullOrBlank()) {
+                                        applyRemoteClipboardImage(clipText, imgB64)
+                                    } else if (clipText.isNotEmpty()) {
+                                        applyAndroidClipboard(clipText)
+                                    }
+                                }
+                            }
+                            "peer.access_changed" -> {
+                                val ro = AccessPolicyCodec.parseReadonly(msg.optJSONObject("params"), defaultValue = true)
+                                pairingClient.updateHostMetadata(host.macId, readonly = ro) { nextName, nextRo ->
+                                    val cur = _state.value
+                                    _state.value = cur.copy(
+                                        macName = nextName?.takeIf { it.isNotBlank() } ?: cur.macName,
+                                        readonly = nextRo ?: cur.readonly
+                                    )
+                                }
+                            }
+                            "peer.unlinked" -> {
+                                handleRemoteUnlink(host.macId, "Disconnected — unlinked from device")
+                                done.complete(Unit)
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         val listener = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -511,51 +694,21 @@ internal class WsTransport(
                 if (!authenticated.get()) {
                     val msgType = raw.optString("type")
                     if (msgType == "peer_auth_ok") {
-                        if (localStaticKey != null) {
-                            if (raw.has("e2ee") && !raw.optBoolean("e2ee", true)) {
-                                authDone.complete(Unit)
-                                webSocket.close(4003, "E2EE required")
-                                done.complete(Unit)
-                                return
-                            }
-                            val respV = raw.optInt("e2ee_v", 1)
-                            val peerEphPub = raw.optCleanString("ephemeral_pub_b64", "")
-                            val peerId = raw.optCleanString("peer_id", "")
-                                .ifBlank { pairingClient.getOrCreateDeviceId() }
-                            val cs = when {
-                                respV == 2 && peerEphPub.isNotBlank() && ephKeyPair != null -> {
-                                    val sessionKey = runCatching {
-                                        CryptoManager.deriveSessionKey(
-                                            staticSharedKey = localStaticKey,
-                                            ephPrivateKey = ephKeyPair.private,
-                                            peerEphPublicB64 = peerEphPub,
-                                            macId = host.macId,
-                                            peerId = peerId
-                                        )
-                                    }.getOrNull()
-                                    if (sessionKey == null) {
-                                        authDone.complete(Unit)
-                                        webSocket.close(4003, "Invalid ephemeral key")
-                                        done.complete(Unit)
-                                        return
-                                    }
-                                    SessionCryptoState(key = sessionKey, version = 2)
-                                }
-                                respV == 2 -> {
-                                    authDone.complete(Unit)
-                                    webSocket.close(4003, "Missing server ephemeral key")
-                                    done.complete(Unit)
-                                    return
-                                }
-                                else -> SessionCryptoState(key = localStaticKey, version = 1)
-                            }
-                            socketCrypto[webSocket] = cs
-                        } else if (mode == "relay" || raw.optBoolean("e2ee", false)) {
+                        val neg = WsE2eePolicy.negotiateAuthOk(
+                            mode = mode,
+                            raw = raw,
+                            localStaticKey = localStaticKey,
+                            ephKeyPair = ephKeyPair,
+                            macId = host.macId,
+                            fallbackPeerId = pairingClient.getOrCreateDeviceId()
+                        )
+                        if (neg.isFailure) {
                             authDone.complete(Unit)
-                            webSocket.close(4003, "Missing E2EE key")
+                            webSocket.close(4003, neg.exceptionOrNull()?.message ?: "E2EE required")
                             done.complete(Unit)
                             return
                         }
+                        neg.getOrNull()?.let { socketCrypto[webSocket] = it }
 
                         authenticated.set(true)
                         authDone.complete(Unit)
@@ -565,11 +718,7 @@ internal class WsTransport(
                             val resolvedName = raw.optCleanString("mac_name", host.macName.ifBlank { "Device" })
                             val resolvedReadonly = AccessPolicyCodec.parseReadonly(raw, defaultValue = host.readonly)
                             val authOkSha = pairingClient.normalizeCertSha256(raw.optCleanString("tls_cert_sha256", ""))
-                            val nextSha = if (authOkSha.isNotBlank() && (host.tlsCertSha256.isBlank() || mode == "relay")) {
-                                authOkSha
-                            } else {
-                                null
-                            }
+                            val nextSha = WsE2eePolicy.resolvePinnedShaUpdate(host.tlsCertSha256, authOkSha)
                             pairingClient.updateHostMetadata(
                                 host.macId,
                                 macName = resolvedName,
@@ -592,6 +741,7 @@ internal class WsTransport(
                                     readonly = resolvedReadonly,
                                     statusText = if (mode == "lan") "Connected via LAN / Hotspot (Direct)" else "Connected via Encrypted Relay"
                                 )
+                                pullInitialClipboard(gen)
                             }
                         }
                     } else if (msgType == "peer_auth_error" && raw.optString("error") == "unauthorized") {
@@ -609,122 +759,27 @@ internal class WsTransport(
                 }
 
                 val cs = socketCrypto[webSocket]
-                val msg = if (cs != null) {
-                    val decoded = runCatching {
-                        if (!raw.has("e2ee") || raw.isNull("e2ee")) {
-                            throw SecurityException("Plaintext frame rejected while E2EE is active")
-                        }
-                        val envVerRaw = raw.opt("e2ee")
-                        if (envVerRaw !is Int && envVerRaw !is Long) {
-                            throw SecurityException("Invalid E2EE version")
-                        }
-                        val envVer = (envVerRaw as Number).toInt()
-                        if (envVer != cs.version) {
-                            throw SecurityException("Mismatched E2EE version: $envVer != ${cs.version}")
-                        }
-                        if (cs.version == 2) {
-                            val seqRaw = raw.opt("seq")
-                            if (seqRaw !is Int && seqRaw !is Long) {
-                                throw SecurityException("Missing or non-integer E2EE v2 seq")
-                            }
-                            val seq = (seqRaw as Number).toLong()
-                            if (seq <= cs.recvSeq) {
-                                throw SecurityException("Replayed or out-of-order seq: $seq <= ${cs.recvSeq}")
-                            }
-                            val plain = CryptoManager.decryptEnvelopeV2(cs.key, raw, "h2p", seq)
-                            cs.recvSeq = seq
-                            plain
-                        } else {
-                            CryptoManager.decryptEnvelope(cs.key, raw)
-                        }
-                    }.getOrNull()
-                    if (decoded == null) {
-                        socketCrypto.remove(webSocket)
-                        webSocket.close(4003, "E2EE verification failed")
-                        done.complete(Unit)
-                        return
-                    }
-                    decoded
-                } else {
-                    raw
+                val msg = try {
+                    WsE2eePolicy.decryptInboundFrame(cs, raw)
+                } catch (_: Exception) {
+                    socketCrypto.remove(webSocket)
+                    webSocket.close(4003, "E2EE verification failed")
+                    done.complete(Unit)
+                    return
                 }
 
-                scope.launch {
-                    if (connectionGen.get() != gen) return@launch
-
-                    when (msg.optString("type")) {
-                        "res" -> {
-                            val id = msg.optString("id")
-                            pendingRpc.remove(id)?.complete(msg)
-                        }
-                        "req" -> {
-                            val id = msg.getString("id")
-                            val method = msg.getString("method")
-                            val params = msg.optJSONObject("params") ?: JSONObject()
-                            val isChunkMethod = method == "fs.read_chunk" || method == "fs.write_chunk"
-                            val dispatch: suspend () -> Unit = {
-                                val resp = try {
-                                    val res = if (method == "fs.stream_push") {
-                                        streamPushHandler?.invoke(params)
-                                            ?: throw StorageRpcException("internal_error", 500, "Stream handler unavailable")
-                                    } else {
-                                        storageHandler.handle(method, params)
-                                    }
-                                    JSONObject().put("type", "res").put("id", id).put("result", res)
-                                } catch (e: StorageRpcException) {
-                                    JSONObject().put("type", "res").put("id", id).put(
-                                        "error",
-                                        JSONObject().put("code", e.code).put("status", e.status).put("message", e.message)
-                                    )
-                                } catch (e: Exception) {
-                                    JSONObject().put("type", "res").put("id", id).put(
-                                        "error",
-                                        JSONObject().put("code", "internal_error").put("status", 500).put("message", e.message ?: "Error")
-                                    )
-                                }
-                                runCatching { sendRpcFrame(webSocket, resp) }
-                            }
-                            if (isChunkMethod) {
-                                chunkRpcSemaphore.withPermit { dispatch() }
-                            } else {
-                                dispatch()
-                            }
-                        }
-                        "notify" -> {
-                            when (msg.optString("method")) {
-                                "clipboard.changed" -> {
-                                    val paramsObj = msg.optJSONObject("params")
-                                    val entry = paramsObj?.optJSONObject("entry") ?: paramsObj
-                                    if (entry != null) {
-                                        val kind = entry.optCleanString("kind", "text").ifBlank { "text" }
-                                        val clipText = entry.optCleanString("text", "")
-                                        val imgB64 = entry.optCleanString("image_b64", "")
-                                            .ifBlank { entry.optCleanString("data_b64", "") }
-                                            .ifBlank { null }
-                                        if (kind == "image" && !imgB64.isNullOrBlank()) {
-                                            applyRemoteClipboardImage(clipText, imgB64)
-                                        } else if (clipText.isNotEmpty()) {
-                                            applyAndroidClipboard(clipText)
-                                        }
-                                    }
-                                }
-                                "peer.access_changed" -> {
-                                    val ro = AccessPolicyCodec.parseReadonly(msg.optJSONObject("params"), defaultValue = true)
-                                    pairingClient.updateHostMetadata(host.macId, readonly = ro) { nextName, nextRo ->
-                                        val cur = _state.value
-                                        _state.value = cur.copy(
-                                            macName = nextName?.takeIf { it.isNotBlank() } ?: cur.macName,
-                                            readonly = nextRo ?: cur.readonly
-                                        )
-                                    }
-                                }
-                                "peer.unlinked" -> {
-                                    handleRemoteUnlink(host.macId, "Disconnected — unlinked from device")
-                                    done.complete(Unit)
-                                }
-                            }
-                        }
+                if (msg.optString("type") == "res") {
+                    val id = msg.optString("id", "").trim()
+                    if (id.isNotEmpty()) {
+                        pendingRpc.remove(id)?.complete(msg)
                     }
+                    return
+                }
+
+                val sent = inboundChannel.trySend(webSocket to msg)
+                if (sent.isFailure) {
+                    webSocket.close(1008, "Inbound queue overflow")
+                    done.complete(Unit)
                 }
             }
 
@@ -781,7 +836,17 @@ internal class WsTransport(
             }
         }
 
-        val wsClient = if (mode == "lan" && targetWs.startsWith("wss://") && host.tlsCertSha256.isNotBlank()) {
+        val wsClient = if (mode == "lan" && targetWs.startsWith("wss://")) {
+            if (host.tlsCertSha256.isBlank()) {
+                inboundChannel.close()
+                inboundConsumerJob.cancel()
+                _state.value = _state.value.copy(
+                    connected = false,
+                    transport = "offline",
+                    statusText = "Disconnected — missing TLS pin"
+                )
+                return
+            }
             pairingClient.pinnedWsClientForSha(host.tlsCertSha256)
         } else {
             client
@@ -799,6 +864,8 @@ internal class WsTransport(
             done.await()
         } finally {
             authTimeoutJob.cancel()
+            inboundChannel.close()
+            inboundConsumerJob.cancel()
             socketCrypto.remove(socketRef)
             if (activeConnectDone === done) {
                 activeConnectDone = null
@@ -858,8 +925,9 @@ internal class WsTransport(
         return res.optJSONObject("result") ?: JSONObject()
     }
 
-    fun pushClipboard(text: String) {
-        val socket = ws ?: return
+    fun pushClipboard(text: String): Boolean {
+        val socket = ws ?: return false
+        if (text.isBlank() || text.length > WsE2eePolicy.MAX_CLIPBOARD_TEXT_CHARS) return false
         lastPushedClipText = text
         val entry = ClipboardItem(text = text, kind = "text", imageB64 = null)
         _clipboardHistory.value = (listOf(entry) + _clipboardHistory.value.filterNot {
@@ -876,17 +944,19 @@ internal class WsTransport(
                 )
             } catch (_: Exception) {}
         }
+        return true
     }
 
-    fun pushClipboardIfNew(text: String) {
+    fun pushClipboardIfNew(text: String): Boolean {
+        if (!pairingClient.isAutoClipboardSyncEnabled()) return false
         val clean = text.trim()
-        if (clean.isEmpty() || clean.length > 500_000) return
-        if (clean == lastRemoteClipText || clean == lastPushedClipText) return
-        pushClipboard(clean)
+        if (clean.isEmpty() || clean.length > WsE2eePolicy.MAX_CLIPBOARD_TEXT_CHARS) return false
+        if (clean == lastRemoteClipText || clean == lastPushedClipText) return false
+        return pushClipboard(clean)
     }
 
     suspend fun pushClipboardImageUri(uri: Uri): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             val socket = ws ?: throw IllegalStateException("Not connected to device")
             var label = "Image"
             context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
@@ -896,10 +966,24 @@ internal class WsTransport(
                 }
             }
 
-            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            context.contentResolver.openInputStream(uri)?.use { ins ->
-                BitmapFactory.decodeStream(ins, null, boundsOpts)
+            val rawBytes = context.contentResolver.openInputStream(uri)?.use { ins ->
+                val baos = ByteArrayOutputStream()
+                val buf = ByteArray(16384)
+                var total = 0L
+                while (true) {
+                    val n = ins.read(buf)
+                    if (n <= 0) break
+                    total += n
+                    if (total > 32L * 1024L * 1024L) {
+                        throw IllegalStateException("Selected image exceeds 32 MB limit")
+                    }
+                    baos.write(buf, 0, n)
+                }
+                baos.toByteArray()
             } ?: throw IllegalStateException("Cannot open selected image")
+
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, boundsOpts)
 
             var sample = 1
             val maxDim = maxOf(boundsOpts.outWidth, boundsOpts.outHeight)
@@ -907,9 +991,12 @@ internal class WsTransport(
                 sample *= 2
             }
 
-            val decoded = context.contentResolver.openInputStream(uri)?.use { ins ->
-                BitmapFactory.decodeStream(ins, null, BitmapFactory.Options().apply { inSampleSize = sample })
-            } ?: throw IllegalStateException("Cannot decode selected image")
+            val decoded = BitmapFactory.decodeByteArray(
+                rawBytes,
+                0,
+                rawBytes.size,
+                BitmapFactory.Options().apply { inSampleSize = sample }
+            ) ?: throw IllegalStateException("Cannot decode selected image")
 
             val scale = minOf(1600f / decoded.width, 1600f / decoded.height, 1f)
             val scaled = if (scale < 1f) {
@@ -927,18 +1014,21 @@ internal class WsTransport(
             val usePng = scaled.hasAlpha()
             var mime = if (usePng) "image/png" else "image/jpeg"
             scaled.compress(if (usePng) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, 88, out)
-            if (out.size() > 1_500_000) {
+            if (out.size() > WsE2eePolicy.MAX_CLIPBOARD_IMAGE_BYTES) {
                 out.reset()
                 mime = "image/jpeg"
                 scaled.compress(Bitmap.CompressFormat.JPEG, 80, out)
             }
-            if (out.size() > 1_500_000) {
+            if (out.size() > WsE2eePolicy.MAX_CLIPBOARD_IMAGE_BYTES) {
                 out.reset()
                 scaled.compress(Bitmap.CompressFormat.JPEG, 65, out)
             }
             val bytes = out.toByteArray()
             if (scaled !== decoded) decoded.recycle()
             scaled.recycle()
+            if (bytes.size > WsE2eePolicy.MAX_CLIPBOARD_IMAGE_BYTES) {
+                throw IllegalStateException("Compressed image exceeds 1.5 MB clipboard limit")
+            }
 
             val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
             val item = ClipboardItem(text = label, kind = "image", imageB64 = b64)
@@ -960,6 +1050,11 @@ internal class WsTransport(
                             .put("mime", mime)
                     )
             )
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
         }
     }
 
@@ -1025,7 +1120,40 @@ internal class WsTransport(
         }
     }
 
+    private suspend fun pullInitialClipboard(gen: Long) {
+        if (connectionGen.get() != gen) return
+        val res = runCatching { callMac("clipboard.get") }.getOrNull() ?: return
+        val hist = res.optJSONArray("history") ?: return
+        val items = mutableListOf<ClipboardItem>()
+        for (i in 0 until hist.length()) {
+            val entry = hist.optJSONObject(i) ?: continue
+            val kind = entry.optCleanString("kind", "text").ifBlank { "text" }
+            val text = entry.optCleanString("text", "")
+            val imgB64 = entry.optCleanString("image_b64", "")
+                .ifBlank { entry.optCleanString("data_b64", "") }
+                .ifBlank { null }
+            if (kind == "image" && !imgB64.isNullOrBlank()) {
+                val approxBytes = (imgB64.length * 3L) / 4L
+                if (approxBytes <= WsE2eePolicy.MAX_CLIPBOARD_IMAGE_BYTES + 64L) {
+                    items.add(ClipboardItem(text = text.ifBlank { "Shared Image" }, kind = "image", imageB64 = imgB64))
+                }
+            } else if (text.isNotEmpty() && text.length <= WsE2eePolicy.MAX_CLIPBOARD_TEXT_CHARS) {
+                items.add(ClipboardItem(text = text, kind = "text", imageB64 = null))
+            }
+            if (items.size >= 20) break
+        }
+        if (items.isNotEmpty() && connectionGen.get() == gen) {
+            _clipboardHistory.value = items
+            val first = items.first()
+            if (first.kind == "text") {
+                lastRemoteClipText = first.text.trim()
+            }
+        }
+    }
+
     private fun applyRemoteClipboardImage(label: String, imageB64: String) {
+        val approxBytes = (imageB64.length * 3L) / 4L
+        if (approxBytes > WsE2eePolicy.MAX_CLIPBOARD_IMAGE_BYTES + 64L) return
         val item = ClipboardItem(
             text = label.ifBlank { "Shared Image" },
             kind = "image",
@@ -1037,15 +1165,28 @@ internal class WsTransport(
     }
 
     private fun applyAndroidClipboard(text: String) {
+        if (text.length > WsE2eePolicy.MAX_CLIPBOARD_TEXT_CHARS) return
         lastRemoteClipText = text.trim()
         val item = ClipboardItem(text = text, kind = "text", imageB64 = null)
         _clipboardHistory.value = (listOf(item) + _clipboardHistory.value.filterNot {
             it.kind == "text" && it.text == text
         }).take(20)
+        if (!pairingClient.isAutoClipboardSyncEnabled()) return
         Handler(Looper.getMainLooper()).post {
             try {
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("NoBorders", text))
+                val clip = ClipData.newPlainText("NoBorders", text)
+                if (WsE2eePolicy.isLikelySensitiveText(text)) {
+                    val sensitiveKey = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        ClipDescription.EXTRA_IS_SENSITIVE
+                    } else {
+                        "android.content.extra.IS_SENSITIVE"
+                    }
+                    clip.description.extras = PersistableBundle().apply {
+                        putBoolean(sensitiveKey, true)
+                    }
+                }
+                cm.setPrimaryClip(clip)
             } catch (_: Exception) {}
         }
     }

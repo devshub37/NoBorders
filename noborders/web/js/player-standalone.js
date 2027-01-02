@@ -45,6 +45,7 @@ function initPlayerLaunchAnimation() {
   const overlay = document.getElementById('nbpLaunchOverlay');
   let completed = false;
   let timerId = null;
+  let teardownListeners = null;
 
   const completeLaunch = () => {
     if (completed) return;
@@ -52,6 +53,10 @@ function initPlayerLaunchAnimation() {
     if (timerId) {
       clearTimeout(timerId);
       timerId = null;
+    }
+    if (teardownListeners) {
+      teardownListeners();
+      teardownListeners = null;
     }
     rootEl.setAttribute('data-launch-state', 'complete');
     if (overlay) {
@@ -66,12 +71,20 @@ function initPlayerLaunchAnimation() {
     return;
   }
 
-  if (overlay) {
-    overlay.addEventListener('animationend', (e) => {
-      if (e.target === overlay) completeLaunch();
+  const onAnimEnd = (e) => {
+    if (e.target === overlay) completeLaunch();
+  };
+  teardownListeners = () => {
+    if (overlay) overlay.removeEventListener('animationend', onAnimEnd);
+    ['pointerdown', 'click', 'keydown'].forEach((evt) => {
+      document.removeEventListener(evt, completeLaunch);
     });
+  };
+
+  if (overlay) {
+    overlay.addEventListener('animationend', onAnimEnd);
   }
-  timerId = setTimeout(completeLaunch, 620);
+  timerId = setTimeout(completeLaunch, 2000);
   ['pointerdown', 'click', 'keydown'].forEach((evt) => {
     document.addEventListener(evt, completeLaunch, { once: true, passive: true });
   });
@@ -115,12 +128,24 @@ async function browseLibrary(drawerEl, onPickQueue) {
   }
   const apiBase = getApiBase();
   let peers = [];
+  let peersError = '';
   try {
     const pr = await fetch(apiBase + '/api/peers', { headers: { Authorization: 'Bearer ' + token } });
-    if (pr.ok) peers = ((await pr.json()).peers || []).filter((p) => p.connected);
-  } catch (_) {}
+    if (pr.ok) {
+      peers = ((await pr.json()).peers || []).filter((p) => p.connected);
+    } else if (pr.status === 401 || pr.status === 403) {
+      peersError = 'Session expired or unauthorized — please sign in again.';
+    } else {
+      peersError = `Could not load devices (HTTP ${pr.status}).`;
+    }
+  } catch (err) {
+    peersError = 'Network error loading devices: ' + (err?.message || 'hub unreachable');
+  }
 
-  let activeSource = initialPeer && peers.some((p) => p.peer_id === initialPeer) ? 'peer:' + initialPeer : 'mac';
+  const requestedPeerOnline = initialPeer && peers.some((p) => p.peer_id === initialPeer);
+  let activeSource = initialPeer
+    ? (requestedPeerOnline ? 'peer:' + initialPeer : '')
+    : 'mac';
   let curPath = '';
 
   async function loadDir(path) {
@@ -130,16 +155,30 @@ async function browseLibrary(drawerEl, onPickQueue) {
     const side = isPeer ? 'peer' : 'mac';
     const base = apiBase + (isPeer ? `/api/peers/${encodeURIComponent(pid)}/fs` : '/api/mac/fs');
     let entries = [];
-    try {
-      const res = await fetch(`${base}/list?path=${encodeURIComponent(path)}`, {
-        headers: { Authorization: 'Bearer ' + token },
-      });
-      if (res.ok) entries = (await res.json()).entries || [];
-    } catch (_) {}
+    let dirError = '';
+    if (!activeSource) {
+      dirError = 'Requested device is currently offline. Select Computer or an online phone above.';
+    } else {
+      try {
+        const res = await fetch(`${base}/list?path=${encodeURIComponent(path)}`, {
+          headers: { Authorization: 'Bearer ' + token },
+        });
+        if (res.ok) {
+          entries = (await res.json()).entries || [];
+        } else if (res.status === 401 || res.status === 403) {
+          dirError = 'Authorization error — reopen the workspace to refresh your session.';
+        } else {
+          dirError = `Could not load folder (HTTP ${res.status}).`;
+        }
+      } catch (err) {
+        dirError = 'Network error loading folder: ' + (err?.message || 'hub unreachable');
+      }
+    }
 
     const visible = entries.filter((e) => e.is_dir || NoBordersPlayer.isMediaName(e.name, e.mime));
     const mediaOnly = visible.filter((e) => !e.is_dir);
     const sourceLabel = isPeer ? (peers.find((p) => p.peer_id === pid) || {}).name || 'Phone' : 'Computer';
+    const errText = dirError || (peersError && !visible.length ? peersError : '');
 
     drawerEl.innerHTML = `
       <div class="nbp-panel-head" style="margin-bottom:4px;">
@@ -150,9 +189,10 @@ async function browseLibrary(drawerEl, onPickQueue) {
         <button class="nbp-btn ${activeSource === 'mac' ? 'nbp-btn-brown' : ''}" data-src="mac" type="button">Computer</button>
         ${peers.map((p) => `<button class="nbp-btn ${activeSource === 'peer:' + p.peer_id ? 'nbp-btn-brown' : ''}" data-src="peer:${escapeHtml(p.peer_id)}" type="button">${escapeHtml(p.name)}</button>`).join('')}
       </div>
-      ${curPath ? '<button class="nbp-btn" data-up="1" type="button">↑ Up One Level</button>' : ''}
+      ${curPath && activeSource ? '<button class="nbp-btn" data-up="1" type="button">↑ Up One Level</button>' : ''}
+      ${errText ? `<div style="font-size:12px;color:#fca5a5;padding:10px 0;">${escapeHtml(errText)}</div>` : ''}
       <div class="nbp-drawer-list">
-        ${visible.map((e) => `<button class="nbp-entry-btn" data-entry="${escapeHtml(e.path)}" data-dir="${e.is_dir ? '1' : '0'}" type="button"><span>${e.is_dir ? '📁' : NoBordersPlayer.isAudioName(e.name, e.mime) ? '♪' : '▸'} ${escapeHtml(e.name)}</span></button>`).join('') || '<div style="font-size:12px;color:var(--nbp-muted);padding:12px 0;">No folders or playable media here.</div>'}
+        ${visible.map((e) => `<button class="nbp-entry-btn" data-entry="${escapeHtml(e.path)}" data-dir="${e.is_dir ? '1' : '0'}" type="button"><span>${e.is_dir ? '📁' : NoBordersPlayer.isAudioName(e.name, e.mime) ? '♪' : '▸'} ${escapeHtml(e.name)}</span></button>`).join('') || (errText ? '' : '<div style="font-size:12px;color:var(--nbp-muted);padding:12px 0;">No folders or playable media here.</div>')}
       </div>`;
 
     drawerEl.querySelectorAll('[data-src]').forEach((btn) => {
@@ -216,12 +256,14 @@ const inst = NoBordersPlayer.mount(document.getElementById('playerMount'), {
 });
 
 if (params.get('browse') === '1' || initialPeer) {
-  inst.state.drawerOpen = true;
   const dr = document.querySelector('[data-role="drawer"]');
-  dr.classList.remove('nbp-hidden');
-  browseLibrary(dr, (items, idx) => {
-    inst.loadQueue(items, idx);
-    inst.state.drawerOpen = false;
-    dr.classList.add('nbp-hidden');
-  });
+  if (dr) {
+    inst.state.drawerOpen = true;
+    dr.classList.remove('nbp-hidden');
+    browseLibrary(dr, (items, idx) => {
+      inst.loadQueue(items, idx);
+      inst.state.drawerOpen = false;
+      dr.classList.add('nbp-hidden');
+    });
+  }
 }

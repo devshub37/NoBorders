@@ -1,11 +1,11 @@
 import AppKit
 import SwiftUI
 
-/// Pure policy governing the macOS launch landing animation (`echo-ring`, `split-text-reveal`, `preloader-counter`).
+/// Pure policy governing the macOS launch landing animation (`echo-ring`, `split-text-reveal`, hairline sweep).
 /// Kept independent of `NoBordersAppMain.swift` so unit tests can verify behavior directly.
 struct LaunchOverlayPolicy: Equatable {
-    static let defaultDurationMs: Int = 620
-    static let maxDurationMs: Int = 800
+    static let defaultDurationMs: Int = 1900
+    static let maxDurationMs: Int = 2400
 
     let durationMs: Int
     let reduceMotion: Bool
@@ -102,10 +102,6 @@ struct LaunchOverlayState: Equatable {
     var isPresented: Bool { phase != .completed }
     var blocksInteraction: Bool { phase != .completed }
 
-    var counterText: String {
-        "\(LaunchOverlayPolicy.counterPercent(progress: progress))%"
-    }
-
     mutating func advance(toElapsedMs elapsedMs: Int, policy: LaunchOverlayPolicy) {
         guard phase != .completed else { return }
         let total = policy.effectiveDurationMs
@@ -133,7 +129,7 @@ struct LaunchOverlayState: Equatable {
 }
 
 /// Obsidian/Espresso launch veil featuring hairline cross-rules, `echo-ring` (#06),
-/// clipped `split-text-reveal` (#47/seq #45), and `preloader-counter` (#50/seq #48).
+/// clipped `split-text-reveal` (#47/seq #45), and a minimal bronze hairline sweep.
 struct LaunchOverlayView: View {
     @Binding var state: LaunchOverlayState
     let policy: LaunchOverlayPolicy
@@ -216,7 +212,7 @@ struct LaunchOverlayView: View {
                             .foregroundStyle(NBTheme.ivory)
                             .offset(y: textRevealed ? 0 : 28)
                             .opacity(textRevealed ? 1 : 0)
-                            .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.36), value: textRevealed)
+                            .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.85), value: textRevealed)
                     }
                     .frame(height: 28)
                     .clipped()
@@ -228,31 +224,23 @@ struct LaunchOverlayView: View {
                             .foregroundStyle(NBTheme.brownLight)
                             .offset(y: textRevealed ? 0 : 20)
                             .opacity(textRevealed ? 1 : 0)
-                            .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.36).delay(0.07), value: textRevealed)
+                            .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.85).delay(0.22), value: textRevealed)
                     }
                     .frame(height: 18)
                     .clipped()
                 }
 
-                // Preloader Counter #50 / seq #48 + 2px hairline progress sweep
-                HStack(spacing: 10) {
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(NBTheme.brownLight.opacity(0.22))
-                            .frame(width: 170, height: 2)
-                        Capsule()
-                            .fill(NBTheme.brownLight)
-                            .frame(width: 170, height: 2)
-                            .scaleEffect(x: max(0.02, state.progress), y: 1, anchor: .leading)
-                    }
-
-                    Text(state.counterText)
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .monospacedDigit()
-                        .foregroundStyle(NBTheme.brownLight)
-                        .frame(width: 38, alignment: .trailing)
+                // Minimal 2px bronze hairline sweep (clean, no percentage readout)
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(NBTheme.brownLight.opacity(0.2))
+                        .frame(width: 164, height: 2)
+                    Capsule()
+                        .fill(NBTheme.brownLight)
+                        .frame(width: 164, height: 2)
+                        .scaleEffect(x: max(0.02, state.progress), y: 1, anchor: .leading)
                 }
-                .padding(.top, 2)
+                .padding(.top, 4)
             }
             .offset(y: markOffsetY)
         }
@@ -286,15 +274,15 @@ struct LaunchOverlayView: View {
 
         installKeyMonitor()
 
-        withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.42)) {
+        withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.95)) {
             rulesScale = 1.0
         }
         textRevealed = true
 
-        withAnimation(.easeOut(duration: 0.50)) {
+        withAnimation(.easeOut(duration: 1.45)) {
             echo1Progress = 1.0
         }
-        withAnimation(.easeOut(duration: 0.50).delay(0.11)) {
+        withAnimation(.easeOut(duration: 1.45).delay(0.34)) {
             echo2Progress = 1.0
         }
 
@@ -323,6 +311,9 @@ struct LaunchOverlayView: View {
     private func installKeyMonitor() {
         guard keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if !event.modifierFlags.intersection([.command, .control]).isEmpty {
+                return event
+            }
             Task { @MainActor in
                 handleDismiss(.userKey)
             }

@@ -92,14 +92,39 @@ final class HubApiClient {
 
     private var wsTask: URLSessionWebSocketTask? = nil
     private var wsReconnectTask: Task<Void, Never>? = nil
+    private var wsGeneration: UInt64 = 0
+
+    private nonisolated static let pathSegmentAllowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+
+    nonisolated static func encodePathSegment(_ value: String) -> String {
+        value.addingPercentEncoding(withAllowedCharacters: pathSegmentAllowed) ?? value
+    }
+
+    nonisolated static func isValidSha256Hex(_ value: String?) -> Bool {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              trimmed.count == 64 else {
+            return false
+        }
+        return trimmed.unicodeScalars.allSatisfy { s in
+            (s.value >= 48 && s.value <= 57) || (s.value >= 97 && s.value <= 102)
+        }
+    }
+
+    nonisolated static func isSafeExternalNotesURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "https",
+              let host = url.host, !host.isEmpty else {
+            return false
+        }
+        return true
+    }
 
     static var currentAppVersion: String {
-        let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.6.7"
+        let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.6.8"
         let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleaned.hasPrefix("v") || cleaned.hasPrefix("V") {
             return String(cleaned.dropFirst())
         }
-        return cleaned.isEmpty ? "0.6.7" : cleaned
+        return cleaned.isEmpty ? "0.6.8" : cleaned
     }
 
     init(port: Int) {
@@ -142,6 +167,7 @@ final class HubApiClient {
     // MARK: - WebSocket Client
 
     func disconnectWebSocket() {
+        wsGeneration &+= 1
         wsReconnectTask?.cancel()
         wsReconnectTask = nil
         wsTask?.cancel(with: .goingAway, reason: nil)
@@ -152,31 +178,56 @@ final class HubApiClient {
         onEvent: @escaping @MainActor ([String: Any]) -> Void,
         shouldReconnect: @escaping @MainActor () -> Bool
     ) {
-        guard let token = adminToken else { return }
+        wsGeneration &+= 1
+        let generation = wsGeneration
         wsTask?.cancel(with: .goingAway, reason: nil)
         wsReconnectTask?.cancel()
 
-        guard let encoded = token.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-              let url = URL(string: "ws://127.0.0.1:\(hubPort)/ws/client?token=\(encoded)") else { return }
-        let task = URLSession.shared.webSocketTask(with: url)
-        self.wsTask = task
-        task.resume()
-
         wsReconnectTask = Task { [weak self] in
-            while let self, !Task.isCancelled {
+            var backoffNs: UInt64 = 1_000_000_000
+            let maxBackoffNs: UInt64 = 30_000_000_000
+
+            while let self, !Task.isCancelled, self.wsGeneration == generation {
+                if self.adminToken == nil {
+                    self.adminToken = await self.fetchBootstrapToken()
+                }
+                guard let token = self.adminToken,
+                      var comps = URLComponents(string: "ws://127.0.0.1:\(self.hubPort)/ws/client") else {
+                    try? await Task.sleep(nanoseconds: backoffNs)
+                    backoffNs = min(maxBackoffNs, backoffNs * 2)
+                    continue
+                }
+                comps.queryItems = [URLQueryItem(name: "token", value: token)]
+                guard let url = comps.url else { break }
+
+                let task = URLSession.shared.webSocketTask(with: url)
+                self.wsTask = task
+                task.resume()
+
                 do {
-                    let msg = try await task.receive()
-                    if case .string(let text) = msg,
-                       let data = text.data(using: .utf8),
-                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                        onEvent(obj)
-                    }
-                } catch {
-                    try? await Task.sleep(nanoseconds: 2_000_000_000)
-                    if !Task.isCancelled && shouldReconnect() {
-                        self.connectClientWebSocket(onEvent: onEvent, shouldReconnect: shouldReconnect)
+                    while !Task.isCancelled && self.wsGeneration == generation {
+                        let msg = try await task.receive()
+                        backoffNs = 1_000_000_000
+                        if case .string(let text) = msg,
+                           let data = text.data(using: .utf8),
+                           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                            onEvent(obj)
+                        }
                     }
                     break
+                } catch {
+                    if self.wsTask === task {
+                        self.wsTask = nil
+                    }
+                    task.cancel(with: .goingAway, reason: nil)
+                    guard !Task.isCancelled, self.wsGeneration == generation, shouldReconnect() else {
+                        break
+                    }
+                    if let refreshed = await self.fetchBootstrapToken() {
+                        self.adminToken = refreshed
+                    }
+                    try? await Task.sleep(nanoseconds: backoffNs)
+                    backoffNs = min(maxBackoffNs, backoffNs * 2)
                 }
             }
         }
@@ -207,22 +258,32 @@ final class HubApiClient {
         }
     }
 
-    func fetchLatestClipboard() async -> [String: Any]? {
+    func fetchClipboardState() async -> (latest: [String: Any]?, history: [[String: Any]])? {
         guard let req = authorizedRequest(path: "/api/clipboard") else { return nil }
         do {
             let (data, resp) = try await URLSession.shared.data(for: req)
             guard let http = resp as? HTTPURLResponse, http.statusCode == 200,
-                  let j = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let latest = j["latest"] as? [String: Any] else { return nil }
-            return latest
+                  let j = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+            let latest = j["latest"] as? [String: Any]
+            let history = (j["history"] as? [[String: Any]]) ?? []
+            return (latest, history)
         } catch {
             return nil
         }
     }
 
-    func createPairing() async {
-        guard let req = authorizedRequest(path: "/api/pair/create", method: "POST", body: [:]) else { return }
-        _ = try? await URLSession.shared.data(for: req)
+    func fetchLatestClipboard() async -> [String: Any]? {
+        await fetchClipboardState()?.latest
+    }
+
+    func createPairing() async -> Bool {
+        guard let req = authorizedRequest(path: "/api/pair/create", method: "POST", body: [:]) else { return false }
+        do {
+            let (_, resp) = try await URLSession.shared.data(for: req)
+            return (resp as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? false
+        } catch {
+            return false
+        }
     }
 
     func mountPeerInFinder(peerId: String) async throws -> [String: Any]? {
@@ -233,21 +294,38 @@ final class HubApiClient {
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     }
 
-    func unlinkPeer(peerId: String) async {
-        guard let req = authorizedRequest(path: "/api/peers/\(peerId)", method: "DELETE") else { return }
-        _ = try? await URLSession.shared.data(for: req)
+    func unlinkPeer(peerId: String) async -> Bool {
+        let safePeer = Self.encodePathSegment(peerId)
+        guard let req = authorizedRequest(path: "/api/peers/\(safePeer)", method: "DELETE") else { return false }
+        do {
+            let (_, resp) = try await URLSession.shared.data(for: req)
+            return (resp as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? false
+        } catch {
+            return false
+        }
     }
 
-    func postPeerAccessPolicy(peerId: String, policy: DeviceAccessPolicy, readonly: Bool? = nil) async {
+    func postPeerAccessPolicy(peerId: String, policy: DeviceAccessPolicy, readonly: Bool? = nil) async -> Bool {
         let payload = policy.toPeerAccessRequestBody(readonlyOverride: readonly)
-        guard let req = authorizedRequest(path: "/api/peers/\(peerId)/access", method: "POST", body: payload) else { return }
-        _ = try? await URLSession.shared.data(for: req)
+        let safePeer = Self.encodePathSegment(peerId)
+        guard let req = authorizedRequest(path: "/api/peers/\(safePeer)/access", method: "POST", body: payload) else { return false }
+        do {
+            let (_, resp) = try await URLSession.shared.data(for: req)
+            return (resp as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? false
+        } catch {
+            return false
+        }
     }
 
-    func postDefaultAccessPolicy(_ policy: DeviceAccessPolicy, applyToExisting: Bool) async {
+    func postDefaultAccessPolicy(_ policy: DeviceAccessPolicy, applyToExisting: Bool) async -> Bool {
         let payload = policy.toDefaultAccessRequestBody(applyToExisting: applyToExisting)
-        guard let req = authorizedRequest(path: "/api/access/default", method: "POST", body: payload) else { return }
-        _ = try? await URLSession.shared.data(for: req)
+        guard let req = authorizedRequest(path: "/api/access/default", method: "POST", body: payload) else { return false }
+        do {
+            let (_, resp) = try await URLSession.shared.data(for: req)
+            return (resp as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? false
+        } catch {
+            return false
+        }
     }
 
     func clearOfflinePeers() async -> [String: Any]? {
@@ -260,8 +338,8 @@ final class HubApiClient {
         return j
     }
 
-    func setAutoMountFinder(_ enabled: Bool) async {
-        _ = await setFinderSettings(autoMountFinder: enabled)
+    func setAutoMountFinder(_ enabled: Bool) async -> Bool {
+        await setFinderSettings(autoMountFinder: enabled) != nil
     }
 
     func setAllowPermanentDelete(_ enabled: Bool) async -> [String: Any]? {
@@ -322,20 +400,80 @@ final class HubApiClient {
         return rootArr
     }
 
-    func sendClipboard(_ text: String) async {
-        guard let req = authorizedRequest(path: "/api/clipboard", method: "POST", body: ["text": text]) else { return }
-        _ = try? await URLSession.shared.data(for: req)
+    func sendClipboard(_ text: String) async -> Bool {
+        guard let req = authorizedRequest(path: "/api/clipboard", method: "POST", body: ["text": text]) else { return false }
+        do {
+            let (_, resp) = try await URLSession.shared.data(for: req)
+            return (resp as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? false
+        } catch {
+            return false
+        }
+    }
+
+    func uploadPeerFile(peerId: String, destDir: String, fileURL: URL) async throws {
+        guard let token = adminToken, !token.isEmpty else {
+            throw Self.updaterError("Not authenticated with local Hub")
+        }
+        let safePeer = Self.encodePathSegment(peerId)
+        var comps = URLComponents(string: "http://127.0.0.1:\(hubPort)/api/peers/\(safePeer)/fs/upload")
+        comps?.queryItems = [URLQueryItem(name: "dir", value: destDir)]
+        guard let url = comps?.url else {
+            throw Self.updaterError("Invalid upload URL")
+        }
+
+        let boundary = "NoBordersBoundary-\(UUID().uuidString)"
+        let tempBodyURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nb-upload-\(UUID().uuidString).multipart")
+        defer { try? FileManager.default.removeItem(at: tempBodyURL) }
+
+        let filename = fileURL.lastPathComponent.replacingOccurrences(of: "\"", with: "_")
+        try await Task.detached(priority: .userInitiated) {
+            FileManager.default.createFile(atPath: tempBodyURL.path, contents: nil, attributes: [.posixPermissions: 0o600])
+            let outHandle = try FileHandle(forWritingTo: tempBodyURL)
+            defer { try? outHandle.close() }
+            let header = "--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(filename)\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+            try outHandle.write(contentsOf: Data(header.utf8))
+            let inHandle = try FileHandle(forReadingFrom: fileURL)
+            defer { try? inHandle.close() }
+            while true {
+                let chunk = try inHandle.read(upToCount: 262_144) ?? Data()
+                if chunk.isEmpty { break }
+                try outHandle.write(contentsOf: chunk)
+            }
+            let footer = "\r\n--\(boundary)--\r\n"
+            try outHandle.write(contentsOf: Data(footer.utf8))
+        }.value
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 300
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+
+        let (data, resp) = try await URLSession.shared.upload(for: req, fromFile: tempBodyURL)
+        guard let http = resp as? HTTPURLResponse else {
+            throw Self.updaterError("Invalid upload response")
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            let msg = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["message"] as? String
+            throw Self.updaterError(msg ?? "Upload failed (HTTP \(http.statusCode))")
+        }
     }
 
     func listRemoteEntries(side: String, peerId: String?, path: String) async -> [[String: Any]] {
         let basePath: String
         if side == "peer", let peerId, !peerId.isEmpty {
-            basePath = "/api/peers/\(peerId)/fs/list"
+            basePath = "/api/peers/\(Self.encodePathSegment(peerId))/fs/list"
         } else {
             basePath = "/api/mac/fs/list"
         }
-        let encodedPath = path.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
-        guard let req = authorizedRequest(path: "\(basePath)?path=\(encodedPath)") else { return [] }
+        var comps = URLComponents(string: "http://127.0.0.1:\(hubPort)\(basePath)")
+        comps?.queryItems = [URLQueryItem(name: "path", value: path)]
+        guard let url = comps?.url, let token = adminToken else { return [] }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 8
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         do {
             let (data, resp) = try await URLSession.shared.data(for: req)
             guard let http = resp as? HTTPURLResponse, http.statusCode == 200,
@@ -394,7 +532,7 @@ final class HubApiClient {
         guard let token = adminToken, !token.isEmpty else { return nil }
         let route: String
         if side == "peer", let peerId, !peerId.isEmpty {
-            route = "/api/peers/\(peerId)/fs/download"
+            route = "/api/peers/\(Self.encodePathSegment(peerId))/fs/download"
         } else {
             route = "/api/mac/fs/download"
         }
@@ -413,7 +551,7 @@ final class HubApiClient {
         guard !mediaToken.isEmpty else { return nil }
         let route: String
         if side == "peer", let peerId, !peerId.isEmpty {
-            route = "/api/peers/\(peerId)/fs/download"
+            route = "/api/peers/\(Self.encodePathSegment(peerId))/fs/download"
         } else {
             route = "/api/mac/fs/download"
         }
@@ -430,7 +568,7 @@ final class HubApiClient {
         guard !mediaToken.isEmpty else { return nil }
         let route: String
         if side == "peer", let peerId, !peerId.isEmpty {
-            route = "/api/peers/\(peerId)/fs/hls/playlist.m3u8"
+            route = "/api/peers/\(Self.encodePathSegment(peerId))/fs/hls/playlist.m3u8"
         } else {
             route = "/api/mac/fs/hls/playlist.m3u8"
         }
@@ -568,7 +706,42 @@ final class HubApiClient {
         if curPre.isEmpty && !candPre.isEmpty {
             return false
         }
-        return candPre > curPre
+        if curPre == candPre {
+            return false
+        }
+        return comparePrerelease(curPre, candPre) < 0
+    }
+
+    private nonisolated static func comparePrerelease(_ lhs: String, _ rhs: String) -> Int {
+        let lhsParts = lhs.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+        let rhsParts = rhs.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+        let shared = min(lhsParts.count, rhsParts.count)
+        for i in 0..<shared {
+            let l = lhsParts[i]
+            let r = rhsParts[i]
+            if l == r { continue }
+            let lAllDigits = !l.isEmpty && l.unicodeScalars.allSatisfy { $0.value >= 48 && $0.value <= 57 }
+            let rAllDigits = !r.isEmpty && r.unicodeScalars.allSatisfy { $0.value >= 48 && $0.value <= 57 }
+            if lAllDigits && rAllDigits {
+                let lNum = Int(l) ?? 0
+                let rNum = Int(r) ?? 0
+                if lNum != rNum {
+                    return lNum < rNum ? -1 : 1
+                }
+                if l.count != r.count {
+                    return l.count < r.count ? -1 : 1
+                }
+            } else if lAllDigits != rAllDigits {
+                // SemVer 2.0.0: numeric identifiers have lower precedence than non-numeric
+                return lAllDigits ? -1 : 1
+            } else {
+                return l < r ? -1 : 1
+            }
+        }
+        if lhsParts.count != rhsParts.count {
+            return lhsParts.count < rhsParts.count ? -1 : 1
+        }
+        return 0
     }
 
     nonisolated static func parseReleaseManifest(data: Data) -> ReleaseCandidate? {
@@ -765,60 +938,40 @@ final class HubApiClient {
         zipURL: URL,
         targetAppURL: URL,
         launchedAppURL: URL,
-        parentPid: Int32
+        parentPid: Int32,
+        expectedZipSha256: String? = nil
     ) throws -> URL {
         let fm = FileManager.default
+        let normalizedSha: String
+        if let rawSha = expectedZipSha256?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !rawSha.isEmpty {
+            guard isValidSha256Hex(rawSha) else {
+                throw updaterError("Invalid expected ZIP SHA-256")
+            }
+            normalizedSha = rawSha
+        } else {
+            normalizedSha = ""
+        }
+
         let targetParent = targetAppURL.deletingLastPathComponent()
         let parentWritable = fm.isWritableFile(atPath: targetParent.path)
         let targetWritable = !fm.fileExists(atPath: targetAppURL.path) || fm.isWritableFile(atPath: targetAppURL.path)
         let needsAdmin = !(parentWritable && targetWritable)
-        let targetUID = getuid()
-        let targetGID = getgid()
-
         let scriptURL = updatesDir.appendingPathComponent("apply_update.sh")
-        let rootScriptURL = updatesDir.appendingPathComponent("apply_update_root.sh")
         let logFileURL = updatesDir.appendingPathComponent("updater.log")
         let lsregisterPath = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
         let swapBlock: String
         if needsAdmin {
-            let rootBody = """
-            #!/bin/sh
-            set -u
-            STAGED_APP=\(shellQuote(stagedAppURL.path))
-            TARGET_APP=\(shellQuote(targetAppURL.path))
-            BACKUP_APP="${TARGET_APP}.nb-backup.$$"
-            TARGET_UID=\(targetUID)
-            TARGET_GID=\(targetGID)
-
-            /usr/bin/xattr -dr com.apple.quarantine "$STAGED_APP" 2>/dev/null || true
-            /usr/bin/xattr -cr "$STAGED_APP" 2>/dev/null || true
-            rm -rf "$BACKUP_APP"
-            if [ -e "$TARGET_APP" ]; then
-              mv "$TARGET_APP" "$BACKUP_APP" || exit 1
-            fi
-            if /usr/bin/ditto "$STAGED_APP" "$TARGET_APP"; then
-              rm -rf "$BACKUP_APP"
-              /usr/bin/xattr -dr com.apple.quarantine "$TARGET_APP" 2>/dev/null || true
-              /usr/bin/xattr -cr "$TARGET_APP" 2>/dev/null || true
-              /usr/sbin/chown -R "$TARGET_UID:$TARGET_GID" "$TARGET_APP" 2>/dev/null || true
-              exit 0
-            else
-              rm -rf "$TARGET_APP"
-              if [ -e "$BACKUP_APP" ]; then
-                mv "$BACKUP_APP" "$TARGET_APP"
-              fi
-              exit 1
-            fi
-            """
-            try rootBody.write(to: rootScriptURL, atomically: true, encoding: .utf8)
-            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: rootScriptURL.path)
-
             swapBlock = """
-            ROOT_SCRIPT=\(shellQuote(rootScriptURL.path))
-            if /usr/bin/osascript - "$ROOT_SCRIPT" <<'APPLESCRIPT'
+            if /usr/bin/osascript - "$ZIP_FILE" "$STAGED_APP" "$TARGET_APP" "$EXPECTED_ZIP_SHA256" <<'APPLESCRIPT'
             on run argv
-              do shell script "/bin/sh " & quoted form of (item 1 of argv) with administrator privileges
+              set zipArg to quoted form of (item 1 of argv)
+              set stagedArg to quoted form of (item 2 of argv)
+              set targetArg to quoted form of (item 3 of argv)
+              set shaArg to quoted form of (item 4 of argv)
+              set rootCmd to "/bin/sh -c 'set -u; ZIP_SRC=\"$1\"; SRC=\"$2\"; DST=\"$3\"; EXP_SHA=\"$4\"; TMP_DIR=$(/usr/bin/mktemp -d /tmp/noborders-upd.XXXXXX) || exit 1; /bin/chmod 700 \"$TMP_DIR\" || { /bin/rm -rf \"$TMP_DIR\"; exit 1; }; if [ -n \"$EXP_SHA\" ]; then [ -f \"$ZIP_SRC\" ] || { /bin/rm -rf \"$TMP_DIR\"; exit 1; }; ROOT_ZIP=\"$TMP_DIR/update.zip\"; /bin/cp \"$ZIP_SRC\" \"$ROOT_ZIP\" || { /bin/rm -rf \"$TMP_DIR\"; exit 1; }; GOT_SHA=$(/usr/bin/shasum -a 256 \"$ROOT_ZIP\" | /usr/bin/awk \"{print \\$1}\"); [ \"$GOT_SHA\" = \"$EXP_SHA\" ] || { /bin/rm -rf \"$TMP_DIR\"; exit 1; }; /bin/mkdir -p \"$TMP_DIR/extract\" || { /bin/rm -rf \"$TMP_DIR\"; exit 1; }; /usr/bin/ditto -xk \"$ROOT_ZIP\" \"$TMP_DIR/extract\" || { /bin/rm -rf \"$TMP_DIR\"; exit 1; }; if [ -d \"$TMP_DIR/extract/NoBorders.app\" ]; then ROOT_COPY=\"$TMP_DIR/extract/NoBorders.app\"; else ROOT_COPY=$(/usr/bin/find \"$TMP_DIR/extract\" -maxdepth 3 -name \"NoBorders.app\" -type d | /usr/bin/head -n 1); fi; [ -n \"$ROOT_COPY\" ] && [ -d \"$ROOT_COPY\" ] || { /bin/rm -rf \"$TMP_DIR\"; exit 1; }; else ROOT_COPY=\"$TMP_DIR/NoBorders.app\"; /usr/bin/ditto \"$SRC\" \"$ROOT_COPY\" || { /bin/rm -rf \"$TMP_DIR\"; exit 1; }; fi; /usr/bin/xattr -dr com.apple.quarantine \"$ROOT_COPY\" 2>/dev/null || true; /usr/bin/xattr -cr \"$ROOT_COPY\" 2>/dev/null || true; /usr/bin/codesign --verify --deep --strict \"$ROOT_COPY\" || { /bin/rm -rf \"$TMP_DIR\"; exit 1; }; BUNDLE_ID=$(/usr/libexec/PlistBuddy -c \"Print :CFBundleIdentifier\" \"$ROOT_COPY/Contents/Info.plist\" 2>/dev/null || true); [ \"$BUNDLE_ID\" = \"com.noborders.app\" ] || { /bin/rm -rf \"$TMP_DIR\"; exit 1; }; BACKUP=\"${DST}.nb-backup.$$\"; /bin/rm -rf \"$BACKUP\"; if [ -e \"$DST\" ]; then /bin/mv \"$DST\" \"$BACKUP\" || { /bin/rm -rf \"$TMP_DIR\"; exit 1; }; fi; if /usr/bin/ditto \"$ROOT_COPY\" \"$DST\"; then /bin/rm -rf \"$BACKUP\" \"$TMP_DIR\"; exit 0; else /bin/rm -rf \"$DST\"; [ -e \"$BACKUP\" ] && /bin/mv \"$BACKUP\" \"$DST\"; /bin/rm -rf \"$TMP_DIR\"; exit 1; fi' _ " & zipArg & " " & stagedArg & " " & targetArg & " " & shaArg
+              do shell script rootCmd with administrator privileges
             end run
             APPLESCRIPT
             then
@@ -828,12 +981,12 @@ final class HubApiClient {
                 fi
                 "$LSREG" -f "$TARGET_APP" 2>/dev/null || true
               fi
-              rm -rf "$STAGED_DIR" "$ZIP_FILE" "$ROOT_SCRIPT" "$SELF_SCRIPT"
+              rm -rf "$STAGED_DIR" "$ZIP_FILE" "$SELF_SCRIPT"
               echo "Update complete; launching $TARGET_APP"
               /usr/bin/open "$TARGET_APP"
             else
               echo "Administrator authorization failed or was cancelled"
-              rm -f "$ROOT_SCRIPT" "$SELF_SCRIPT"
+              rm -f "$SELF_SCRIPT"
               if [ -e "$TARGET_APP" ]; then
                 /usr/bin/open "$TARGET_APP" 2>/dev/null || true
               elif [ -e "$LAUNCHED_APP" ]; then
@@ -844,11 +997,70 @@ final class HubApiClient {
             """
         } else {
             swapBlock = """
+            TMP_DIR=$(/usr/bin/mktemp -d /tmp/noborders-upd.XXXXXX) || exit 1
+            /bin/chmod 700 "$TMP_DIR" || { /bin/rm -rf "$TMP_DIR"; exit 1; }
+            VERIFIED_APP=""
+            if [ -n "$EXPECTED_ZIP_SHA256" ]; then
+              if [ ! -f "$ZIP_FILE" ]; then
+                echo "Update ZIP missing before install"
+                /bin/rm -rf "$TMP_DIR"
+                exit 1
+              fi
+              TMP_ZIP="$TMP_DIR/update.zip"
+              /bin/cp "$ZIP_FILE" "$TMP_ZIP" || { /bin/rm -rf "$TMP_DIR"; exit 1; }
+              ACTUAL_SHA=$(/usr/bin/shasum -a 256 "$TMP_ZIP" | /usr/bin/awk '{print $1}')
+              if [ "$ACTUAL_SHA" != "$EXPECTED_ZIP_SHA256" ]; then
+                echo "ZIP SHA-256 verification failed before swap"
+                /bin/rm -rf "$TMP_DIR" "$STAGED_DIR" "$ZIP_FILE" "$SELF_SCRIPT"
+                exit 1
+              fi
+              /bin/mkdir -p "$TMP_DIR/extract" || { /bin/rm -rf "$TMP_DIR"; exit 1; }
+              /usr/bin/ditto -xk "$TMP_ZIP" "$TMP_DIR/extract" || { /bin/rm -rf "$TMP_DIR"; exit 1; }
+              if [ -d "$TMP_DIR/extract/NoBorders.app" ]; then
+                VERIFIED_APP="$TMP_DIR/extract/NoBorders.app"
+              else
+                VERIFIED_APP=$(/usr/bin/find "$TMP_DIR/extract" -maxdepth 3 -name "NoBorders.app" -type d | /usr/bin/head -n 1)
+              fi
+              if [ -z "$VERIFIED_APP" ] || [ ! -d "$VERIFIED_APP" ]; then
+                echo "NoBorders.app missing after verified ZIP extraction"
+                /bin/rm -rf "$TMP_DIR" "$STAGED_DIR" "$ZIP_FILE" "$SELF_SCRIPT"
+                exit 1
+              fi
+            else
+              VERIFIED_APP="$TMP_DIR/NoBorders.app"
+              /usr/bin/ditto "$STAGED_APP" "$VERIFIED_APP" || { /bin/rm -rf "$TMP_DIR"; exit 1; }
+            fi
+
+            /usr/bin/xattr -dr com.apple.quarantine "$VERIFIED_APP" 2>/dev/null || true
+            /usr/bin/xattr -cr "$VERIFIED_APP" 2>/dev/null || true
+            if ! /usr/bin/codesign --verify --deep --strict "$VERIFIED_APP"; then
+              echo "Code signature verification failed on verified app"
+              /bin/rm -rf "$TMP_DIR" "$STAGED_DIR" "$ZIP_FILE" "$SELF_SCRIPT"
+              if [ -e "$TARGET_APP" ]; then
+                /usr/bin/open "$TARGET_APP" 2>/dev/null || true
+              elif [ -e "$LAUNCHED_APP" ]; then
+                /usr/bin/open "$LAUNCHED_APP" 2>/dev/null || true
+              fi
+              exit 1
+            fi
+            BUNDLE_ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$VERIFIED_APP/Contents/Info.plist" 2>/dev/null || true)
+            if [ "$BUNDLE_ID" != "com.noborders.app" ]; then
+              echo "Bundle identifier verification failed ($BUNDLE_ID)"
+              /bin/rm -rf "$TMP_DIR" "$STAGED_DIR" "$ZIP_FILE" "$SELF_SCRIPT"
+              if [ -e "$TARGET_APP" ]; then
+                /usr/bin/open "$TARGET_APP" 2>/dev/null || true
+              elif [ -e "$LAUNCHED_APP" ]; then
+                /usr/bin/open "$LAUNCHED_APP" 2>/dev/null || true
+              fi
+              exit 1
+            fi
+
             BACKUP_APP="${TARGET_APP}.nb-backup.$$"
             rm -rf "$BACKUP_APP"
             if [ -e "$TARGET_APP" ]; then
               if ! mv "$TARGET_APP" "$BACKUP_APP"; then
                 echo "Failed to move current bundle to backup"
+                /bin/rm -rf "$TMP_DIR"
                 if [ -e "$TARGET_APP" ]; then
                   /usr/bin/open "$TARGET_APP" 2>/dev/null || true
                 elif [ -e "$LAUNCHED_APP" ]; then
@@ -857,8 +1069,8 @@ final class HubApiClient {
                 exit 1
               fi
             fi
-            if /usr/bin/ditto "$STAGED_APP" "$TARGET_APP"; then
-              rm -rf "$BACKUP_APP"
+            if /usr/bin/ditto "$VERIFIED_APP" "$TARGET_APP"; then
+              rm -rf "$BACKUP_APP" "$TMP_DIR"
               /usr/bin/xattr -dr com.apple.quarantine "$TARGET_APP" 2>/dev/null || true
               /usr/bin/xattr -cr "$TARGET_APP" 2>/dev/null || true
               if [ -x "$LSREG" ]; then
@@ -876,6 +1088,7 @@ final class HubApiClient {
               if [ -e "$BACKUP_APP" ]; then
                 mv "$BACKUP_APP" "$TARGET_APP"
               fi
+              /bin/rm -rf "$TMP_DIR"
               if [ -e "$TARGET_APP" ]; then
                 /usr/bin/open "$TARGET_APP" 2>/dev/null || true
               elif [ -e "$LAUNCHED_APP" ]; then
@@ -895,6 +1108,7 @@ final class HubApiClient {
         ZIP_FILE=\(shellQuote(zipURL.path))
         TARGET_APP=\(shellQuote(targetAppURL.path))
         LAUNCHED_APP=\(shellQuote(launchedAppURL.standardizedFileURL.path))
+        EXPECTED_ZIP_SHA256=\(shellQuote(normalizedSha))
         LSREG=\(shellQuote(lsregisterPath))
         LOG_FILE=\(shellQuote(logFileURL.path))
         SELF_SCRIPT=\(shellQuote(scriptURL.path))
@@ -919,8 +1133,20 @@ final class HubApiClient {
         \(swapBlock)
         """
 
-        try body.write(to: scriptURL, atomically: true, encoding: .utf8)
-        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+        let tmpScriptURL = updatesDir.appendingPathComponent("apply_update.\(UUID().uuidString).sh")
+        guard fm.createFile(
+            atPath: tmpScriptURL.path,
+            contents: Data(body.utf8),
+            attributes: [.posixPermissions: 0o700]
+        ) else {
+            throw updaterError("Failed to write updater script")
+        }
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tmpScriptURL.path)
+        if fm.fileExists(atPath: scriptURL.path) {
+            try fm.removeItem(at: scriptURL)
+        }
+        try fm.moveItem(at: tmpScriptURL, to: scriptURL)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
         return scriptURL
     }
 

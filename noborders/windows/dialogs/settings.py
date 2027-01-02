@@ -9,6 +9,7 @@ import webbrowser
 from pathlib import Path
 from tkinter import messagebox
 from typing import Any, Callable, Optional
+from urllib.parse import urlsplit
 
 from ... import __version__
 from ...core.updater import GITHUB_REPO, normalize_version_str
@@ -23,6 +24,7 @@ from ..theme import (
     make_scaler,
     pulse_confirm_button,
     resolve_fonts,
+    restyle_button,
     set_windows_startup,
     styled_button,
 )
@@ -552,13 +554,48 @@ def open_settings_dialog(
     body.bind("<Configure>", lambda _e: sc_canvas.configure(scrollregion=sc_canvas.bbox("all")))
     sc_canvas.bind("<Configure>", lambda e: sc_canvas.itemconfigure(body_win, width=e.width))
 
+    def _on_settings_mousewheel(event: Any) -> None:
+        try:
+            if not sc_canvas.winfo_exists():
+                return
+            bbox = sc_canvas.bbox("all")
+            if not bbox or (bbox[3] - bbox[1]) <= sc_canvas.winfo_height():
+                return
+            delta = -1 if event.delta > 0 else 1
+            sc_canvas.yview_scroll(delta, "units")
+        except tk.TclError:
+            pass
+
+    def _bind_mousewheel_tree(widget: tk.Misc) -> None:
+        widget.bind("<MouseWheel>", _on_settings_mousewheel, add="+")
+        for child in widget.winfo_children():
+            _bind_mousewheel_tree(child)
+
+    sc_canvas.bind("<MouseWheel>", _on_settings_mousewheel, add="+")
+
+    rem_sub: Optional[tk.Label] = None
+
+    def _update_remembered_label() -> None:
+        if rem_sub is None:
+            return
+        try:
+            if not rem_sub.winfo_exists():
+                return
+            peers_after = dedupe_peers(controller.snapshot().get("peers") or [])
+            offline_after = sum(1 for p in peers_after if not p.get("connected"))
+            rem_sub.configure(text=f"{len(peers_after)} remembered · {offline_after} offline")
+        except tk.TclError:
+            pass
+
     def _clear_offline() -> None:
         try:
             removed = controller.clear_offline_peers()
             controller.record_recent_option("Clear Offline Devices")
             refresh_ui_now()
+            _update_remembered_label()
             show_toast(f"Cleared {removed} offline device(s)" if removed else "No offline devices to clear")
         except Exception as exc:
+            _update_remembered_label()
             messagebox.showerror("Remembered Devices", str(exc), parent=dlg)
 
     def _open_folders() -> None:
@@ -644,6 +681,7 @@ def open_settings_dialog(
                 fg=col,
                 bg=THEME["white"],
             ).pack(side="right")
+        _bind_mousewheel_tree(perm_rows_frame)
 
     # --- Recently Used ---
     recent_items = list(controller.settings.recent_options)
@@ -667,6 +705,8 @@ def open_settings_dialog(
                 _open_link_pc()
             elif lbl == "Default Device Access":
                 _open_default_access()
+            elif lbl == "Device Access Control":
+                _open_default_access()
             elif lbl == "Clear Offline Devices":
                 _clear_offline()
             elif lbl == "Check Folder Permissions":
@@ -681,6 +721,20 @@ def open_settings_dialog(
                 perm_del_var.set(not bool(perm_del_var.get()))
             elif lbl == "Copy Debug Info":
                 _copy_debug_info()
+            elif lbl == "PC Display Name":
+                try:
+                    sc_canvas.yview_moveto(0.0)
+                    name_entry.focus_set()
+                    name_entry.icursor("end")
+                except tk.TclError:
+                    pass
+            elif lbl == "Relay URL":
+                try:
+                    sc_canvas.yview_moveto(0.0)
+                    relay_entry.focus_set()
+                    relay_entry.icursor("end")
+                except tk.TclError:
+                    pass
             else:
                 show_toast(lbl)
 
@@ -714,7 +768,7 @@ def open_settings_dialog(
         bg=THEME["ivory"],
     ).pack(anchor="w", padx=s(18), pady=(s(4), s(2)))
     name_var = tk.StringVar(value=controller.settings.device_name)
-    tk.Entry(
+    name_entry = tk.Entry(
         body,
         textvariable=name_var,
         font=(font_family, 10),
@@ -724,7 +778,8 @@ def open_settings_dialog(
         highlightthickness=1,
         highlightbackground=THEME["border_strong"],
         highlightcolor=THEME["brown"],
-    ).pack(fill="x", padx=s(18), pady=(0, s(10)), ipady=s(4))
+    )
+    name_entry.pack(fill="x", padx=s(18), pady=(0, s(10)), ipady=s(4))
 
     tk.Label(
         body,
@@ -734,7 +789,7 @@ def open_settings_dialog(
         bg=THEME["ivory"],
     ).pack(anchor="w", padx=s(18), pady=(2, s(2)))
     relay_var = tk.StringVar(value=controller.settings.relay_url)
-    tk.Entry(
+    relay_entry = tk.Entry(
         body,
         textvariable=relay_var,
         font=mono_font,
@@ -744,7 +799,8 @@ def open_settings_dialog(
         highlightthickness=1,
         highlightbackground=THEME["border_strong"],
         highlightcolor=THEME["brown"],
-    ).pack(fill="x", padx=s(18), pady=(0, s(10)), ipady=s(4))
+    )
+    relay_entry.pack(fill="x", padx=s(18), pady=(0, s(10)), ipady=s(4))
 
     for label_txt, var_obj in (
         ("Auto-open Windows File Explorer when a device links", dlg_auto_mount_var),
@@ -938,12 +994,7 @@ def open_settings_dialog(
     styled_button(
         rem_btn_row,
         text="Clear Offline",
-        command=lambda: (
-            _clear_offline(),
-            rem_sub.configure(
-                text=f"{len(dedupe_peers(controller.snapshot().get('peers') or []))} remembered · 0 offline"
-            ),
-        ),
+        command=_clear_offline,
         bg=THEME["linen"],
         fg=THEME["ink"],
         hover_bg=THEME["linen_hover"],
@@ -956,7 +1007,23 @@ def open_settings_dialog(
 
     def save_and_restart() -> None:
         new_relay = relay_var.get().strip()
+        if new_relay:
+            parsed_relay = urlsplit(new_relay)
+            if parsed_relay.scheme.lower() not in ("http", "https") or not parsed_relay.hostname:
+                messagebox.showwarning(
+                    "NoBorders Settings",
+                    "Remote Relay URL must start with http:// or https:// and include a hostname.",
+                    parent=dlg,
+                )
+                try:
+                    relay_entry.focus_set()
+                except tk.TclError:
+                    pass
+                return
+
         new_name = name_var.get().strip()
+        prev_auto_mount = bool(controller.settings.auto_mount_finder)
+        prev_perm_del = bool(controller.settings.allow_permanent_delete)
         restart_needed = (
             new_relay != controller.settings.relay_url.strip()
             or new_name != controller.settings.device_name.strip()
@@ -966,10 +1033,10 @@ def open_settings_dialog(
         if new_name != controller.settings.device_name.strip():
             controller.settings.record_recent("PC Display Name")
         new_auto_mount = bool(dlg_auto_mount_var.get())
-        if new_auto_mount != bool(controller.settings.auto_mount_finder):
+        if new_auto_mount != prev_auto_mount:
             controller.settings.record_recent("Auto-Open Explorer")
         new_perm_del = bool(perm_del_var.get())
-        if new_perm_del != bool(controller.settings.allow_permanent_delete):
+        if new_perm_del != prev_perm_del:
             controller.settings.record_recent("Allow Permanent Delete")
         controller.settings.relay_url = new_relay
         controller.settings.public_relay_url = new_relay
@@ -984,13 +1051,42 @@ def open_settings_dialog(
             set_windows_startup(controller.settings.run_at_startup)
         close_settings()
         if restart_needed:
-            controller.restart()
-            controller.set_allow_permanent_delete(new_perm_del)
-            show_toast("Hub restarted with updated settings")
+            show_toast("Restarting Hub with updated settings…")
+
+            def _restart_worker() -> None:
+                err_msg: Optional[str] = None
+                try:
+                    controller.restart()
+                    controller.set_allow_permanent_delete(new_perm_del)
+                except Exception as exc:
+                    err_msg = str(exc)
+
+                def _finish_restart() -> None:
+                    try:
+                        refresh_ui_now()
+                        if err_msg:
+                            messagebox.showerror("NoBorders", err_msg)
+                        else:
+                            show_toast("Hub restarted with updated settings")
+                    except tk.TclError:
+                        pass
+
+                try:
+                    root.after(0, _finish_restart)
+                except (tk.TclError, RuntimeError):
+                    pass
+
+            threading.Thread(target=_restart_worker, name="noborders-hub-restart", daemon=True).start()
         else:
-            controller.set_allow_permanent_delete(new_perm_del)
-            on_toggle_auto_mount()
-        refresh_ui_now()
+            try:
+                controller.set_allow_permanent_delete(new_perm_del)
+            except Exception as exc:
+                messagebox.showerror("NoBorders", str(exc))
+            if new_auto_mount != prev_auto_mount:
+                on_toggle_auto_mount()
+            elif new_perm_del != prev_perm_del:
+                show_toast("Settings saved")
+            refresh_ui_now()
 
     upd_card = tk.Frame(
         body,
@@ -1052,56 +1148,70 @@ def open_settings_dialog(
     )
 
     def refresh_settings_update_row() -> None:
-        if not dlg.winfo_exists():
+        try:
+            if not dlg.winfo_exists():
+                settings_update_refresh_ref["fn"] = None
+                return
+            with controller._lock:
+                upd = dict(controller.update_status) if controller.update_status is not None else None
+                checking = controller.update_checking
+                skipped = controller.settings.skipped_update_version
+            if checking:
+                settings_upd_lbl.configure(text=f"Installed v{__version__} · Checking for updates…", fg=THEME["muted"])
+                restyle_button(
+                    settings_upd_btn,
+                    text="Checking…",
+                    bg=THEME["obsidian"],
+                    fg=THEME["white"],
+                    hover_bg=THEME["charcoal_hover"],
+                )
+                if settings_recheck_btn.winfo_ismapped():
+                    settings_recheck_btn.pack_forget()
+            elif upd and upd.get("update_available"):
+                latest = str(upd.get("latest_version") or "").strip().lstrip("vV")
+                lbl_txt = f"Update v{latest}" if latest else "Update Available"
+                skip_note = " (skipped)" if latest and skipped.lower() == latest.lower() else ""
+                settings_upd_lbl.configure(
+                    text=f"New version {upd.get('tag', lbl_txt)} available{skip_note}",
+                    fg=THEME["brown"],
+                )
+                restyle_button(
+                    settings_upd_btn,
+                    text=lbl_txt,
+                    bg=THEME["brown"],
+                    fg=THEME["white"],
+                    hover_bg=THEME["brown_hover"],
+                )
+                if not settings_recheck_btn.winfo_ismapped():
+                    settings_recheck_btn.pack(side="left", padx=(s(6), 0))
+            elif upd is not None:
+                settings_upd_lbl.configure(text=f"Up to date ({upd.get('tag', 'v' + __version__)})", fg=THEME["green"])
+                restyle_button(
+                    settings_upd_btn,
+                    text="Check for Updates",
+                    bg=THEME["obsidian"],
+                    fg=THEME["white"],
+                    hover_bg=THEME["charcoal_hover"],
+                )
+                if settings_recheck_btn.winfo_ismapped():
+                    settings_recheck_btn.pack_forget()
+            else:
+                settings_upd_lbl.configure(text=f"Installed v{__version__} · Check GitHub Releases", fg=THEME["muted"])
+                restyle_button(
+                    settings_upd_btn,
+                    text="Check for Updates",
+                    bg=THEME["obsidian"],
+                    fg=THEME["white"],
+                    hover_bg=THEME["charcoal_hover"],
+                )
+                if settings_recheck_btn.winfo_ismapped():
+                    settings_recheck_btn.pack_forget()
+        except tk.TclError:
             settings_update_refresh_ref["fn"] = None
-            return
-        with controller._lock:
-            upd = dict(controller.update_status) if controller.update_status is not None else None
-            checking = controller.update_checking
-            skipped = controller.settings.skipped_update_version
-        if checking:
-            settings_upd_lbl.configure(text=f"Installed v{__version__} · Checking for updates…", fg=THEME["muted"])
-            settings_upd_btn.configure(text="Checking…")
-            if settings_recheck_btn.winfo_ismapped():
-                settings_recheck_btn.pack_forget()
-        elif upd and upd.get("update_available"):
-            latest = str(upd.get("latest_version") or "").strip().lstrip("vV")
-            lbl_txt = f"Update v{latest}" if latest else "Update Available"
-            skip_note = " (skipped)" if latest and skipped.lower() == latest.lower() else ""
-            settings_upd_lbl.configure(
-                text=f"New version {upd.get('tag', lbl_txt)} available{skip_note}",
-                fg=THEME["brown"],
-            )
-            settings_upd_btn.configure(text=lbl_txt, bg=THEME["brown"], activebackground=THEME["brown_hover"])
-            settings_upd_btn.bind("<Enter>", lambda _e: settings_upd_btn.configure(bg=THEME["brown_hover"]))
-            settings_upd_btn.bind("<Leave>", lambda _e: settings_upd_btn.configure(bg=THEME["brown"]))
-            if not settings_recheck_btn.winfo_ismapped():
-                settings_recheck_btn.pack(side="left", padx=(s(6), 0))
-        elif upd is not None:
-            settings_upd_lbl.configure(text=f"Up to date ({upd.get('tag', 'v' + __version__)})", fg=THEME["green"])
-            settings_upd_btn.configure(
-                text="Check for Updates",
-                bg=THEME["obsidian"],
-                activebackground=THEME["charcoal_hover"],
-            )
-            settings_upd_btn.bind("<Enter>", lambda _e: settings_upd_btn.configure(bg=THEME["charcoal_hover"]))
-            settings_upd_btn.bind("<Leave>", lambda _e: settings_upd_btn.configure(bg=THEME["obsidian"]))
-            if settings_recheck_btn.winfo_ismapped():
-                settings_recheck_btn.pack_forget()
-        else:
-            settings_upd_lbl.configure(text=f"Installed v{__version__} · Check GitHub Releases", fg=THEME["muted"])
-            settings_upd_btn.configure(
-                text="Check for Updates",
-                bg=THEME["obsidian"],
-                activebackground=THEME["charcoal_hover"],
-            )
-            settings_upd_btn.bind("<Enter>", lambda _e: settings_upd_btn.configure(bg=THEME["charcoal_hover"]))
-            settings_upd_btn.bind("<Leave>", lambda _e: settings_upd_btn.configure(bg=THEME["obsidian"]))
-            if settings_recheck_btn.winfo_ismapped():
-                settings_recheck_btn.pack_forget()
 
     settings_update_refresh_ref["fn"] = refresh_settings_update_row
     refresh_settings_update_row()
+    _bind_mousewheel_tree(body)
 
     btns = tk.Frame(dlg, bg=THEME["ivory"])
     btns.pack(fill="x", padx=s(18), pady=(s(10), s(14)))

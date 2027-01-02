@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import binascii
 import ctypes
 import ctypes.util
 import functools
@@ -27,7 +28,9 @@ logger = logging.getLogger(__name__)
 _CF_DIB = 8
 _CF_UNICODETEXT = 13
 _GMEM_MOVEABLE = 0x0002
-_MAX_CLIPBOARD_IMAGE_BYTES = 1_500_000
+MAX_CLIPBOARD_TEXT_CHARS = 2_000_000
+MAX_CLIPBOARD_IMAGE_BYTES = 1_500_000
+_MAX_CLIPBOARD_IMAGE_BYTES = MAX_CLIPBOARD_IMAGE_BYTES
 _MAX_CLIPBOARD_IMAGE_DIM = 1600
 
 
@@ -370,9 +373,21 @@ class ClipboardManager:
     ) -> ClipboardEntry:
         src_id = source_id or self.local_device_id
         src_name = source_name or self.local_device_name
+        text_str = "" if text is None else str(text)
+        if len(text_str) > MAX_CLIPBOARD_TEXT_CHARS:
+            raise ValueError(f"Clipboard text exceeds maximum length ({MAX_CLIPBOARD_TEXT_CHARS} chars)")
 
         if kind == "image" and image_b64:
-            raw_img = base64.b64decode(image_b64, validate=True)
+            if not isinstance(image_b64, str):
+                raise ValueError("Invalid image_b64 payload")
+            if len(image_b64) > (MAX_CLIPBOARD_IMAGE_BYTES * 4 // 3) + 16:
+                raise ValueError(f"Clipboard image exceeds maximum size ({MAX_CLIPBOARD_IMAGE_BYTES} bytes)")
+            try:
+                raw_img = base64.b64decode(image_b64, validate=True)
+            except (binascii.Error, ValueError) as exc:
+                raise ValueError("Invalid base64 image") from exc
+            if len(raw_img) > MAX_CLIPBOARD_IMAGE_BYTES:
+                raise ValueError(f"Clipboard image exceeds maximum size ({MAX_CLIPBOARD_IMAGE_BYTES} bytes)")
             digest = hashlib.sha256(raw_img).hexdigest()
             if self.history and self.history[0].sha256 == digest:
                 return self.history[0]
@@ -383,7 +398,7 @@ class ClipboardManager:
                     self._last_change_count = _read_macos_pasteboard_change_count()
             entry = ClipboardEntry(
                 id=uuid.uuid4().hex[:12],
-                text=text or "[Image]",
+                text=text_str or "[Image]",
                 sha256=digest,
                 source_id=src_id,
                 source_name=src_name,
@@ -396,19 +411,19 @@ class ClipboardManager:
                 await self.on_change(entry)
             return entry
 
-        digest = _hash_text(text)
+        digest = _hash_text(text_str)
         if self.history and self.history[0].sha256 == digest:
             return self.history[0]
 
         self._last_hash = digest
         if update_system and self.auto_sync:
-            await asyncio.to_thread(self._write_system_clipboard, text)
+            await asyncio.to_thread(self._write_system_clipboard, text_str)
             if sys.platform == "darwin":
                 self._last_change_count = _read_macos_pasteboard_change_count()
 
         entry = ClipboardEntry(
             id=uuid.uuid4().hex[:12],
-            text=text,
+            text=text_str,
             sha256=digest,
             source_id=src_id,
             source_name=src_name,
@@ -475,7 +490,7 @@ class ClipboardManager:
                         text = await asyncio.to_thread(self._read_system_clipboard)
                         if text:
                             digest = _hash_text(text)
-                            if digest != self._last_hash and len(text) <= 2_000_000:
+                            if digest != self._last_hash and len(text) <= MAX_CLIPBOARD_TEXT_CHARS:
                                 changed = True
                                 await self.set_clipboard(
                                     text,

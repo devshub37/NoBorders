@@ -1,7 +1,7 @@
 """Obsidian launch splash overlay for the NoBorders Windows Desktop app.
 
-Adapts `UI IMPRO` `split-text-reveal` (#47/seq #45) and `preloader-counter` (#50/seq #48)
-with bounded ~520ms duration, click/key dismissal, motion-preference bypass, and strict
+Features `split-text-reveal` and a `#C69A72` hairline progress sweep with
+bounded duration, click/key dismissal, motion-preference bypass, and strict
 `root.after` cancellation on dismiss and `<Destroy>`.
 """
 
@@ -38,8 +38,8 @@ def detect_windows_reduced_motion() -> bool:
 class LaunchSplashOverlay:
     """Full-window Obsidian launch overlay with hairline progress sweep and clean teardown."""
 
-    MAX_DURATION_MS = 800
-    DEFAULT_DURATION_MS = 520
+    MAX_DURATION_MS = 2400
+    DEFAULT_DURATION_MS = 1900
 
     def __init__(
         self,
@@ -48,6 +48,8 @@ class LaunchSplashOverlay:
         scale: float = 1.0,
         duration_ms: int = DEFAULT_DURATION_MS,
         reduce_motion: Optional[bool] = None,
+        relay_active: bool = False,
+        subtitle: Optional[str] = None,
         on_complete: Optional[Callable[[], None]] = None,
     ) -> None:
         self.root = root
@@ -64,7 +66,7 @@ class LaunchSplashOverlay:
         self._root_key_bind_id: Optional[str] = None
         self._badge_ref: Optional[ImageTk.PhotoImage] = None
         self.progress: float = 0.0
-        self.step_count: int = 16
+        self.step_count: int = 38
         self.frame: Optional[tk.Frame] = None
 
         if self.reduce_motion or self.duration_ms <= 0:
@@ -74,7 +76,7 @@ class LaunchSplashOverlay:
             return
 
         s = self.s
-        font_family, mono_family = resolve_fonts()
+        font_family, _mono_family = resolve_fonts()
 
         self.frame = tk.Frame(root, bg=THEME["obsidian"])
         self.frame.place(relx=0, rely=0, relwidth=1, relheight=1)
@@ -121,19 +123,20 @@ class LaunchSplashOverlay:
         sub_mask = tk.Frame(center_box, bg=THEME["obsidian"], width=s(260), height=s(20))
         sub_mask.pack_propagate(False)
         sub_mask.pack(pady=(s(2), s(12)))
+        sub_text = subtitle or ("Away-from-Home Relay" if relay_active else "Direct Wi-Fi Link")
         self.sub_lbl = tk.Label(
             sub_mask,
-            text="Direct Wi-Fi Link",
+            text=sub_text,
             font=(font_family, 9, "bold"),
             fg="#C69A72",
             bg=THEME["obsidian"],
         )
         self.sub_lbl.place(relx=0.5, rely=1.45, anchor="center")
 
-        # Preloader counter (#50 / seq #48) + #C69A72 hairline progress bar
+        # Clean centered #C69A72 hairline progress sweep (no percentage readout)
         prog_row = tk.Frame(center_box, bg=THEME["obsidian"])
-        prog_row.pack()
-        self._track_w = s(176)
+        prog_row.pack(pady=(s(4), 0))
+        self._track_w = s(172)
         self._track_h = max(2, s(2))
         self.track = tk.Canvas(
             prog_row,
@@ -143,19 +146,8 @@ class LaunchSplashOverlay:
             highlightthickness=0,
             bd=0,
         )
-        self.track.pack(side="left", pady=s(4))
+        self.track.pack()
         self._fill_rect = self.track.create_rectangle(0, 0, 2, self._track_h, fill="#C69A72", width=0)
-
-        self.counter_lbl = tk.Label(
-            prog_row,
-            text="0%",
-            width=4,
-            anchor="e",
-            font=(mono_family, 9, "bold"),
-            fg="#C69A72",
-            bg=THEME["obsidian"],
-        )
-        self.counter_lbl.pack(side="left", padx=(s(8), 0))
 
         for widget in (
             self.frame,
@@ -170,7 +162,6 @@ class LaunchSplashOverlay:
             self.sub_lbl,
             prog_row,
             self.track,
-            self.counter_lbl,
         ):
             widget.bind("<Button-1>", self._on_dismiss_event)
 
@@ -274,8 +265,6 @@ class LaunchSplashOverlay:
         eased = 1.0 - (1.0 - raw) ** 3
         self.progress = eased
 
-        pct = int(round(eased * 100))
-        self.counter_lbl.configure(text=f"{pct}%")
         fill_w = max(2, int(round(self._track_w * eased)))
         self.track.coords(self._fill_rect, 0, 0, fill_w, self._track_h)
 
@@ -292,7 +281,7 @@ class LaunchSplashOverlay:
             step_delay = max(1, self.duration_ms // self.step_count)
             self._schedule_after(step_delay, lambda: self._step(step_idx + 1))
         else:
-            self._schedule_after(32, self.dismiss)
+            self._schedule_after(160, self.dismiss)
 
     def _on_dismiss_event(self, _event: object = None) -> None:
         self.dismiss()

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import qrcode
 import qrcode.image.svg
@@ -47,9 +48,16 @@ def register_pair_routes(app: web.Application, hub: "MacHubServer") -> None:
 
     async def handle_pair_qr_svg(request: web.Request) -> web.Response:
         principal = hub._authenticate(request)
-        if principal is None and not hub._is_direct_loopback(request):
-            return web.json_response({"error": "unauthorized"}, status=401)
-        payload = hub.get_pairing_payload()
+        is_loopback = hub._is_direct_loopback(request)
+        if principal is None:
+            if not is_loopback:
+                return web.json_response({"error": "unauthorized"}, status=401)
+        elif principal.get("role") != "mac_admin" and not is_loopback:
+            return web.json_response(
+                {"error": "forbidden", "message": "Pairing QR is host-only"},
+                status=403,
+            )
+        payload = await asyncio.to_thread(hub.get_pairing_payload)
         requested_base = request.query.get("base", "").strip().rstrip("/")
         mode = request.query.get("mode", "lan").lower()
 
@@ -76,10 +84,15 @@ def register_pair_routes(app: web.Application, hub: "MacHubServer") -> None:
                 },
                 separators=(",", ":"),
             )
-        img = qrcode.make(qr_data, image_factory=qrcode.image.svg.SvgPathImage, box_size=8, border=2)
-        buf = io.BytesIO()
-        img.save(buf)
-        return web.Response(body=buf.getvalue(), content_type="image/svg+xml")
+
+        def _render_qr_svg(data: str) -> bytes:
+            img = qrcode.make(data, image_factory=qrcode.image.svg.SvgPathImage, box_size=8, border=2)
+            buf = io.BytesIO()
+            img.save(buf)
+            return buf.getvalue()
+
+        svg_bytes = await asyncio.to_thread(_render_qr_svg, qr_data)
+        return web.Response(body=svg_bytes, content_type="image/svg+xml")
 
     async def handle_pair_complete(request: web.Request) -> web.Response:
         allowed, retry_after = hub.pair_rate_limiter.allow(hub._client_ip(request))
@@ -89,7 +102,12 @@ def register_pair_routes(app: web.Application, hub: "MacHubServer") -> None:
                 status=429,
                 headers={"Retry-After": str(retry_after)},
             )
-        body = await request.json()
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"error": "invalid_json", "message": "Invalid JSON body"}, status=400)
+        if not isinstance(body, dict):
+            return web.json_response({"error": "invalid_json", "message": "JSON object required"}, status=400)
         try:
             peer, auth_token = hub.pair_store.complete_pairing(
                 pin=body.get("pin"),
@@ -115,6 +133,7 @@ def register_pair_routes(app: web.Application, hub: "MacHubServer") -> None:
         hub._last_mount_errors.pop(peer.peer_id, None)
         await hub._broadcast_browser_event("peers.changed", {"peers": hub._peers_payload()})
 
+        lan_urls = await asyncio.to_thread(hub.get_lan_urls)
         return web.json_response(
             {
                 "role": "peer",
@@ -124,44 +143,53 @@ def register_pair_routes(app: web.Application, hub: "MacHubServer") -> None:
                 "mac_id": hub.identity.device_id,
                 "mac_name": hub.identity.device_name,
                 "mac_pub_b64": hub.identity.ecdh_public_b64,
-                "lan_urls": hub.get_lan_urls(),
+                "lan_urls": lan_urls,
                 "tls_cert_sha256": hub.tls_cert_sha256,
                 "relay_url": hub._effective_relay_url(),
             }
         )
 
     async def handle_network_status(request: web.Request) -> web.Response:
-        ifaces = [
-            {"name": i.name, "ip": i.ip, "kind": i.kind}
-            for i in get_local_ipv4_interfaces()
-        ]
-        pairing = hub.get_pairing_payload()
+        principal = request.get(PRINCIPAL_KEY) or {}
+        is_admin = principal.get("role") == "mac_admin"
+
+        def _collect_admin_net():
+            ifaces_list = [{"name": i.name, "ip": i.ip, "kind": i.kind} for i in get_local_ipv4_interfaces()]
+            return ifaces_list, hub.get_pairing_payload(), hub.get_lan_urls()
+
+        if is_admin:
+            ifaces, pairing, lan_urls = await asyncio.to_thread(_collect_admin_net)
+        else:
+            ifaces = []
+            pairing = None
+            lan_urls = await asyncio.to_thread(hub.get_lan_urls)
         webdav_base = (
             f"http://{hub.config.webdav_host}:{hub.bound_webdav_port}/webdav"
-            if hub.bound_webdav_port
+            if (is_admin and hub.bound_webdav_port)
             else None
         )
-        return web.json_response(
-            {
-                "mac_id": hub.identity.device_id,
-                "mac_name": hub.identity.device_name,
-                "platform": hub.identity.platform,
-                "port": hub.bound_port,
-                "tls_port": hub.bound_tls_port,
-                "webdav_base": webdav_base,
-                "apk_available": hub._apk_path() is not None,
-                "interfaces": ifaces,
-                "lan_urls": hub.get_lan_urls(),
-                "relay_url": hub._effective_relay_url(),
-                "relay_connected": bool(hub.relay_client and hub.relay_client.connected),
-                "auto_mount_finder": hub.config.auto_mount_finder,
-                "allow_permanent_delete": bool(hub.config.allow_permanent_delete),
-                "finder_drives_dir": str(hub.config.finder_drives_dir),
-                "roots": hub._storage_for_request(request).list_roots_entries(),
-                "default_access_policy": dict(hub.pair_store.default_access_policy),
-                "pairing": pairing,
-            }
-        )
+        roots = await asyncio.to_thread(hub._storage_for_request(request).list_roots_entries)
+        payload: dict[str, Any] = {
+            "mac_id": hub.identity.device_id,
+            "mac_name": hub.identity.device_name,
+            "platform": hub.identity.platform,
+            "port": hub.bound_port,
+            "tls_port": hub.bound_tls_port,
+            "webdav_base": webdav_base,
+            "apk_available": hub._apk_path() is not None,
+            "lan_urls": lan_urls,
+            "relay_url": hub._effective_relay_url(),
+            "relay_connected": bool(hub.relay_client and hub.relay_client.connected),
+            "auto_mount_finder": hub.config.auto_mount_finder,
+            "allow_permanent_delete": bool(hub.config.allow_permanent_delete),
+            "roots": roots,
+        }
+        if is_admin:
+            payload["interfaces"] = ifaces
+            payload["finder_drives_dir"] = str(hub.config.finder_drives_dir)
+            payload["default_access_policy"] = dict(hub.pair_store.default_access_policy)
+            payload["pairing"] = pairing
+        return web.json_response(payload)
 
     app.router.add_get("/api/local/bootstrap", handle_local_bootstrap)
     app.router.add_post("/api/pair/create", handle_pair_create)

@@ -166,10 +166,10 @@ struct NoBordersMediaPlayerView: View {
         }
         .onAppear {
             vm.hubClient = client
-            installEventMonitors()
+            vm.installEventMonitors(onOpenFile: onOpenFile)
         }
         .onDisappear {
-            removeEventMonitors()
+            vm.removeEventMonitors()
         }
     }
 
@@ -327,66 +327,6 @@ struct NoBordersMediaPlayerView: View {
         }
         return true
     }
-
-    private func installEventMonitors() {
-        vm.keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            guard let playerWin = vm.window, event.window === playerWin else { return event }
-            if let responder = playerWin.firstResponder, responder is NSTextView {
-                return event
-            }
-            let shift = event.modifierFlags.contains(.shift)
-            let cmd = event.modifierFlags.contains(.command)
-            if cmd && event.charactersIgnoringModifiers?.lowercased() == "o" {
-                onOpenFile()
-                return nil
-            }
-            switch event.keyCode {
-            case 49: // Space
-                if !vm.isLocked { vm.togglePlayPause() }
-                return nil
-            case 123: // Left arrow
-                if !vm.isLocked { vm.seekRelative(deltaMs: shift ? -30_000 : -10_000) }
-                return nil
-            case 124: // Right arrow
-                if !vm.isLocked { vm.seekRelative(deltaMs: shift ? 30_000 : 10_000) }
-                return nil
-            case 126: // Up arrow
-                if !vm.isLocked { vm.adjustVolume(delta: 0.05) }
-                return nil
-            case 125: // Down arrow
-                if !vm.isLocked { vm.adjustVolume(delta: -0.05) }
-                return nil
-            case 53: // Esc
-                if vm.activeSheet != .none { vm.activeSheet = .none; return nil }
-                if vm.showLibraryDrawer { vm.showLibraryDrawer = false; return nil }
-                return event
-            default:
-                break
-            }
-            switch event.charactersIgnoringModifiers?.lowercased() {
-            case "m": if !vm.isLocked { vm.toggleMute(); return nil }
-            case "f": if !vm.isLocked { vm.toggleFullscreen(); return nil }
-            case "l": vm.toggleLock(); return nil
-            case "a": if !vm.isLocked { vm.cycleAspectMode(); return nil }
-            case "i": if !vm.isLocked { vm.activeSheet = vm.activeSheet == .stats ? .none : .stats; return nil }
-            case "[": if !vm.isLocked { vm.stepPlaybackRate(delta: -0.25); return nil }
-            case "]": if !vm.isLocked { vm.stepPlaybackRate(delta: 0.25); return nil }
-            default: break
-            }
-            return event
-        }
-        vm.mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { event in
-            if let playerWin = vm.window, event.window === playerWin {
-                vm.revealHudTemporarily()
-            }
-            return event
-        }
-    }
-
-    private func removeEventMonitors() {
-        if let keyMonitor = vm.keyMonitor { NSEvent.removeMonitor(keyMonitor); vm.keyMonitor = nil }
-        if let mouseMonitor = vm.mouseMonitor { NSEvent.removeMonitor(mouseMonitor); vm.mouseMonitor = nil }
-    }
 }
 
 // MARK: - Window Controller
@@ -404,10 +344,11 @@ final class NoBordersMediaPlayerWindowController: NSObject, NSWindowDelegate {
     }
 
     func show() {
+        let onOpen: () -> Void = { [weak self] in
+            self?.promptOpenFiles()
+        }
         if window == nil {
-            let root = NoBordersMediaPlayerView(vm: vm, client: client) { [weak self] in
-                self?.promptOpenFiles()
-            }
+            let root = NoBordersMediaPlayerView(vm: vm, client: client, onOpenFile: onOpen)
             let win = NSWindow(
                 contentRect: NSRect(x: 0, y: 0, width: 920, height: 560),
                 styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -425,6 +366,7 @@ final class NoBordersMediaPlayerWindowController: NSObject, NSWindowDelegate {
             vm.window = win
             window = win
         }
+        vm.installEventMonitors(onOpenFile: onOpen)
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }

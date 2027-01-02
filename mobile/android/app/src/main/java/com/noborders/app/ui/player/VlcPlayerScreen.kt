@@ -20,6 +20,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
@@ -45,10 +47,14 @@ internal fun VlcPlayerScreen(
     onSaveAudioBoost: (Boolean) -> Unit
 ) {
     val ctx = LocalContext.current
+    val configuration = LocalConfiguration.current
     val density = LocalDensity.current
     val safetyMarginPx = remember(density) { with(density) { 24.dp.toPx() } }
-    val xdpi = remember { ctx.resources.displayMetrics.xdpi.coerceAtLeast(120f) }
-    val yRangePx = remember { ctx.resources.displayMetrics.heightPixels.coerceAtLeast(1) }
+    val xdpi = remember(configuration) { ctx.resources.displayMetrics.xdpi.coerceAtLeast(120f) }
+    val configHeightPx = remember(configuration, density) {
+        with(density) { configuration.screenHeightDp.dp.toPx().toInt().coerceAtLeast(1) }
+    }
+    var yRangePx by remember(configHeightPx) { mutableIntStateOf(configHeightPx) }
 
     var controlsVisible by remember { mutableStateOf(true) }
     var interactionTick by remember { mutableIntStateOf(0) }
@@ -140,6 +146,9 @@ internal fun VlcPlayerScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .onSizeChanged { size ->
+                if (size.height > 0) yRangePx = size.height
+            }
     ) {
         if (controller.isAudioMode) {
             VlcAudioStage(

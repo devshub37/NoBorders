@@ -93,18 +93,30 @@ export async function copyImageToDevice(b64, triggerBtn = null) {
 }
 
 export async function sendImageBlobClipboard(blob) {
+  if (!blob) return;
+  if (blob.size > 1_500_000) {
+    toast('Image too large for clipboard (max 1.5 MB)', 'error');
+    return;
+  }
   const reader = new FileReader();
+  reader.onerror = () => {
+    toast('Couldn’t read clipboard image', 'error');
+  };
   reader.onload = async () => {
-    const dataUrl = String(reader.result || '');
-    const comma = dataUrl.indexOf(',');
-    if (comma < 0) return;
-    const b64 = dataUrl.slice(comma + 1);
-    await apiFetch('/api/clipboard', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ kind: 'image', image_b64: b64, text: '[Image]' }),
-    });
-    toast('Image synced to all devices');
+    try {
+      const dataUrl = String(reader.result || '');
+      const comma = dataUrl.indexOf(',');
+      if (comma < 0) return;
+      const b64 = dataUrl.slice(comma + 1);
+      await apiFetch('/api/clipboard', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind: 'image', image_b64: b64, text: '[Image]' }),
+      });
+      toast('Image synced to all devices');
+    } catch (err) {
+      toast('Couldn’t sync clipboard image: ' + (err?.message || 'error'), 'error');
+    }
   };
   reader.readAsDataURL(blob);
 }
@@ -124,10 +136,17 @@ export async function copyTextToDevice(text, triggerBtn = null) {
   ta.style.opacity = '0';
   document.body.appendChild(ta);
   ta.select();
-  document.execCommand('copy');
+  let ok = false;
+  try {
+    ok = Boolean(document.execCommand('copy'));
+  } catch (_) {}
   ta.remove();
-  pulseConfirmButton(triggerBtn, 'Copied');
-  toast('Copied to clipboard');
+  if (ok) {
+    pulseConfirmButton(triggerBtn, 'Copied');
+    toast('Copied to clipboard');
+  } else {
+    toast('Browser blocked clipboard copy', 'error');
+  }
 }
 
 export function bindClipboardEvents() {
@@ -167,6 +186,10 @@ export function bindClipboardEvents() {
     if (!text.trim()) {
       syncClipSendState();
       $('clipInput').focus();
+      return;
+    }
+    if (text.length > 2_000_000) {
+      toast('Clipboard text too large (max 2,000,000 chars)', 'error');
       return;
     }
     btn.disabled = true;

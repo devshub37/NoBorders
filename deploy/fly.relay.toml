@@ -10,3 +10,12 @@ primary_region = "sin"
   auto_stop_machines = "off"
   auto_start_machines = true
   min_machines_running = 1
+
+[env]
+  NOBORDERS_STATE_DIR = "/data"
+
+# Persist pinned host keys and relay logs across machine restarts:
+#   fly volumes create noborders_relay_data --region sin --size 1
+[mounts]
+  source = "noborders_relay_data"
+  destination = "/data"

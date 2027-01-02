@@ -137,14 +137,23 @@ extension NoBordersHubClient {
 
         try? FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
         if !FileManager.default.fileExists(atPath: logURL.path) {
-            FileManager.default.createFile(atPath: logURL.path, contents: nil)
-        } else if let attrs = try? FileManager.default.attributesOfItem(atPath: logURL.path),
-                  let size = attrs[.size] as? NSNumber, size.intValue > 2_000_000 {
-            try? Data().write(to: logURL)
+            FileManager.default.createFile(
+                atPath: logURL.path,
+                contents: nil,
+                attributes: [.posixPermissions: 0o600]
+            )
+        } else {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: logURL.path)
+            if let attrs = try? FileManager.default.attributesOfItem(atPath: logURL.path),
+               let size = attrs[.size] as? NSNumber, size.intValue > 2_000_000 {
+                try? Data().write(to: logURL)
+                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: logURL.path)
+            }
         }
 
         let logHandle = try? FileHandle(forWritingTo: logURL)
         logHandle?.seekToEndOfFile()
+        defer { try? logHandle?.close() }
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: cfg.pythonPath)
@@ -184,9 +193,9 @@ extension NoBordersHubClient {
             proc.standardError = logHandle
         }
 
-        proc.terminationHandler = { [weak self] _ in
+        proc.terminationHandler = { [weak self] finishedProc in
             Task { @MainActor in
-                guard let self, !self.isShuttingDown else { return }
+                guard let self, !self.isShuttingDown, self.hubProcess === finishedProc else { return }
                 self.hubOnline = false
             }
         }
@@ -205,17 +214,42 @@ extension NoBordersHubClient {
             showToast("Hub was started outside NoBorders.app — restart it in Terminal to apply new relay args.")
             return
         }
-        stopManagedHubProcessSync()
+        await stopManagedHubProcess()
         await ensureHubRunning()
+        startPolling()
         showToast("Hub restarted")
+    }
+
+    func stopManagedHubProcess() async {
+        isShuttingDown = true
+        defer { isShuttingDown = false }
+        pollTimer?.invalidate()
+        pollTimer = nil
+        api.disconnectWebSocket()
+
+        guard let proc = hubProcess else { return }
+        hubProcess = nil
+        if proc.isRunning {
+            proc.terminate()
+            let deadline = Date().addingTimeInterval(2.5)
+            while proc.isRunning && Date() < deadline {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+            if proc.isRunning {
+                kill(proc.processIdentifier, SIGKILL)
+            }
+        }
     }
 
     func stopManagedHubProcessSync() {
         isShuttingDown = true
         defer { isShuttingDown = false }
+        pollTimer?.invalidate()
+        pollTimer = nil
         api.disconnectWebSocket()
 
         guard let proc = hubProcess else { return }
+        hubProcess = nil
         if proc.isRunning {
             proc.terminate()
             let deadline = Date().addingTimeInterval(2.5)
@@ -226,7 +260,6 @@ extension NoBordersHubClient {
                 kill(proc.processIdentifier, SIGKILL)
             }
         }
-        hubProcess = nil
     }
 
     func startPolling() {
@@ -269,9 +302,13 @@ extension NoBordersHubClient {
             if let list = data["peers"] as? [[String: Any]] {
                 parsePeers(list)
             }
-            if let clip = data["clipboard"] as? [String: Any],
-               let latest = clip["latest"] as? [String: Any] {
-                applyClipboardDict(latest)
+            if let clip = data["clipboard"] as? [String: Any] {
+                if let latest = clip["latest"] as? [String: Any] {
+                    applyClipboardDict(latest)
+                }
+                if let hist = clip["history"] as? [[String: Any]] {
+                    parseClipboardHistory(hist)
+                }
             }
             if let r = data["relay_connected"] as? Bool {
                 relayConnected = r
@@ -296,6 +333,7 @@ extension NoBordersHubClient {
         case "clipboard.changed":
             if let entry = data["entry"] as? [String: Any] {
                 applyClipboardDict(entry)
+                Task { await refreshClipboard() }
             }
         case "relay.status":
             if let connected = data["connected"] as? Bool {
@@ -430,9 +468,26 @@ extension NoBordersHubClient {
         }
     }
 
+    func parseClipboardHistory(_ arr: [[String: Any]]) {
+        clipboardHistory = arr.enumerated().map { idx, item in
+            let entryId = (item["id"] as? String) ?? "clip_\(idx)_\((item["created_at"] as? NSNumber)?.doubleValue ?? 0)"
+            return ClipboardHistoryItem(
+                id: entryId,
+                kind: (item["kind"] as? String) ?? "text",
+                text: (item["text"] as? String) ?? "",
+                sourceName: (item["source_name"] as? String) ?? "",
+                createdAt: (item["created_at"] as? NSNumber)?.doubleValue ?? 0,
+                imageB64: item["image_b64"] as? String
+            )
+        }
+    }
+
     func refreshClipboard() async {
-        guard let latest = await api.fetchLatestClipboard() else { return }
-        applyClipboardDict(latest)
+        guard let state = await api.fetchClipboardState() else { return }
+        if let latest = state.latest {
+            applyClipboardDict(latest)
+        }
+        parseClipboardHistory(state.history)
     }
 
     func parsePeers(_ arr: [[String: Any]]) {

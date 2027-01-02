@@ -1,19 +1,22 @@
 package com.noborders.app.storage
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
-import android.util.Base64
 import android.webkit.MimeTypeMap
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.RandomAccessFile
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.Base64
 import java.util.Locale
 
 class StorageRpcException(val code: String, val status: Int, message: String) : Exception(message)
@@ -129,9 +132,25 @@ data class AccessPolicy(
     }
 }
 
-class StorageRpcHandler(private val context: Context) {
+class StorageRpcHandler internal constructor(
+    private val accessPrefs: SharedPreferences,
+    private val rootsProvider: () -> List<Pair<String, File>>
+) {
 
-    private val accessPrefs = context.getSharedPreferences("noborders_access_prefs", Context.MODE_PRIVATE)
+    constructor(context: Context) : this(
+        accessPrefs = context.applicationContext.getSharedPreferences("noborders_access_prefs", Context.MODE_PRIVATE),
+        rootsProvider = {
+            val list = mutableListOf<Pair<String, File>>()
+            val external = Environment.getExternalStorageDirectory()
+            if (external != null && external.exists()) {
+                list.add("internal" to external)
+            }
+            val appDir = context.applicationContext.getExternalFilesDir(null) ?: context.applicationContext.filesDir
+            list.add("app" to appDir)
+            list
+        }
+    )
+
     @Volatile private var activeHostId: String? = null
 
     fun setActiveHost(macId: String?) {
@@ -179,15 +198,58 @@ class StorageRpcHandler(private val context: Context) {
         ".py", ".js", ".ts", ".kt", ".swift", ".java", ".html", ".css", ".xml", ".csv", ".log"
     )
 
-    fun roots(): List<Pair<String, File>> {
-        val list = mutableListOf<Pair<String, File>>()
-        val external = Environment.getExternalStorageDirectory()
-        if (external != null && external.exists()) {
-            list.add("internal" to external)
+    fun roots(): List<Pair<String, File>> = rootsProvider()
+
+    private fun isCanonWithinRoot(candCanon: File, rootCanon: File): Boolean {
+        val prefix = if (rootCanon.path.endsWith(File.separator)) rootCanon.path else rootCanon.path + File.separator
+        return candCanon == rootCanon || candCanon.path.startsWith(prefix)
+    }
+
+    private fun resolveSymlinksSafely(path: Path): File {
+        var hops = 0
+        fun walk(base: Path, components: List<String>): Path {
+            var cur = base
+            for (comp in components) {
+                when (comp) {
+                    "", "." -> Unit
+                    ".." -> cur = cur.parent ?: cur
+                    else -> {
+                        cur = cur.resolve(comp)
+                        if (Files.isSymbolicLink(cur)) {
+                            hops++
+                            if (hops > 32) {
+                                throw StorageRpcException("permission_denied", 403, "Too many symbolic links")
+                            }
+                            val target = Files.readSymbolicLink(cur)
+                            val nextBase = if (target.isAbsolute) target.root else (cur.parent ?: cur)
+                            val nextParts = (0 until target.nameCount).map { target.getName(it).toString() }
+                            cur = walk(nextBase, nextParts)
+                        }
+                    }
+                }
+            }
+            return cur
         }
-        val appDir = context.getExternalFilesDir(null) ?: context.filesDir
-        list.add("app" to appDir)
-        return list
+        val abs = path.toAbsolutePath()
+        val root = abs.root ?: return abs.toFile()
+        val parts = (0 until abs.nameCount).map { abs.getName(it).toString() }
+        return walk(root, parts).toFile()
+    }
+
+    private fun isWithinRoot(candidate: File, rootCanon: File): Boolean {
+        return try {
+            val candCanon = candidate.canonicalFile
+            if (!isCanonWithinRoot(candCanon, rootCanon)) return false
+            val resolved = resolveSymlinksSafely(candidate.toPath()).canonicalFile
+            isCanonWithinRoot(resolved, rootCanon)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun rootCanonForVpath(vpath: String): File? {
+        val rootId = normalizeVPath(vpath).substringBefore('/')
+        return roots().firstOrNull { it.first == rootId }?.second?.canonicalFile
     }
 
     private fun normalizeVPath(vpath: String): String {
@@ -210,9 +272,27 @@ class StorageRpcHandler(private val context: Context) {
         val rootFile = roots().firstOrNull { it.first == rootId }?.second
             ?: throw StorageRpcException("not_found", 404, "Unknown storage root: $rootId")
         val rootCanon = rootFile.canonicalFile
-        val candidate = if (parts.size > 1) File(rootCanon, parts[1]) else rootCanon
-        val candCanon = candidate.canonicalFile
-        if (candCanon != rootCanon && !candCanon.path.startsWith(rootCanon.path + File.separator)) {
+        var current = rootCanon
+        if (parts.size > 1) {
+            for (seg in parts[1].split('/')) {
+                if (seg.isEmpty()) continue
+                val next = File(current, seg)
+                val resolved = try {
+                    resolveSymlinksSafely(next.toPath())
+                } catch (e: StorageRpcException) {
+                    throw e
+                } catch (_: Exception) {
+                    throw StorageRpcException("permission_denied", 403, "Escapes storage root")
+                }
+                val resolvedCanon = resolved.canonicalFile
+                if (!isCanonWithinRoot(resolved, rootCanon) || !isCanonWithinRoot(resolvedCanon, rootCanon)) {
+                    throw StorageRpcException("permission_denied", 403, "Escapes storage root")
+                }
+                current = resolvedCanon
+            }
+        }
+        val candCanon = current.canonicalFile
+        if (!isCanonWithinRoot(candCanon, rootCanon)) {
             throw StorageRpcException("permission_denied", 403, "Escapes storage root")
         }
         return norm to candCanon
@@ -231,7 +311,9 @@ class StorageRpcHandler(private val context: Context) {
         if (file.isDirectory) return "inode/directory"
         val ext = file.extension.lowercase(Locale.ROOT)
         if (ext.isNotEmpty()) {
-            MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)?.let { return it }
+            runCatching {
+                MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+            }.getOrNull()?.let { return it }
         }
         return if (".$ext" in textExts) "text/plain" else "application/octet-stream"
     }
@@ -290,8 +372,9 @@ class StorageRpcHandler(private val context: Context) {
         }
         val (_, dir) = resolve(norm)
         if (!dir.exists() || !dir.isDirectory) return emptyList()
+        val rootCanon = rootCanonForVpath(norm) ?: return emptyList()
         return (dir.listFiles() ?: emptyArray())
-            .filter { !it.name.startsWith(".") }
+            .filter { !it.name.startsWith(".") && isWithinRoot(it, rootCanon) }
             .sortedWith(compareBy<File>({ !it.isDirectory }, { it.name.lowercase(Locale.ROOT) }))
             .map { Triple(it.name, "$norm/${it.name}", it.isDirectory) }
     }
@@ -328,8 +411,14 @@ class StorageRpcHandler(private val context: Context) {
                     val (norm, dir) = resolve(path)
                     if (!dir.exists()) throw StorageRpcException("not_found", 404, "Not found: $norm")
                     if (!dir.isDirectory) throw StorageRpcException("bad_request", 400, "Not a folder")
+                    val rootCanon = rootCanonForVpath(norm)
+                        ?: throw StorageRpcException("not_found", 404, "Unknown storage root")
                     val children = (dir.listFiles() ?: emptyArray())
-                        .filter { (includeHidden || !it.name.startsWith(".")) && policy.isPathAllowed("$norm/${it.name}") }
+                        .filter {
+                            (includeHidden || !it.name.startsWith(".")) &&
+                                isWithinRoot(it, rootCanon) &&
+                                policy.isPathAllowed("$norm/${it.name}")
+                        }
                         .sortedWith(compareBy<File>({ !it.isDirectory }, { it.name.lowercase(Locale.ROOT) }))
                     val arr = JSONArray()
                     for (c in children) {
@@ -389,20 +478,31 @@ class StorageRpcHandler(private val context: Context) {
                         .put("length", readCount)
                         .put("total_size", total)
                         .put("eof", offset + readCount >= total)
-                        .put("data_b64", Base64.encodeToString(slice, Base64.NO_WRAP))
+                        .put("data_b64", Base64.getEncoder().encodeToString(slice))
                 }
             }
 
             "fs.write_chunk" -> {
                 val (norm, f) = resolve(params.getString("path"))
                 ensureWritable(norm)
+                if (f.exists() && f.isDirectory) {
+                    throw StorageRpcException("bad_request", 400, "Cannot write chunks to a directory")
+                }
                 val offset = params.optLong("offset", 0L)
                 if (offset < 0L) throw StorageRpcException("bad_request", 400, "Offset must be non-negative")
                 val truncate = params.optBoolean("truncate", false)
-                val bytes = Base64.decode(params.getString("data_b64"), Base64.DEFAULT)
+                val rawB64 = params.getString("data_b64")
+                val bytes = try {
+                    Base64.getMimeDecoder().decode(rawB64.trim())
+                } catch (_: IllegalArgumentException) {
+                    throw StorageRpcException("bad_request", 400, "Invalid base64 data")
+                }
+                if (bytes.size > 8 * 1024 * 1024) {
+                    throw StorageRpcException("bad_request", 400, "Chunk exceeds maximum size")
+                }
                 f.parentFile?.mkdirs()
-                if (truncate && f.exists()) f.delete()
                 RandomAccessFile(f, "rw").use { raf ->
+                    if (truncate) raf.setLength(0L)
                     raf.seek(offset)
                     raf.write(bytes)
                 }
@@ -420,6 +520,9 @@ class StorageRpcHandler(private val context: Context) {
             "fs.write_text" -> {
                 val (norm, f) = resolve(params.getString("path"))
                 ensureWritable(norm)
+                if (f.exists() && f.isDirectory) {
+                    throw StorageRpcException("bad_request", 400, "Cannot write text to a directory")
+                }
                 f.parentFile?.mkdirs()
                 f.writeText(params.getString("text"), Charsets.UTF_8)
                 entryJson(f, norm)
@@ -530,11 +633,12 @@ class StorageRpcHandler(private val context: Context) {
 
             "fs.search" -> {
                 val q = params.optString("query", "").trim().lowercase(Locale.ROOT)
-                val limit = params.optInt("limit", 80)
+                val limit = params.optInt("limit", 80).coerceIn(1, 500)
                 val results = JSONArray()
                 if (q.isNotEmpty()) {
                     for ((rid, rootDir) in roots()) {
-                        scanSearch(rootDir, rid, q, results, limit)
+                        val rootCanon = rootDir.canonicalFile
+                        scanSearch(rootCanon, rootCanon, rid, q, results, limit, HashSet())
                         if (results.length() >= limit) break
                     }
                 }
@@ -591,7 +695,7 @@ class StorageRpcHandler(private val context: Context) {
                 if (scaled !== bmp) bmp.recycle()
                 scaled.recycle()
                 JSONObject()
-                    .put("data_b64", Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP))
+                    .put("data_b64", Base64.getEncoder().encodeToString(out.toByteArray()))
                     .put("mime", "image/jpeg")
             }
 
@@ -604,13 +708,25 @@ class StorageRpcHandler(private val context: Context) {
         }
     }
 
-    private fun scanSearch(dir: File, vpath: String, query: String, out: JSONArray, limit: Int) {
+    private fun scanSearch(
+        dir: File,
+        rootCanon: File,
+        vpath: String,
+        query: String,
+        out: JSONArray,
+        limit: Int,
+        visitedDirs: MutableSet<String>
+    ) {
         if (out.length() >= limit) return
+        if (!isWithinRoot(dir, rootCanon)) return
+        val dirCanonPath = runCatching { dir.canonicalPath }.getOrNull() ?: return
+        if (!visitedDirs.add(dirCanonPath)) return
         val policy = currentPolicy()
         if (!policy.isPathAllowed(vpath) && !policy.isRootVisible(vpath.substringBefore('/'))) return
         val files = dir.listFiles() ?: return
         for (f in files) {
             if (f.name.startsWith(".")) continue
+            if (!isWithinRoot(f, rootCanon)) continue
             val childVp = "$vpath/${f.name}"
             if (!policy.isPathAllowed(childVp)) continue
             if (query in f.name.lowercase(Locale.ROOT)) {
@@ -618,7 +734,7 @@ class StorageRpcHandler(private val context: Context) {
                 if (out.length() >= limit) return
             }
             if (f.isDirectory) {
-                scanSearch(f, childVp, query, out, limit)
+                scanSearch(f, rootCanon, childVp, query, out, limit, visitedDirs)
             }
         }
     }

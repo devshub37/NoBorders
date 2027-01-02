@@ -15,6 +15,7 @@ struct LaunchOverlayView: View {
     @State private var progress: Double = 0.0
     @State private var isDismissing = false
     @State private var didComplete = false
+    @State private var dismissTask: Task<Void, Never>? = nil
 
     private static let warmAccent = Color(red: 198 / 255, green: 154 / 255, blue: 114 / 255)
     private static let isRunningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
@@ -77,23 +78,18 @@ struct LaunchOverlayView: View {
                         .clipped()
                 }
 
-                // Preloader Counter hairline (#50 / seq #48)
-                VStack(spacing: 7) {
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(Color.white.opacity(0.14))
-                            .frame(width: 156, height: 2)
+                // Minimal 2pt bronze hairline sweep (clean, no percentage readout)
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.14))
+                        .frame(width: 156, height: 2)
 
-                        Capsule()
-                            .fill(Self.warmAccent)
-                            .frame(width: 156, height: 2)
-                            .scaleEffect(x: max(0.02, progress), y: 1, anchor: .leading)
-                    }
-
-                    Text("\(Int((progress * 100).rounded()))%")
-                        .font(.caption2.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(Self.warmAccent.opacity(0.88))
+                    Capsule()
+                        .fill(Self.warmAccent)
+                        .frame(width: 156, height: 2)
+                        .scaleEffect(x: max(0.02, progress), y: 1, anchor: .leading)
                 }
+                .padding(.top, 4)
             }
             .padding(24)
         }
@@ -107,38 +103,42 @@ struct LaunchOverlayView: View {
         .accessibilityLabel("NoBorders launching")
         .accessibilityHint("Tap to dismiss")
         .accessibilityAddTraits(.isButton)
+        .onDisappear {
+            dismissTask?.cancel()
+            dismissTask = nil
+        }
         .task {
             if reduceMotion || Self.isRunningTests {
                 finishOnce()
                 return
             }
 
-            withAnimation(.easeOut(duration: 0.62)) {
+            withAnimation(.easeOut(duration: 1.50)) {
                 ringOneExpanded = true
             }
-            withAnimation(.easeOut(duration: 0.56).delay(0.12)) {
+            withAnimation(.easeOut(duration: 1.40).delay(0.32)) {
                 ringTwoExpanded = true
             }
-            withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.42)) {
+            withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.90)) {
                 textRevealed = true
             }
 
-            let steps = 10
+            let steps = 26
             for step in 1...steps {
-                try? await Task.sleep(nanoseconds: 48_000_000)
+                try? await Task.sleep(nanoseconds: 60_000_000)
                 if Task.isCancelled || didComplete { return }
-                withAnimation(.easeOut(duration: 0.08)) {
+                withAnimation(.easeOut(duration: 0.12)) {
                     progress = Double(step) / Double(steps)
                 }
             }
 
-            try? await Task.sleep(nanoseconds: 60_000_000)
+            try? await Task.sleep(nanoseconds: 180_000_000)
             if Task.isCancelled || didComplete { return }
 
-            withAnimation(.easeOut(duration: 0.16)) {
+            withAnimation(.easeOut(duration: 0.32)) {
                 isDismissing = true
             }
-            try? await Task.sleep(nanoseconds: 165_000_000)
+            try? await Task.sleep(nanoseconds: 330_000_000)
             if !Task.isCancelled {
                 finishOnce()
             }
@@ -154,8 +154,10 @@ struct LaunchOverlayView: View {
         withAnimation(.easeOut(duration: 0.14)) {
             isDismissing = true
         }
-        Task { @MainActor in
+        dismissTask?.cancel()
+        dismissTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 145_000_000)
+            guard !Task.isCancelled else { return }
             finishOnce()
         }
     }

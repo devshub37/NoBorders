@@ -55,7 +55,12 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showingFolderPicker) {
             FolderPicker { url in
-                try? manager.storageHandler.addSharedFolder(url: url)
+                do {
+                    try manager.storageHandler.addSharedFolder(url: url)
+                    manager.refreshPermissionStatuses()
+                } catch {
+                    actionError = error.localizedDescription
+                }
             }
         }
         .sheet(isPresented: $showingAccessSheet) {
@@ -91,7 +96,7 @@ struct ContentView: View {
                 manager.dismissUpdatePrompt(skipVersion: false)
                 openSideStoreOrAltStore()
             }
-            if let notesStr = manager.availableUpdate?.releaseNotesUrl, let notesUrl = URL(string: notesStr) {
+            if let notesUrl = ExternalURLValidator.safeHttpsURL(from: manager.availableUpdate?.releaseNotesUrl) {
                 Button("Open Release Page") {
                     manager.dismissUpdatePrompt(skipVersion: false)
                     openURL(notesUrl)

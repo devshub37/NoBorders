@@ -63,10 +63,12 @@ import com.noborders.app.ui.components.NbActionVariant
 import com.noborders.app.ui.components.NbBrown
 import com.noborders.app.ui.components.NbBrownLight
 import com.noborders.app.ui.components.NbBorder
+import com.noborders.app.ui.components.NbDanger
 import com.noborders.app.ui.components.NbInk
 import com.noborders.app.ui.components.NbIvory
 import com.noborders.app.ui.components.NbMuted
 import com.noborders.app.ui.components.NbObsidian
+import com.noborders.app.ui.components.NbOk
 import com.noborders.app.ui.components.NbWhite
 import com.noborders.app.ui.components.SettingsCard
 import com.noborders.app.ui.components.ViewOnlyBadge
@@ -93,7 +95,9 @@ fun ConnectTab(
     var relayUrl by remember { mutableStateOf("") }
     var macId by remember { mutableStateOf("") }
     var showManual by remember { mutableStateOf(false) }
+    var pairingInFlight by remember { mutableStateOf(false) }
     var pairMsg by remember { mutableStateOf("") }
+    var pairIsError by remember { mutableStateOf(false) }
 
     val animatorsEnabled = remember { ValueAnimator.areAnimatorsEnabled() }
     var entered by rememberSaveable {
@@ -319,23 +323,38 @@ fun ConnectTab(
                     )
                     Button(
                         onClick = {
+                            if (pairingInFlight || pin.trim().length < 6) return@Button
+                            pairingInFlight = true
+                            pairMsg = ""
+                            pairIsError = false
                             scope.launch {
-                                val r = manager.pairWithPin(
-                                    pin,
-                                    macUrl.ifBlank { null },
-                                    relayUrl.ifBlank { null },
-                                    macId.ifBlank { null }
-                                )
-                                pairMsg = r.fold(
-                                    onSuccess = { "Connected — storage now in Files app" },
-                                    onFailure = { it.message ?: "Failed" }
-                                )
+                                try {
+                                    val r = manager.pairWithPin(
+                                        pin,
+                                        macUrl.ifBlank { null },
+                                        relayUrl.ifBlank { null },
+                                        macId.ifBlank { null }
+                                    )
+                                    r.fold(
+                                        onSuccess = {
+                                            pairIsError = false
+                                            pairMsg = "Connected — storage now in Files app"
+                                        },
+                                        onFailure = {
+                                            pairIsError = true
+                                            pairMsg = it.message ?: "Pairing failed"
+                                        }
+                                    )
+                                } finally {
+                                    pairingInFlight = false
+                                }
                             }
                         },
+                        enabled = !pairingInFlight && pin.trim().length >= 6,
                         shape = RoundedCornerShape(9.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = NbObsidian, contentColor = NbWhite),
                         modifier = Modifier.height(52.dp)
-                    ) { Text("Connect") }
+                    ) { Text(if (pairingInFlight) "Pairing…" else "Connect") }
                 }
 
                 TextButton(
@@ -374,7 +393,11 @@ fun ConnectTab(
                 }
 
                 if (pairMsg.isNotEmpty()) {
-                    Text(pairMsg, color = NbMuted, fontSize = 13.sp)
+                    Text(
+                        pairMsg,
+                        color = if (pairIsError) NbDanger else NbOk,
+                        fontSize = 13.sp
+                    )
                 }
             }
         }

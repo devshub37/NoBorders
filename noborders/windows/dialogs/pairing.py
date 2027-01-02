@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import threading
 import tkinter as tk
 from tkinter import messagebox
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 from ...core.discovery import discover_lan_macs
 from ..controller import HubController
-from ..theme import THEME, make_scaler, resolve_fonts, styled_button
+from ..theme import THEME, make_scaler, resolve_fonts, restyle_button, styled_button
 
 
 def open_link_pc_dialog(
@@ -110,22 +111,65 @@ def open_link_pc_dialog(
     relay_peer_var = tk.StringVar(value=controller.settings.relay_url)
     mac_id_var = tk.StringVar(value="")
 
-    def scan_nearby() -> None:
-        my_id = state["snapshot"].get("mac_id")
-        found = [h for h in discover_lan_macs(timeout=0.9) if h.get("device_id") != my_id]
-        if not found:
-            show_toast("No other NoBorders Hubs found on LAN")
-            return
-        hub0 = found[0]
-        urls = hub0.get("lan_urls") or []
-        pick = next((u for u in urls if u.startswith("http://")), urls[0] if urls else "")
-        if not pick and hub0.get("responder_ip") and hub0.get("port"):
-            pick = f"http://{hub0['responder_ip']}:{hub0['port']}"
-        if pick:
-            url_var.set(pick)
-            show_toast(f"Found {hub0.get('device_name', 'Hub')}")
+    op_state: dict[str, bool] = {"scanning": False, "connecting": False}
+    scan_btn_ref: dict[str, Optional[tk.Button]] = {"btn": None}
+    connect_btn_ref: dict[str, Optional[tk.Button]] = {"btn": None}
 
-    styled_button(
+    def scan_nearby() -> None:
+        if op_state["scanning"]:
+            return
+        op_state["scanning"] = True
+        scan_btn = scan_btn_ref.get("btn")
+        if scan_btn is not None:
+            try:
+                restyle_button(scan_btn, text="Scanning…")
+                scan_btn.configure(state="disabled")
+            except tk.TclError:
+                pass
+        my_id = state["snapshot"].get("mac_id")
+
+        def _worker() -> None:
+            found: list[dict[str, Any]] = []
+            err_msg: Optional[str] = None
+            try:
+                found = [h for h in discover_lan_macs(timeout=0.9) if h.get("device_id") != my_id]
+            except Exception as exc:
+                err_msg = str(exc)
+
+            def _apply() -> None:
+                op_state["scanning"] = False
+                btn = scan_btn_ref.get("btn")
+                try:
+                    if not dlg.winfo_exists():
+                        return
+                    if btn is not None and btn.winfo_exists():
+                        restyle_button(btn, text="Scan Nearby")
+                        btn.configure(state="normal")
+                    if err_msg:
+                        show_toast(f"LAN scan failed: {err_msg}")
+                        return
+                    if not found:
+                        show_toast("No other NoBorders Hubs found on LAN")
+                        return
+                    hub0 = found[0]
+                    urls = hub0.get("lan_urls") or []
+                    pick = next((u for u in urls if u.startswith("http://")), urls[0] if urls else "")
+                    if not pick and hub0.get("responder_ip") and hub0.get("port"):
+                        pick = f"http://{hub0['responder_ip']}:{hub0['port']}"
+                    if pick:
+                        url_var.set(pick)
+                        show_toast(f"Found {hub0.get('device_name', 'Hub')}")
+                except tk.TclError:
+                    pass
+
+            try:
+                dlg.after(0, _apply)
+            except (tk.TclError, RuntimeError):
+                op_state["scanning"] = False
+
+        threading.Thread(target=_worker, name="noborders-lan-scan", daemon=True).start()
+
+    scan_btn = styled_button(
         url_row,
         text="Scan Nearby",
         command=scan_nearby,
@@ -136,9 +180,11 @@ def open_link_pc_dialog(
         padx=9,
         pady=3,
         scale=scale,
-    ).pack(side="right")
+    )
+    scan_btn_ref["btn"] = scan_btn
+    scan_btn.pack(side="right")
 
-    tk.Entry(
+    url_entry = tk.Entry(
         dlg,
         textvariable=url_var,
         font=mono_font,
@@ -148,7 +194,8 @@ def open_link_pc_dialog(
         highlightthickness=1,
         highlightbackground=THEME["border_strong"],
         highlightcolor=THEME["brown"],
-    ).pack(fill="x", padx=s(18), pady=(0, s(8)), ipady=s(4))
+    )
+    url_entry.pack(fill="x", padx=s(18), pady=(0, s(8)), ipady=s(4))
 
     tk.Label(
         dlg,
@@ -157,7 +204,7 @@ def open_link_pc_dialog(
         fg=THEME["ink"],
         bg=THEME["ivory"],
     ).pack(anchor="w", padx=s(18), pady=(2, s(4)))
-    tk.Entry(
+    pin_entry = tk.Entry(
         dlg,
         textvariable=pin_var,
         font=mono_font,
@@ -167,7 +214,8 @@ def open_link_pc_dialog(
         highlightthickness=1,
         highlightbackground=THEME["border_strong"],
         highlightcolor=THEME["brown"],
-    ).pack(fill="x", padx=s(18), pady=(0, s(8)), ipady=s(4))
+    )
+    pin_entry.pack(fill="x", padx=s(18), pady=(0, s(8)), ipady=s(4))
 
     tk.Label(
         dlg,
@@ -178,7 +226,7 @@ def open_link_pc_dialog(
     ).pack(anchor="w", padx=s(18), pady=(4, s(4)))
     relay_pair_row = tk.Frame(dlg, bg=THEME["ivory"])
     relay_pair_row.pack(fill="x", padx=s(18), pady=(0, s(12)))
-    tk.Entry(
+    relay_entry = tk.Entry(
         relay_pair_row,
         textvariable=relay_peer_var,
         font=mono_font,
@@ -188,8 +236,9 @@ def open_link_pc_dialog(
         highlightthickness=1,
         highlightbackground=THEME["border_strong"],
         highlightcolor=THEME["brown"],
-    ).pack(side="left", fill="x", expand=True, ipady=s(4))
-    tk.Entry(
+    )
+    relay_entry.pack(side="left", fill="x", expand=True, ipady=s(4))
+    mac_id_entry = tk.Entry(
         relay_pair_row,
         textvariable=mac_id_var,
         width=14,
@@ -200,39 +249,84 @@ def open_link_pc_dialog(
         highlightthickness=1,
         highlightbackground=THEME["border_strong"],
         highlightcolor=THEME["brown"],
-    ).pack(side="left", padx=(s(8), 0), ipady=s(4))
+    )
+    mac_id_entry.pack(side="left", padx=(s(8), 0), ipady=s(4))
 
     def do_connect() -> None:
+        if op_state["connecting"]:
+            return
         pin_clean = pin_var.get().replace(" ", "").strip()
         mac_u = url_var.get().strip() or None
         rel_u = relay_peer_var.get().strip() or None
         mid = mac_id_var.get().strip() or None
         if not pin_clean:
-            messagebox.showwarning("Link PC / Mac", "Enter the 6-digit pairing PIN.")
+            messagebox.showwarning("Link PC / Mac", "Enter the 6-digit pairing PIN.", parent=dlg)
             return
         if not mac_u and not (rel_u and mid):
             messagebox.showwarning(
                 "Link PC / Mac",
                 "Click Scan Nearby, enter Host URL, or enter Relay URL + Host ID.",
+                parent=dlg,
             )
             return
 
-        try:
-            saved = controller.pair_remote_hub(
-                mac_url=mac_u,
-                relay_url=rel_u,
-                mac_id=mid,
-                pin=pin_clean,
-            )
-            dlg.destroy()
-            refresh_ui_now()
-            show_toast(f"Linked to {saved.get('mac_name', 'Remote Hub')}")
-        except Exception as exc:
-            messagebox.showerror("Link PC / Mac", str(exc))
+        op_state["connecting"] = True
+        cbtn = connect_btn_ref.get("btn")
+        if cbtn is not None:
+            try:
+                restyle_button(cbtn, text="Connecting…")
+                cbtn.configure(state="disabled")
+            except tk.TclError:
+                pass
+
+        def _worker() -> None:
+            saved: Optional[dict[str, Any]] = None
+            err_msg: Optional[str] = None
+            try:
+                saved = controller.pair_remote_hub(
+                    mac_url=mac_u,
+                    relay_url=rel_u,
+                    mac_id=mid,
+                    pin=pin_clean,
+                )
+            except Exception as exc:
+                err_msg = str(exc)
+
+            def _apply() -> None:
+                op_state["connecting"] = False
+                try:
+                    if err_msg is not None:
+                        if dlg.winfo_exists():
+                            btn = connect_btn_ref.get("btn")
+                            if btn is not None and btn.winfo_exists():
+                                restyle_button(btn, text="Connect")
+                                btn.configure(state="normal")
+                            messagebox.showerror("Link PC / Mac", err_msg, parent=dlg)
+                        return
+                    if dlg.winfo_exists():
+                        dlg.destroy()
+                    refresh_ui_now()
+                    show_toast(f"Linked to {(saved or {}).get('mac_name', 'Remote Hub')}")
+                except tk.TclError:
+                    pass
+
+            try:
+                root.after(0, _apply)
+            except (tk.TclError, RuntimeError):
+                op_state["connecting"] = False
+
+        threading.Thread(target=_worker, name="noborders-link-hub", daemon=True).start()
+
+    def _on_submit_key(_event: Any = None) -> str:
+        do_connect()
+        return "break"
+
+    for entry in (url_entry, pin_entry, relay_entry, mac_id_entry):
+        entry.bind("<Return>", _on_submit_key)
 
     btns = tk.Frame(dlg, bg=THEME["ivory"])
     btns.pack(fill="x", padx=s(18), pady=(s(4), s(14)))
-    styled_button(
+    connect_btn = styled_button(
         btns,
         text="Connect",
         command=do_connect,
@@ -240,7 +334,9 @@ def open_link_pc_dialog(
         fg=THEME["white"],
         hover_bg=THEME["brown_hover"],
         scale=scale,
-    ).pack(side="right")
+    )
+    connect_btn_ref["btn"] = connect_btn
+    connect_btn.pack(side="right")
     styled_button(
         btns,
         text="Close",

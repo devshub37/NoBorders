@@ -87,6 +87,7 @@ struct NBMediaHudOverlay: View {
                         .font(.system(size: 13, weight: .semibold))
                 }
                 .buttonStyle(NBActionButtonStyle(variant: .subtleDark, compact: true))
+                .accessibilityLabel("Open media file")
                 .help("Open media file (⌘O)")
 
                 VStack(alignment: .leading, spacing: 1) {
@@ -137,6 +138,7 @@ struct NBMediaHudOverlay: View {
                     } label: {
                         Image(systemName: vm.alwaysOnTop ? "pin.fill" : "pin")
                     }
+                    .accessibilityLabel(vm.alwaysOnTop ? "Unpin player from top" : "Float player above other windows")
                     .help("Float player above other windows")
 
                     CompactActionButton(variant: vm.activeSheet == .stats ? .brown : .subtleDark, compact: true) {
@@ -144,6 +146,7 @@ struct NBMediaHudOverlay: View {
                     } label: {
                         Image(systemName: "info.circle")
                     }
+                    .accessibilityLabel("Media info and stats")
                     .help("Media info & stats (I)")
 
                     CompactActionButton(variant: vm.activeSheet == .options ? .brown : .subtleDark, compact: true) {
@@ -151,6 +154,7 @@ struct NBMediaHudOverlay: View {
                     } label: {
                         Image(systemName: "ellipsis.circle")
                     }
+                    .accessibilityLabel("Player options")
                     .help("Player options")
                 }
             }
@@ -186,6 +190,7 @@ struct NBMediaHudOverlay: View {
                                 .frame(minWidth: 56, alignment: .leading)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(vm.showRemaining ? "Remaining time" : "Total duration")
                         .help("Click to toggle remaining / total time")
                     }
 
@@ -209,6 +214,7 @@ struct NBMediaHudOverlay: View {
                                 .clipShape(Circle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(vm.isPlaying ? "Pause" : "Play")
                         .help("Play / Pause (Space)")
 
                         hudIconBtn("goforward.10", help: "Forward 10s (→)") { vm.seekRelative(deltaMs: 10_000) }
@@ -231,6 +237,7 @@ struct NBMediaHudOverlay: View {
                         } label: {
                             Image(systemName: "captions.bubble")
                         }
+                        .accessibilityLabel("Audio and subtitles")
                         .help("Audio & subtitles")
 
                         CompactActionButton(variant: .subtleDark, compact: true) {
@@ -238,6 +245,7 @@ struct NBMediaHudOverlay: View {
                         } label: {
                             Image(systemName: vm.isMuted || vm.volume == 0 ? "speaker.slash.fill" : (vm.volume < 0.5 ? "speaker.wave.1.fill" : "speaker.wave.2.fill"))
                         }
+                        .accessibilityLabel(vm.isMuted || vm.volume == 0 ? "Unmute" : "Mute")
                         .help("Mute (M)")
 
                         Slider(
@@ -249,6 +257,7 @@ struct NBMediaHudOverlay: View {
                         )
                         .tint(NBTheme.brownLight)
                         .frame(width: 74)
+                        .accessibilityLabel("Volume")
 
                         hudIconBtn("arrow.up.left.and.arrow.down.right", help: "Fullscreen (F)") { vm.toggleFullscreen() }
                     }
@@ -276,6 +285,7 @@ struct NBMediaHudOverlay: View {
         }
         .buttonStyle(.plain)
         .disabled(disabled)
+        .accessibilityLabel(help)
         .help(help)
     }
 
@@ -283,7 +293,7 @@ struct NBMediaHudOverlay: View {
         GeometryReader { geo in
             let w = max(1, geo.size.width)
             let progress = vm.durationMs > 0
-                ? (vm.isDraggingScrubber ? vm.scrubFraction : Double(vm.positionMs) / Double(vm.durationMs))
+                ? (vm.isScrubbing ? vm.scrubFraction : Double(vm.positionMs) / Double(vm.durationMs))
                 : 0
             let buf = vm.durationMs > 0 ? min(1, Double(vm.bufferedMs) / Double(vm.durationMs)) : 0
             let aFrac = vm.abRepeat.active && vm.abRepeat.startMs >= 0 && vm.durationMs > 0
@@ -325,8 +335,7 @@ struct NBMediaHudOverlay: View {
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
                         guard vm.durationMs > 0 else { return }
-                        if !vm.isDraggingScrubber {
-                            vm.isDraggingScrubber = true
+                        if !vm.isScrubbing {
                             vm.beginScrubbing()
                         }
                         let frac = max(0, min(1, value.location.x / w))
@@ -336,10 +345,10 @@ struct NBMediaHudOverlay: View {
                     .onEnded { value in
                         guard vm.durationMs > 0 else { return }
                         let frac = max(0, min(1, value.location.x / w))
-                        vm.isDraggingScrubber = false
                         vm.endScrubbing(targetMs: Int64(frac * Double(vm.durationMs)))
                     }
             )
+            .accessibilityLabel("Playback position")
         }
         .frame(height: 24)
     }
@@ -475,6 +484,7 @@ struct NBMediaOverlaySheetCard: View {
                 in: 0...200
             )
             .tint(NBTheme.brownLight)
+            .accessibilityLabel("Playback speed")
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 5), spacing: 6) {
                 ForEach(presets, id: \.self) { rate in
                     CompactActionButton(NBMediaPlayerCore.formatRateString(rate), variant: abs(vm.playbackRate - rate) < 0.02 ? .brown : .subtleDark, compact: true) {
@@ -726,6 +736,7 @@ struct NBMediaLibraryDrawer: View {
                 } label: {
                     Image(systemName: "xmark")
                 }
+                .accessibilityLabel("Close library drawer")
             }
 
             if !vm.queue.isEmpty {
@@ -761,18 +772,20 @@ struct NBMediaLibraryDrawer: View {
 
             Divider().overlay(NBTheme.border.opacity(0.2))
 
-            HStack(spacing: 6) {
-                CompactActionButton("Mac", variant: vm.librarySource == "mac" ? .brown : .subtleDark, compact: true) {
-                    vm.librarySource = "mac"
-                    vm.libraryPath = ""
-                    onReloadLibrary("")
-                }
-
-                ForEach(client.peers.filter { $0.connected }) { p in
-                    CompactActionButton(p.name, variant: vm.librarySource == "peer:\(p.peerId)" ? .brown : .subtleDark, compact: true) {
-                        vm.librarySource = "peer:\(p.peerId)"
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    CompactActionButton("Mac", variant: vm.librarySource == "mac" ? .brown : .subtleDark, compact: true) {
+                        vm.librarySource = "mac"
                         vm.libraryPath = ""
                         onReloadLibrary("")
+                    }
+
+                    ForEach(client.peers.filter { $0.connected }) { p in
+                        CompactActionButton(p.name, variant: vm.librarySource == "peer:\(p.peerId)" ? .brown : .subtleDark, compact: true) {
+                            vm.librarySource = "peer:\(p.peerId)"
+                            vm.libraryPath = ""
+                            onReloadLibrary("")
+                        }
                     }
                 }
             }

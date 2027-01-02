@@ -285,6 +285,7 @@ struct NoBordersMediaPlayerView: View {
                         .frame(width: 34, height: 34)
                         .background(NBiOSPlayerPalette.charcoal.opacity(0.82), in: Circle())
                 }
+                .accessibilityLabel("Close player")
 
                 VStack(alignment: .leading, spacing: 1) {
                     Text(vm.currentEntry.title)
@@ -314,9 +315,13 @@ struct NoBordersMediaPlayerView: View {
                     }
                 } else {
                     Button { vm.activeSheet = .queue } label: { hudIcon("list.bullet") }
+                        .accessibilityLabel("Playlist")
                     Button { vm.useSystemPlayer = true } label: { hudIcon("pip.enter") }
+                        .accessibilityLabel("Switch to system player")
                     Button { vm.activeSheet = .stats } label: { hudIcon("info.circle") }
+                        .accessibilityLabel("Media info")
                     Button { vm.activeSheet = .options } label: { hudIcon("ellipsis.circle") }
+                        .accessibilityLabel("Player options")
                 }
             }
             .padding(.horizontal, 14)
@@ -345,15 +350,19 @@ struct NoBordersMediaPlayerView: View {
                                 .foregroundStyle(.white.opacity(0.85))
                                 .frame(minWidth: 50, alignment: .leading)
                         }
+                        .accessibilityLabel(vm.showRemaining ? "Remaining time" : "Total duration")
                     }
 
                     HStack(spacing: 16) {
                         Button { vm.isLocked = true; vm.activeSheet = .none; vm.scheduleHudHide() } label: {
                             Image(systemName: "lock.fill").foregroundStyle(.white)
                         }
+                        .accessibilityLabel("Lock player controls")
                         Spacer()
                         Button { vm.playPrev() } label: { Image(systemName: "backward.end.fill").foregroundStyle(vm.currentIndex > 0 ? .white : .white.opacity(0.35)) }
+                            .accessibilityLabel("Previous track")
                         Button { vm.seekRelative(ms: -10_000) } label: { Image(systemName: "gobackward.10").font(.title3).foregroundStyle(.white) }
+                            .accessibilityLabel("Rewind 10 seconds")
                         Button { vm.togglePlay() } label: {
                             Image(systemName: vm.isPlaying ? "pause.fill" : "play.fill")
                                 .font(.title2.weight(.bold))
@@ -361,8 +370,11 @@ struct NoBordersMediaPlayerView: View {
                                 .frame(width: 52, height: 52)
                                 .background(NBiOSPlayerPalette.brown, in: Circle())
                         }
+                        .accessibilityLabel(vm.isPlaying ? "Pause" : "Play")
                         Button { vm.seekRelative(ms: 10_000) } label: { Image(systemName: "goforward.10").font(.title3).foregroundStyle(.white) }
+                            .accessibilityLabel("Forward 10 seconds")
                         Button { vm.playNext() } label: { Image(systemName: "forward.end.fill").foregroundStyle(vm.currentIndex + 1 < vm.queue.count ? .white : .white.opacity(0.35)) }
+                            .accessibilityLabel("Next track")
                         Spacer()
                         Button { vm.cycleAspect() } label: {
                             Text(vm.aspectMode.rawValue)
@@ -371,6 +383,7 @@ struct NoBordersMediaPlayerView: View {
                                 .background(vm.aspectMode == .fit ? NBiOSPlayerPalette.charcoal : NBiOSPlayerPalette.brown, in: Capsule())
                                 .foregroundStyle(.white)
                         }
+                        .accessibilityLabel("Aspect ratio \(vm.aspectMode.rawValue)")
                     }
 
                     HStack(spacing: 8) {

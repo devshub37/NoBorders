@@ -39,6 +39,7 @@ struct SettingsCard<Content: View>: View {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .stroke(Color.nbBorder, lineWidth: 1)
             )
+            .shadow(color: Color.nbObsidian.opacity(0.035), radius: 8, y: 2)
 
             if let footer, !footer.isEmpty {
                 Text(footer)

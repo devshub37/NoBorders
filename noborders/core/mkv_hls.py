@@ -837,11 +837,22 @@ def _unlace(payload: bytes, lacing: int) -> list[bytes]:
     return frames
 
 
+_MAX_DECOMPRESSED_FRAME_BYTES = 32 * 1024 * 1024
+
+
 def _decompress_frame(data: bytes, track: MkvTrack) -> bytes:
     if track.comp_algo == 3 and track.comp_settings:
         return track.comp_settings + data
     if track.comp_algo == 0:
-        return zlib.decompress(data)
+        decomp = zlib.decompressobj()
+        out = decomp.decompress(data, _MAX_DECOMPRESSED_FRAME_BYTES)
+        if decomp.unconsumed_tail:
+            raise UnsupportedMkvError("Compressed Matroska frame exceeds maximum allowed size")
+        rem = _MAX_DECOMPRESSED_FRAME_BYTES - len(out) + 1
+        tail = decomp.flush(rem)
+        if len(out) + len(tail) > _MAX_DECOMPRESSED_FRAME_BYTES:
+            raise UnsupportedMkvError("Compressed Matroska frame exceeds maximum allowed size")
+        return out + tail
     return data
 
 
@@ -937,17 +948,23 @@ def build_media_segment_m4s(index: MkvIndex, seg_idx: int, raw: bytes) -> bytes:
                 deltas = sorted(dts_ticks[i + 1] - dts_ticks[i] for i in range(len(dts_ticks) - 1) if dts_ticks[i + 1] > dts_ticks[i])
                 if deltas:
                     def_dur = deltas[len(deltas) // 2]
-            def_dur = max(1, def_dur)
+            def_dur = max(1, min(0xFFFFFFFF, def_dur))
+            base_dts = max(0, dts_ticks[0])
+            cur_dts = base_dts
             rows: list[tuple[int, int, int, int]] = []
             mdat_parts: list[bytes] = []
             for i, (_, kf, payload) in enumerate(vs):
-                dur = (dts_ticks[i + 1] - dts_ticks[i]) if (i + 1 < len(dts_ticks)) else def_dur
-                dur = max(1, dur)
-                cto = pts_ticks[i] - dts_ticks[i]
+                if i + 1 < len(dts_ticks):
+                    raw_dur = dts_ticks[i + 1] - cur_dts
+                    dur = max(1, min(0xFFFFFFFF, raw_dur))
+                else:
+                    dur = def_dur
+                cto = max(-0x80000000, min(0x7FFFFFFF, pts_ticks[i] - cur_dts))
                 sflags = 0x02000000 if kf else 0x01010000
                 rows.append((dur, len(payload), sflags, cto))
                 mdat_parts.append(payload)
-            trafs_info.append((vt.mp4_track_id, max(0, dts_ticks[0]), rows, b"".join(mdat_parts), True))
+                cur_dts += dur
+            trafs_info.append((vt.mp4_track_id, base_dts, rows, b"".join(mdat_parts), True))
 
     if index.audio_track:
         at = index.audio_track
@@ -956,6 +973,7 @@ def build_media_segment_m4s(index: MkvIndex, seg_idx: int, raw: bytes) -> bytes:
             ts = _audio_timescale(at)
             nominal = 1024 if at.mp4_codec == "mp4a" else 1152
             pts_ticks = [round(t_ns * ts / 1_000_000_000) for t_ns, _, _ in aus]
+            base_dts = max(0, pts_ticks[0])
             rows = []
             mdat_parts = []
             for i, (_, _, payload) in enumerate(aus):
@@ -964,9 +982,10 @@ def build_media_segment_m4s(index: MkvIndex, seg_idx: int, raw: bytes) -> bytes:
                     dur = nominal if abs(gap - nominal) <= max(24, nominal // 5) else max(1, gap)
                 else:
                     dur = nominal
+                dur = max(1, min(0xFFFFFFFF, dur))
                 rows.append((dur, len(payload), 0x02000000, 0))
                 mdat_parts.append(payload)
-            trafs_info.append((at.mp4_track_id, max(0, pts_ticks[0]), rows, b"".join(mdat_parts), False))
+            trafs_info.append((at.mp4_track_id, base_dts, rows, b"".join(mdat_parts), False))
 
     if not trafs_info:
         raise UnsupportedMkvError("Segment contained no decodable video/audio samples")
@@ -1029,6 +1048,7 @@ class MkvHlsCache:
         self._max_entries = max_entries
         self._indexes: OrderedDict[tuple[str, str, int, float], tuple[MkvIndex, bytes]] = OrderedDict()
         self._locks: dict[tuple[str, str, int, float], asyncio.Lock] = {}
+        self._lock_refs: dict[tuple[str, str, int, float], int] = {}
 
     async def get_or_build(
         self,
@@ -1041,16 +1061,27 @@ class MkvHlsCache:
             self._indexes.move_to_end(key)
             return hit
         lock = self._locks.setdefault(key, asyncio.Lock())
-        async with lock:
-            hit = self._indexes.get(key)
-            if hit is not None:
+        self._lock_refs[key] = self._lock_refs.get(key, 0) + 1
+        try:
+            async with lock:
+                hit = self._indexes.get(key)
+                if hit is not None:
+                    self._indexes.move_to_end(key)
+                    return hit
+                idx = await index_mkv(file_size, read_range)
+                init_mp4 = build_init_mp4(idx)
+                self._indexes[key] = (idx, init_mp4)
                 self._indexes.move_to_end(key)
-                return hit
-            idx = await index_mkv(file_size, read_range)
-            init_mp4 = build_init_mp4(idx)
-            self._indexes[key] = (idx, init_mp4)
-            self._indexes.move_to_end(key)
-            while len(self._indexes) > self._max_entries:
-                evicted_key, _ = self._indexes.popitem(last=False)
-                self._locks.pop(evicted_key, None)
-            return idx, init_mp4
+                while len(self._indexes) > self._max_entries:
+                    evicted_key, _ = self._indexes.popitem(last=False)
+                    if self._lock_refs.get(evicted_key, 0) <= 0:
+                        self._locks.pop(evicted_key, None)
+                return idx, init_mp4
+        finally:
+            rem = self._lock_refs.get(key, 1) - 1
+            if rem <= 0:
+                self._lock_refs.pop(key, None)
+                if key not in self._indexes and self._locks.get(key) is lock:
+                    self._locks.pop(key, None)
+            else:
+                self._lock_refs[key] = rem

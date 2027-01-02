@@ -3,9 +3,9 @@ package com.noborders.app.network
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
-import android.provider.Settings
 import android.util.Base64
 import com.noborders.app.crypto.CryptoManager
+import com.noborders.app.crypto.SecurePrefs
 import com.noborders.app.storage.StorageRpcHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -77,15 +77,19 @@ internal class PairingClient(
     private val keyPair: KeyPair,
     private val storageHandler: StorageRpcHandler,
     private val baseClient: OkHttpClient,
-    private val transferClient: OkHttpClient
+    private val transferClient: OkHttpClient,
+    private val securePrefs: SecurePrefs = SecurePrefs.open(context, "noborders_pairing")
 ) {
     companion object {
         private const val KEY_SAVED_HOSTS = "saved_hosts_json"
         private const val KEY_ACTIVE_MAC_ID = "active_mac_id"
         private const val KEY_DEVICE_ID = "device_id"
+        private const val KEY_INSTALL_HW_ID = "install_hw_id"
         private const val KEY_DEVICE_NAME = "custom_device_name"
         private const val KEY_RECENT_OPTIONS = "recent_options_json"
         private const val KEY_DID_PROMPT_PERMS = "did_prompt_initial_permissions_v1"
+        private const val KEY_AUTO_CLIPBOARD_SYNC = "auto_clipboard_sync"
+        private const val KEY_IS_PAIRED_FLAG = "is_paired_flag"
     }
 
     val hostLock = Any()
@@ -138,15 +142,20 @@ internal class PairingClient(
         prefs.edit().putBoolean(KEY_DID_PROMPT_PERMS, true).apply()
     }
 
+    fun isAutoClipboardSyncEnabled(): Boolean =
+        prefs.getBoolean(KEY_AUTO_CLIPBOARD_SYNC, true)
+
+    fun setAutoClipboardSyncEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_CLIPBOARD_SYNC, enabled).apply()
+        recordRecentOption("Auto Clipboard Sync")
+    }
+
     fun computeHardwareId(): String {
-        return try {
-            val aid = Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID).orEmpty().trim()
-            if (aid.isBlank() || aid == "9774d56d682e549c") return ""
-            val digest = MessageDigest.getInstance("SHA-256").digest("android:$aid".toByteArray(Charsets.UTF_8))
-            digest.take(16).joinToString("") { "%02x".format(it) }
-        } catch (_: Exception) {
-            ""
-        }
+        val existing = securePrefs.getString(KEY_INSTALL_HW_ID, null)?.trim()?.takeIf { it.isNotBlank() }
+        if (existing != null) return existing
+        val generated = UUID.randomUUID().toString().replace("-", "").lowercase(Locale.ROOT)
+        securePrefs.putString(KEY_INSTALL_HW_ID, generated)
+        return generated
     }
 
     fun getDeviceModel(): String {
@@ -178,7 +187,9 @@ internal class PairingClient(
         if (expected.isBlank()) return clientTemplate
 
         val trustManager = object : X509TrustManager {
-            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                throw CertificateException("Client certificate authentication is not supported")
+            }
 
             override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
                 val leaf = chain?.firstOrNull()
@@ -220,7 +231,7 @@ internal class PairingClient(
 
     fun pinnedWsClientForSha(shaRaw: String): OkHttpClient {
         val sha = normalizeCertSha256(shaRaw)
-        if (sha.isBlank()) return baseClient
+        if (sha.isBlank()) throw CertificateException("Missing TLS certificate pin")
         val cached = cachedPinnedWs
         if (cached != null && cached.first == sha) return cached.second
         return buildPinnedClient(sha, baseClient).also { cachedPinnedWs = sha to it }
@@ -247,7 +258,8 @@ internal class PairingClient(
                     tlsCertSha256 = h.tlsCertSha256.ifBlank { prev.tlsCertSha256 },
                     lanUrls = mergedUrls,
                     relayUrl = h.relayUrl.ifBlank { prev.relayUrl },
-                    sharedKeyB64 = h.sharedKeyB64 ?: prev.sharedKeyB64
+                    sharedKeyB64 = h.sharedKeyB64 ?: prev.sharedKeyB64,
+                    readonly = h.readonly || prev.readonly
                 )
             }
         }
@@ -313,23 +325,31 @@ internal class PairingClient(
         }
         val active = deduped.firstOrNull { it.macId == resolvedActive }
         storageHandler.setActiveHost(active?.macId)
+        securePrefs.putString(KEY_SAVED_HOSTS, serializeHosts(deduped))
         val ed = prefs.edit()
-            .putString(KEY_SAVED_HOSTS, serializeHosts(deduped))
+            .remove(KEY_SAVED_HOSTS)
+            .remove("auth_token")
+            .remove("shared_key_b64")
+            .putBoolean(KEY_IS_PAIRED_FLAG, active != null)
             .putString(KEY_ACTIVE_MAC_ID, resolvedActive)
         if (active != null) {
-            ed.putString("auth_token", active.authToken)
-                .putString("mac_id", active.macId)
+            securePrefs.putString("auth_token", active.authToken)
+            if (!active.sharedKeyB64.isNullOrBlank()) {
+                securePrefs.putString("shared_key_b64", active.sharedKeyB64)
+            } else {
+                securePrefs.remove("shared_key_b64")
+            }
+            ed.putString("mac_id", active.macId)
                 .putString("mac_name", active.macName)
-                .putString("shared_key_b64", active.sharedKeyB64)
                 .putString("tls_cert_sha256", active.tlsCertSha256)
                 .putString("lan_urls", JSONArray(active.lanUrls).toString())
                 .putString("relay_url", active.relayUrl)
                 .putBoolean("readonly", active.readonly)
         } else {
-            ed.remove("auth_token")
-                .remove("mac_id")
+            securePrefs.remove("auth_token")
+            securePrefs.remove("shared_key_b64")
+            ed.remove("mac_id")
                 .remove("mac_name")
-                .remove("shared_key_b64")
                 .remove("tls_cert_sha256")
                 .remove("lan_urls")
                 .remove("relay_url")
@@ -341,11 +361,11 @@ internal class PairingClient(
 
     private fun loadAndMigrateHosts() {
         synchronized(hostLock) {
-            val hosts = if (prefs.contains(KEY_SAVED_HOSTS)) {
-                runCatching { parseHosts(prefs.getString(KEY_SAVED_HOSTS, "[]") ?: "[]") }
+            val hosts = if (securePrefs.contains(KEY_SAVED_HOSTS)) {
+                runCatching { parseHosts(securePrefs.getString(KEY_SAVED_HOSTS, "[]") ?: "[]") }
                     .getOrDefault(emptyList())
             } else {
-                val legacyToken = prefs.getString("auth_token", null)?.trim()
+                val legacyToken = securePrefs.getString("auth_token", null)?.trim()
                 val legacyMacId = prefs.getString("mac_id", null)?.trim()
                 if (!legacyToken.isNullOrBlank() && !legacyMacId.isNullOrBlank()) {
                     val urls = mutableListOf<String>()
@@ -361,7 +381,7 @@ internal class PairingClient(
                             macId = legacyMacId,
                             macName = prefs.getString("mac_name", "Device")?.ifBlank { "Device" } ?: "Device",
                             authToken = legacyToken,
-                            sharedKeyB64 = prefs.getString("shared_key_b64", null)?.ifBlank { null },
+                            sharedKeyB64 = securePrefs.getString("shared_key_b64", null)?.ifBlank { null },
                             tlsCertSha256 = normalizeCertSha256(prefs.getString("tls_cert_sha256", "")),
                             lanUrls = urls,
                             relayUrl = prefs.getString("relay_url", "")?.trim()?.trimEnd('/') ?: "",
@@ -583,7 +603,11 @@ internal class PairingClient(
 
         for (base in orderedLanCandidates) {
             val endpoint = "$base/api/pair/complete"
-            val httpClient = if (base.startsWith("https://") && expectedSha.isNotBlank()) {
+            val httpClient = if (base.startsWith("https://", ignoreCase = true)) {
+                if (expectedSha.isBlank()) {
+                    lastConnError = CertificateException("Missing TLS certificate pin for HTTPS LAN endpoint")
+                    continue
+                }
                 pinnedWsClientForSha(expectedSha)
             } else {
                 baseClient

@@ -98,3 +98,107 @@ struct CanonicalAccessPolicy: Codable, Equatable {
         ]
     }
 }
+
+enum HubDiagnosticsRedactor {
+    private static func isSensitiveKey(_ key: String) -> Bool {
+        let lower = key.lowercased()
+        return lower.contains("token")
+            || lower.contains("shared_key")
+            || lower.contains("secret")
+            || lower.contains("priv")
+            || lower == "pin"
+    }
+
+    static func redact(_ value: Any) -> Any {
+        if let dict = value as? [String: Any] {
+            var out: [String: Any] = [:]
+            for (k, v) in dict {
+                if isSensitiveKey(k) {
+                    out[k] = "<redacted>"
+                } else {
+                    out[k] = redact(v)
+                }
+            }
+            return out
+        }
+        if let arr = value as? [Any] {
+            return arr.map { redact($0) }
+        }
+        return value
+    }
+}
+
+enum NoBordersLimits {
+    static let maxClipboardTextChars = 2_000_000
+    static let maxClipboardImageBytes = 1_500_000
+    static let maxReadTextBytes = 5 * 1024 * 1024
+    static let minThumbnailMaxSize = 32
+    static let maxThumbnailMaxSize = 1024
+}
+
+enum ExternalURLValidator {
+    static func safeHttpsURL(from raw: String?) -> URL? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              let url = URL(string: trimmed),
+              url.scheme?.lowercased() == "https",
+              let host = url.host,
+              !host.isEmpty else {
+            return nil
+        }
+        return url
+    }
+}
+
+struct RemoteFileEntry: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let path: String
+    let isDir: Bool
+    let size: Int64
+    let mime: String
+    let hasThumb: Bool
+    let editable: Bool
+    let readonly: Bool
+    let isRoot: Bool
+
+    init(
+        name: String,
+        path: String,
+        isDir: Bool,
+        size: Int64,
+        mime: String,
+        hasThumb: Bool,
+        editable: Bool,
+        readonly: Bool,
+        isRoot: Bool
+    ) {
+        self.id = path.isEmpty ? name : path
+        self.name = name
+        self.path = path
+        self.isDir = isDir
+        self.size = size
+        self.mime = mime
+        self.hasThumb = hasThumb
+        self.editable = editable
+        self.readonly = readonly
+        self.isRoot = isRoot
+    }
+
+    init?(dict: [String: Any]) {
+        let path = (dict["path"] as? String) ?? ""
+        let name = (dict["name"] as? String) ?? ""
+        guard !path.isEmpty || !name.isEmpty else { return nil }
+        self.init(
+            name: name,
+            path: path,
+            isDir: (dict["is_dir"] as? Bool) ?? false,
+            size: (dict["size"] as? NSNumber)?.int64Value ?? 0,
+            mime: (dict["mime"] as? String) ?? "",
+            hasThumb: (dict["has_thumb"] as? Bool) ?? false,
+            editable: (dict["editable"] as? Bool) ?? false,
+            readonly: (dict["readonly"] as? Bool) ?? false,
+            isRoot: (dict["is_root"] as? Bool) ?? false
+        )
+    }
+}

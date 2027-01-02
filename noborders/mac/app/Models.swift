@@ -281,3 +281,28 @@ struct PairingInfo: Equatable {
     let qrRelayUrl: String?
     let qrUrl: String?
 }
+
+struct ClipboardHistoryItem: Identifiable, Equatable {
+    let id: String
+    let kind: String
+    let text: String
+    let sourceName: String
+    let createdAt: TimeInterval
+    let imageB64: String?
+
+    var formattedTime: String {
+        guard createdAt > 0 else { return "" }
+        let dt = Date(timeIntervalSince1970: createdAt)
+        let fmt = DateFormatter()
+        fmt.timeStyle = .short
+        fmt.dateStyle = .none
+        return fmt.string(from: dt)
+    }
+}
+
+struct DiscoveredHubInfo: Identifiable, Equatable {
+    var id: String { deviceId.isEmpty ? url : deviceId }
+    let deviceId: String
+    let deviceName: String
+    let url: String
+}

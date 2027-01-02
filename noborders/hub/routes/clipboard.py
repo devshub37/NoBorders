@@ -9,12 +9,12 @@ from typing import TYPE_CHECKING
 
 from aiohttp import web
 
+from ..clipboard import MAX_CLIPBOARD_IMAGE_BYTES, MAX_CLIPBOARD_TEXT_CHARS
+
 if TYPE_CHECKING:
     from ..server import MacHubServer
 
 MAX_CLIPBOARD_BODY_BYTES = 2_500_000
-MAX_CLIPBOARD_TEXT_CHARS = 2_000_000
-MAX_CLIPBOARD_IMAGE_BYTES = 1_500_000
 
 
 def register_clipboard_routes(app: web.Application, hub: "MacHubServer") -> None:
@@ -101,7 +101,12 @@ def register_clipboard_routes(app: web.Application, hub: "MacHubServer") -> None
                 {"error": "forbidden", "message": "Only the host device can modify clipboard settings"},
                 status=403,
             )
-        body = await request.json()
+        try:
+            body = await request.json() if request.can_read_body else {}
+        except Exception:
+            return web.json_response({"error": "invalid_json", "message": "Invalid JSON body"}, status=400)
+        if not isinstance(body, dict):
+            return web.json_response({"error": "invalid_json", "message": "JSON object required"}, status=400)
         if "auto_sync" in body:
             hub.clipboard.auto_sync = bool(body["auto_sync"])
         return web.json_response({"auto_sync": hub.clipboard.auto_sync})

@@ -9,7 +9,7 @@ if (-not (Test-Path ".venv\Scripts\python.exe")) {
 
 if ($args -contains "--cli") {
     $rest = $args | Where-Object { $_ -ne "--cli" }
-    & ".\.venv\Scripts\python.exe" -m noborders.mac.cli --open @rest
+    & ".\.venv\Scripts\python.exe" -m noborders.hub.cli --open @rest
 } else {
     Start-Process -FilePath ".\.venv\Scripts\pythonw.exe" -ArgumentList @("-m", "noborders.windows.app") + $args -WindowStyle Hidden
 }

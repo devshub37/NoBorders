@@ -371,9 +371,13 @@ async def test_setup_tarball_and_termux_script_contract(tmp_path: Path):
                 names = set(tf.getnames())
                 if (hub_server.PROJECT_ROOT / "pyproject.toml").is_file():
                     assert "pyproject.toml" in names
-                assert "noborders/hub/server.py" in names
-                assert "noborders/hub/routes/access.py" in names
+                assert "noborders/__init__.py" in names
+                assert "noborders/core/storage.py" in names
+                assert "noborders/core/config.py" in names
                 assert "noborders/phone/agent.py" in names
+                assert "noborders/hub/server.py" not in names
+                assert "noborders/hub/routes/access.py" not in names
+                assert "noborders/relay/relay_server.py" not in names
                 assert not any(
                     n.endswith(".apk")
                     or n.startswith("noborders/mac/app/")

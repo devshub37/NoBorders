@@ -1,21 +1,14 @@
 <!doctype html>
 <html lang="en" data-launch-state="animating">
 <head>
-  <script>
-    (function () {
-      window.__nbLaunchStart = (window.performance && window.performance.now) ? window.performance.now() : Date.now();
-      var rm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-      var sy = window.scrollY || window.pageYOffset || 0;
-      if (rm || sy > 2 || (window.location && window.location.hash && window.location.hash.length > 1)) {
-        document.documentElement.setAttribute('data-launch-state', 'complete');
-      }
-    })();
-  </script>
+  <script src="launch-init.js"></script>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#141923" />
   <title>NoBorders — Your Phone in Finder &amp; Explorer. Your Computer in Your Pocket.</title>
   <meta name="description" content="Browse your phone like an external drive on Mac or Windows, copy-paste text and photos across Android and iPhone, and stream videos straight over Wi-Fi." />
+  <link rel="canonical" href="https://noborders-beta.vercel.app/" />
+  <meta property="og:url" content="https://noborders-beta.vercel.app/" />
   <meta property="og:title" content="NoBorders — Break the Border Between Your Devices" />
   <meta property="og:description" content="Connect macOS, Windows, Android, and iPhone wirelessly with zero cables and zero cloud limits." />
   <meta property="og:image" content="https://noborders-beta.vercel.app/assets/noborders-tutorial-poster.jpg" />
@@ -27,7 +20,13 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700;900&family=Cormorant+Garamond:ital,wght@1,300;1,400;1,500&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="css/tokens.css" />
+  <link rel="stylesheet" href="css/layout.css" />
+  <link rel="stylesheet" href="css/animations.css" />
+  <link rel="stylesheet" href="css/sections/hero-border.css" />
+  <link rel="stylesheet" href="css/sections/gate-demo.css" />
+  <link rel="stylesheet" href="css/sections/how-speed-features.css" />
+  <link rel="stylesheet" href="css/sections/downloads-guide-faq-footer.css" />
 </head>
 <body>
   <a class="skip-link" href="#hero-stage">Skip to content</a>
@@ -81,9 +80,9 @@
   </header>
 
   <!-- Full-Screen Pastel Pink Menu Drawer -->
-  <div class="menu-drawer" id="menuDrawer" aria-hidden="true">
+  <div class="menu-drawer" id="menuDrawer" role="dialog" aria-modal="true" aria-label="Site navigation" aria-hidden="true">
     <div class="menu-drawer-top">
-      <div class="drawer-brand">NOBORDERS · <span data-nb-version data-nb-version-prefix="v">v0.6.7</span></div>
+      <div class="drawer-brand">NOBORDERS · <span data-nb-version data-nb-version-prefix="v">v0.6.8</span></div>
       <button type="button" class="pill-btn pill-lime menu-close" id="menuCloseBtn">
         <span>CLOSE</span>
         <span aria-hidden="true">×</span>
@@ -159,7 +158,7 @@
         <p class="drawer-tagline">Your phone in Finder or Explorer. Your Mac or Windows PC in your pocket. Zero cables, zero cloud limits.</p>
 
         <div class="drawer-sub-links">
-          <a href="https://github.com/devshub37/NoBorders/releases/latest" target="_blank" rel="noopener noreferrer">Latest Release (<span data-nb-version data-nb-version-prefix="v">v0.6.7</span>)</a>
+          <a href="https://github.com/devshub37/NoBorders/releases/latest" target="_blank" rel="noopener noreferrer">Latest Release (<span data-nb-version data-nb-version-prefix="v">v0.6.8</span>)</a>
           <a href="https://github.com/devshub37/NoBorders" target="_blank" rel="noopener noreferrer">GitHub Repository</a>
           <a href="#how-to-use" data-drawer-link>Quick Setup</a>
           <a href="#install-guide" data-drawer-link>Safety &amp; Install Guide</a>
@@ -311,7 +310,7 @@
             <span class="chrome-label cl-tl">4-QUADRANT PARTITION</span>
             <span class="chrome-label cl-tr">METAL FENCE BARRIER</span>
             <span class="chrome-label cl-bl">SCROLL TO BREAK FENCE</span>
-            <span class="chrome-label cl-br">NO BORDERS · <span data-nb-version data-nb-version-prefix="V" data-nb-version-upper="1">V0.6.7</span></span>
+            <span class="chrome-label cl-br">NO BORDERS · <span data-nb-version data-nb-version-prefix="V" data-nb-version-upper="1">V0.6.8</span></span>
           </div>
 
           <!-- Compact Left-Aligned Editorial Intro Copy (clean bare typography, no AI blur box) -->
@@ -811,10 +810,10 @@
           <h2 class="wheel-heading">Four steps to connect.</h2>
 
           <div class="wheel-controls" role="tablist" aria-label="Setup steps">
-            <button type="button" class="wheel-tab is-active" data-step-target="0" role="tab" aria-selected="true">01 · Open</button>
-            <button type="button" class="wheel-tab" data-step-target="1" role="tab" aria-selected="false">02 · Scan</button>
-            <button type="button" class="wheel-tab" data-step-target="2" role="tab" aria-selected="false">03 · Browse</button>
-            <button type="button" class="wheel-tab" data-step-target="3" role="tab" aria-selected="false">04 · Sync</button>
+            <button type="button" class="wheel-tab is-active" id="wheel-tab-0" data-step-target="0" role="tab" aria-selected="true" aria-controls="wheel-panel-0">01 · Open</button>
+            <button type="button" class="wheel-tab" id="wheel-tab-1" data-step-target="1" role="tab" aria-selected="false" aria-controls="wheel-panel-1">02 · Scan</button>
+            <button type="button" class="wheel-tab" id="wheel-tab-2" data-step-target="2" role="tab" aria-selected="false" aria-controls="wheel-panel-2">03 · Browse</button>
+            <button type="button" class="wheel-tab" id="wheel-tab-3" data-step-target="3" role="tab" aria-selected="false" aria-controls="wheel-panel-3">04 · Sync</button>
           </div>
         </div>
 
@@ -834,7 +833,7 @@
           <div class="wheel-hub" id="wheelHub">
 
             <!-- CARD 01: OPEN ON COMPUTER -->
-            <article class="wheel-card" style="--i: 0; --card-accent: #7EB5D6;" data-step-index="0">
+            <article class="wheel-card" id="wheel-panel-0" role="tabpanel" aria-labelledby="wheel-tab-0" style="--i: 0; --card-accent: #7EB5D6;" data-step-index="0">
               <div class="wheel-card-top" style="background: #7EB5D6;">
                 <span class="wheel-step-tag">STEP</span>
                 <div class="wheel-num-pair" aria-hidden="true">
@@ -863,7 +862,7 @@
             </article>
 
             <!-- CARD 02: SCAN QR OR ENTER PIN -->
-            <article class="wheel-card" style="--i: 1; --card-accent: #F2BD78;" data-step-index="1">
+            <article class="wheel-card" id="wheel-panel-1" role="tabpanel" aria-labelledby="wheel-tab-1" style="--i: 1; --card-accent: #F2BD78;" data-step-index="1">
               <div class="wheel-card-top" style="background: #F2BD78;">
                 <span class="wheel-step-tag">STEP</span>
                 <div class="wheel-num-pair" aria-hidden="true">
@@ -892,7 +891,7 @@
             </article>
 
             <!-- CARD 03: BROWSE IN FINDER & EXPLORER -->
-            <article class="wheel-card" style="--i: 2; --card-accent: #89B886;" data-step-index="2">
+            <article class="wheel-card" id="wheel-panel-2" role="tabpanel" aria-labelledby="wheel-tab-2" style="--i: 2; --card-accent: #89B886;" data-step-index="2">
               <div class="wheel-card-top" style="background: #89B886;">
                 <span class="wheel-step-tag">STEP</span>
                 <div class="wheel-num-pair" aria-hidden="true">
@@ -935,7 +934,7 @@
             </article>
 
             <!-- CARD 04: SYNC CLIPBOARD & STREAM ANYWHERE -->
-            <article class="wheel-card" style="--i: 3; --card-accent: #EC5D4F;" data-step-index="3">
+            <article class="wheel-card" id="wheel-panel-3" role="tabpanel" aria-labelledby="wheel-tab-3" style="--i: 3; --card-accent: #EC5D4F;" data-step-index="3">
               <div class="wheel-card-top" style="background: #EC5D4F;">
                 <span class="wheel-step-tag">STEP</span>
                 <div class="wheel-num-pair" aria-hidden="true">
@@ -1153,10 +1152,10 @@
                   <path d="M58 158 Q128 210 198 158" fill="none" stroke="#132238" stroke-width="14" stroke-linecap="round" />
                 </svg>
               </div>
-              <span class="dl-file-tag">.zip · 25.6 MB</span>
+              <span class="dl-file-tag" data-nb-asset="macos" data-nb-ext=".zip">.zip · 25.6 MB</span>
             </div>
             <h3>MACOS APP</h3>
-            <div class="dl-version"><span data-nb-version data-nb-version-prefix="v">v0.6.7</span> · macOS 13+</div>
+            <div class="dl-version"><span data-nb-version data-nb-version-prefix="v">v0.6.8</span> · macOS 13+</div>
             <ul class="dl-list">
               <li>Auto-mounts inside Finder</li>
               <li>Media Player &amp; Quick Guide</li>
@@ -1184,10 +1183,10 @@
                   </g>
                 </svg>
               </div>
-              <span class="dl-file-tag">.zip · 32.4 MB</span>
+              <span class="dl-file-tag" data-nb-asset="windows" data-nb-ext=".zip">.zip · 32.4 MB</span>
             </div>
             <h3>WINDOWS APP</h3>
-            <div class="dl-version"><span data-nb-version data-nb-version-prefix="v">v0.6.7</span> · Win 10 / 11</div>
+            <div class="dl-version"><span data-nb-version data-nb-version-prefix="v">v0.6.8</span> · Win 10 / 11</div>
             <ul class="dl-list">
               <li>Phone drive in File Explorer</li>
               <li>Media Player &amp; Quick Guide</li>
@@ -1216,10 +1215,10 @@
                   </g>
                 </svg>
               </div>
-              <span class="dl-file-tag">.apk · 94.2 MB</span>
+              <span class="dl-file-tag" data-nb-asset="android" data-nb-ext=".apk">.apk · 94.2 MB</span>
             </div>
             <h3>ANDROID APP</h3>
-            <div class="dl-version"><span data-nb-version data-nb-version-prefix="v">v0.6.7</span> · Android 8+</div>
+            <div class="dl-version"><span data-nb-version data-nb-version-prefix="v">v0.6.8</span> · Android 8+</div>
             <ul class="dl-list">
               <li>QR scan, PIN &amp; Quick Guide</li>
               <li>Runs locked in background</li>
@@ -1244,10 +1243,10 @@
                   </g>
                 </svg>
               </div>
-              <span class="dl-file-tag">.ipa · Safari</span>
+              <span class="dl-file-tag" data-nb-asset="ios" data-nb-ext=".ipa">.ipa · Safari</span>
             </div>
             <h3>IPHONE &amp; IPAD</h3>
-            <div class="dl-version"><span data-nb-version data-nb-version-prefix="v">v0.6.7</span> · 974 KB / Safari</div>
+            <div class="dl-version"><span data-nb-version data-nb-version-prefix="v">v0.6.8</span> · <span data-nb-asset-size="ios">974 KB</span> / Safari</div>
             <ul class="dl-list">
               <li>Instant Safari mode via Camera</li>
               <li>Media Player &amp; Quick Guide</li>
@@ -1268,19 +1267,19 @@
               <h3>Install &amp; pass system prompts</h3>
             </div>
             <div class="install-tabs" role="tablist" aria-label="Platform installation guides">
-              <button type="button" class="install-tab is-active" data-guide="mac" role="tab" aria-selected="true">
+              <button type="button" class="install-tab is-active" id="tab-guide-mac" data-guide="mac" role="tab" aria-selected="true" aria-controls="panel-guide-mac">
                 <img src="assets/icons/apple.svg" alt="" width="14" height="17" class="tab-ic" />
                 <span>macOS</span>
               </button>
-              <button type="button" class="install-tab" data-guide="windows" role="tab" aria-selected="false">
+              <button type="button" class="install-tab" id="tab-guide-windows" data-guide="windows" role="tab" aria-selected="false" aria-controls="panel-guide-windows">
                 <img src="assets/icons/microsoft-windows-icon.svg" alt="" width="15" height="15" />
                 <span>Windows</span>
               </button>
-              <button type="button" class="install-tab" data-guide="android" role="tab" aria-selected="false">
+              <button type="button" class="install-tab" id="tab-guide-android" data-guide="android" role="tab" aria-selected="false" aria-controls="panel-guide-android">
                 <img src="assets/icons/android-icon.svg" alt="" width="20" height="12" />
                 <span>Android</span>
               </button>
-              <button type="button" class="install-tab" data-guide="ios" role="tab" aria-selected="false">
+              <button type="button" class="install-tab" id="tab-guide-ios" data-guide="ios" role="tab" aria-selected="false" aria-controls="panel-guide-ios">
                 <img src="assets/icons/apple.svg" alt="" width="14" height="17" class="tab-ic" />
                 <span>iPhone &amp; iPad</span>
               </button>
@@ -1289,7 +1288,7 @@
 
           <div class="install-panels">
             <!-- macOS Guide -->
-            <div class="install-panel is-active" data-guide-panel="mac">
+            <div class="install-panel is-active" id="panel-guide-mac" data-guide-panel="mac" role="tabpanel" aria-labelledby="tab-guide-mac">
               <ol class="install-steps">
                 <li><strong>Download &amp; unzip:</strong> Click <em>Download .zip</em> and double-click <code>NoBorders-macOS.zip</code> to extract <strong>NoBorders.app</strong>.</li>
                 <li><strong>Drag to Applications:</strong> Move <strong>NoBorders.app</strong> into your <strong>Applications</strong> folder.</li>
@@ -1303,7 +1302,7 @@
             </div>
 
             <!-- Windows Guide -->
-            <div class="install-panel" data-guide-panel="windows" hidden>
+            <div class="install-panel" id="panel-guide-windows" data-guide-panel="windows" role="tabpanel" aria-labelledby="tab-guide-windows" hidden>
               <ol class="install-steps">
                 <li><strong>Download &amp; extract:</strong> Right-click <code>NoBorders-Windows.zip</code> and choose <strong>Extract All…</strong>.</li>
                 <li><strong>Run the app:</strong> Open the extracted folder and launch <strong>NoBorders.exe</strong>.</li>
@@ -1317,7 +1316,7 @@
             </div>
 
             <!-- Android Guide -->
-            <div class="install-panel" data-guide-panel="android" hidden>
+            <div class="install-panel" id="panel-guide-android" data-guide-panel="android" role="tabpanel" aria-labelledby="tab-guide-android" hidden>
               <ol class="install-steps">
                 <li><strong>Download APK:</strong> Tap <em>Download .apk</em> in your phone’s browser to save <code>NoBorders.apk</code>.</li>
                 <li><strong>Allow browser install:</strong> Open the APK and enable <em>“Allow from this source”</em> in <strong>Settings</strong>.</li>
@@ -1331,7 +1330,7 @@
             </div>
 
             <!-- iOS Guide -->
-            <div class="install-panel" data-guide-panel="ios" hidden>
+            <div class="install-panel" id="panel-guide-ios" data-guide-panel="ios" role="tabpanel" aria-labelledby="tab-guide-ios" hidden>
               <ol class="install-steps">
                 <li><strong>Zero-install Safari:</strong> Scan the QR code with iPhone <strong>Camera</strong> to open NoBorders immediately.</li>
                 <li><strong>Optional native app:</strong> Install <code>NoBorders-iOS-Unsigned.ipa</code> via <strong>AltStore</strong> or <strong>Sideloadly</strong>.</li>

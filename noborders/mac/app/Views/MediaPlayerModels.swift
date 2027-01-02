@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import Combine
 import CoreMedia
+import CryptoKit
 import Foundation
 import UniformTypeIdentifiers
 
@@ -97,11 +98,31 @@ enum NBMediaPlayerCore {
 
     static func computeDelayStepUs(currentDelayUs: Int64, deltaUs: Int64) -> Int64 {
         guard deltaUs != 0 else { return currentDelayUs }
-        let rem = currentDelayUs % deltaUs
-        if rem != 0 {
-            return currentDelayUs + (deltaUs - rem)
+        if deltaUs == -1 {
+            let res = currentDelayUs.addingReportingOverflow(-1)
+            return res.overflow ? Int64.min : res.partialValue
         }
-        return currentDelayUs + deltaUs
+        let rem = currentDelayUs % deltaUs
+        let step: Int64
+        if rem == 0 {
+            step = deltaUs
+        } else if (rem > 0) == (deltaUs > 0) {
+            step = deltaUs - rem
+        } else {
+            let res = currentDelayUs.subtractingReportingOverflow(rem)
+            return res.overflow ? (currentDelayUs < 0 ? Int64.min : Int64.max) : res.partialValue
+        }
+        let res = currentDelayUs.addingReportingOverflow(step)
+        if res.overflow {
+            return step < 0 ? Int64.min : Int64.max
+        }
+        return res.partialValue
+    }
+
+    static func resumeKey(for keySource: String) -> String {
+        let digest = SHA256.hash(data: Data(keySource.utf8))
+        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        return "nb.player.resume." + hex
     }
 
     static func shouldResumeFromPosition(savedMs: Int64, durationMs: Int64) -> Bool {
@@ -431,7 +452,7 @@ final class NBMediaPlayerViewModel: ObservableObject {
 
     // UI state (stored in ObservableObject to avoid @State macro plugin dependency on CommandLineTools)
     @Published var scrubFraction: Double = 0
-    @Published var isDraggingScrubber: Bool = false
+    @Published var isScrubbing: Bool = false
     @Published var isDropTarget: Bool = false
     @Published var librarySource: String = "mac"
     @Published var libraryPath: String = ""
@@ -445,6 +466,7 @@ final class NBMediaPlayerViewModel: ObservableObject {
     let player = AVPlayer()
     weak var window: NSWindow?
     weak var hubClient: NoBordersHubClient?
+    var onOpenFileRequested: (() -> Void)?
     var keyMonitor: Any?
     var mouseMonitor: Any?
     private var audibleGroup: AVMediaSelectionGroup?
@@ -456,8 +478,9 @@ final class NBMediaPlayerViewModel: ObservableObject {
     private var bannerHideTask: Task<Void, Never>?
     private var sleepTimerTask: Task<Void, Never>?
     private var playbackPrepTask: Task<Void, Never>?
+    private var metadataLoadTask: Task<Void, Never>?
+    private var loadGeneration: UInt64 = 0
     private var lastSavedPosSec: Int64 = -1
-    private var isScrubbing: Bool = false
     private var usedFallbackURL: Bool = false
     private var didRefreshTokenForCurrentItem: Bool = false
 
@@ -525,11 +548,96 @@ final class NBMediaPlayerViewModel: ObservableObject {
     }
 
     deinit {
+        playbackPrepTask?.cancel()
+        metadataLoadTask?.cancel()
+        hudHideTask?.cancel()
+        bannerHideTask?.cancel()
+        sleepTimerTask?.cancel()
+        itemStatusCancellable?.cancel()
         if let obs = timeObserver {
             player.removeTimeObserver(obs)
         }
         if let endObserver {
             NotificationCenter.default.removeObserver(endObserver)
+        }
+        if let km = keyMonitor {
+            NSEvent.removeMonitor(km)
+        }
+        if let mm = mouseMonitor {
+            NSEvent.removeMonitor(mm)
+        }
+    }
+
+    func installEventMonitors(onOpenFile: (() -> Void)? = nil) {
+        if let onOpenFile {
+            onOpenFileRequested = onOpenFile
+        }
+        removeEventMonitors()
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, let playerWin = self.window, event.window === playerWin else { return event }
+            if let responder = playerWin.firstResponder, responder is NSTextView {
+                return event
+            }
+            let mods = event.modifierFlags.intersection([.command, .control, .option])
+            if mods == .command && event.charactersIgnoringModifiers?.lowercased() == "o" {
+                self.onOpenFileRequested?()
+                return nil
+            }
+            if !mods.isEmpty {
+                return event
+            }
+            let shift = event.modifierFlags.contains(.shift)
+            switch event.keyCode {
+            case 49: // Space
+                if !self.isLocked { self.togglePlayPause() }
+                return nil
+            case 123: // Left arrow
+                if !self.isLocked { self.seekRelative(deltaMs: shift ? -30_000 : -10_000) }
+                return nil
+            case 124: // Right arrow
+                if !self.isLocked { self.seekRelative(deltaMs: shift ? 30_000 : 10_000) }
+                return nil
+            case 126: // Up arrow
+                if !self.isLocked { self.adjustVolume(delta: 0.05) }
+                return nil
+            case 125: // Down arrow
+                if !self.isLocked { self.adjustVolume(delta: -0.05) }
+                return nil
+            case 53: // Esc
+                if self.activeSheet != .none { self.activeSheet = .none; return nil }
+                if self.showLibraryDrawer { self.showLibraryDrawer = false; return nil }
+                return event
+            default:
+                break
+            }
+            switch event.charactersIgnoringModifiers?.lowercased() {
+            case "m": if !self.isLocked { self.toggleMute(); return nil }
+            case "f": if !self.isLocked { self.toggleFullscreen(); return nil }
+            case "l": self.toggleLock(); return nil
+            case "a": if !self.isLocked { self.cycleAspectMode(); return nil }
+            case "i": if !self.isLocked { self.activeSheet = self.activeSheet == .stats ? .none : .stats; return nil }
+            case "[": if !self.isLocked { self.stepPlaybackRate(delta: -0.25); return nil }
+            case "]": if !self.isLocked { self.stepPlaybackRate(delta: 0.25); return nil }
+            default: break
+            }
+            return event
+        }
+        mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { [weak self] event in
+            if let self, let playerWin = self.window, event.window === playerWin {
+                self.revealHudTemporarily()
+            }
+            return event
+        }
+    }
+
+    func removeEventMonitors() {
+        if let km = keyMonitor {
+            NSEvent.removeMonitor(km)
+            keyMonitor = nil
+        }
+        if let mm = mouseMonitor {
+            NSEvent.removeMonitor(mm)
+            mouseMonitor = nil
         }
     }
 
@@ -538,9 +646,13 @@ final class NBMediaPlayerViewModel: ObservableObject {
         player.pause()
         isPlaying = false
         playbackPrepTask?.cancel()
+        metadataLoadTask?.cancel()
         hudHideTask?.cancel()
         bannerHideTask?.cancel()
         sleepTimerTask?.cancel()
+        itemStatusCancellable?.cancel()
+        itemStatusCancellable = nil
+        removeEventMonitors()
     }
 
     func openLocalFiles(_ urls: [URL], append: Bool = false) {
@@ -604,7 +716,9 @@ final class NBMediaPlayerViewModel: ObservableObject {
         lastSavedPosSec = -1
         usedFallbackURL = false
         didRefreshTokenForCurrentItem = false
+        loadGeneration &+= 1
         playbackPrepTask?.cancel()
+        metadataLoadTask?.cancel()
 
         if let endObserver {
             NotificationCenter.default.removeObserver(endObserver)
@@ -664,13 +778,15 @@ final class NBMediaPlayerViewModel: ObservableObject {
         let asset = AVURLAsset(url: url)
         let avItem = AVPlayerItem(asset: asset)
         avItem.audioTimePitchAlgorithm = .timeDomain
+        let expectedGen = loadGeneration
+        metadataLoadTask?.cancel()
         player.replaceCurrentItem(with: avItem)
         player.volume = isMuted ? 0 : volume
 
         itemStatusCancellable = avItem.publisher(for: \.status)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] status in
-                guard let self else { return }
+                guard let self, self.player.currentItem === avItem, self.loadGeneration == expectedGen else { return }
                 switch status {
                 case .readyToPlay:
                     self.isBuffering = false
@@ -683,7 +799,10 @@ final class NBMediaPlayerViewModel: ObservableObject {
                     self.applyPlaybackRate(self.playbackRate, announce: false)
                     self.isPlaying = true
                     self.scheduleHudAutoHide()
-                    Task { await self.loadAssetMetadata(asset: asset, item: item) }
+                    self.metadataLoadTask?.cancel()
+                    self.metadataLoadTask = Task { [weak self] in
+                        await self?.loadAssetMetadata(asset: asset, item: item, expectedGeneration: expectedGen)
+                    }
                 case .failed:
                     if item.isRemote && !self.didRefreshTokenForCurrentItem {
                         self.didRefreshTokenForCurrentItem = true
@@ -691,7 +810,7 @@ final class NBMediaPlayerViewModel: ObservableObject {
                         let useFallback = self.usedFallbackURL
                         let origErrorDesc = avItem.error?.localizedDescription
                         Task { @MainActor [weak self] in
-                            guard let self, self.currentIndex == targetIdx else { return }
+                            guard let self, self.currentIndex == targetIdx, self.loadGeneration == expectedGen else { return }
                             guard let refreshed = await self.resolveRemoteItemURLs(for: item) else {
                                 self.isBuffering = false
                                 self.isPlaying = false
@@ -731,8 +850,9 @@ final class NBMediaPlayerViewModel: ObservableObject {
             object: avItem,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in
-                self?.handlePlaybackEnded()
+            MainActor.assumeIsolated {
+                guard let self, self.player.currentItem === avItem else { return }
+                self.handlePlaybackEnded()
             }
         }
 
@@ -1067,7 +1187,7 @@ final class NBMediaPlayerViewModel: ObservableObject {
     private func setupTimeObserver() {
         let interval = CMTime(seconds: 0.1, preferredTimescale: 600)
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 guard let self else { return }
                 if !self.isScrubbing && time.seconds.isFinite {
                     self.positionMs = max(0, Int64(time.seconds * 1000))
@@ -1104,7 +1224,7 @@ final class NBMediaPlayerViewModel: ObservableObject {
 
     private func resumeKey(for item: NBMediaItem) -> String {
         let keySource = item.url.isFileURL ? item.url.absoluteString : item.id
-        return resumeDefaultsPrefix + String(keySource.hashValue)
+        return NBMediaPlayerCore.resumeKey(for: keySource)
     }
 
     private func applyResumeIfAvailable(for item: NBMediaItem) {
@@ -1141,7 +1261,8 @@ final class NBMediaPlayerViewModel: ObservableObject {
         return String(bytes: bytes, encoding: .ascii)?.trimmingCharacters(in: .whitespaces) ?? "—"
     }
 
-    private func loadAssetMetadata(asset: AVURLAsset, item: NBMediaItem) async {
+    private func loadAssetMetadata(asset: AVURLAsset, item: NBMediaItem, expectedGeneration: UInt64) async {
+        guard !Task.isCancelled, loadGeneration == expectedGeneration, currentItem?.id == item.id else { return }
         var newStats = stats
         newStats.source = item.sourceLabel
         if let sz = item.fileSizeBytes {
@@ -1172,19 +1293,24 @@ final class NBMediaPlayerViewModel: ObservableObject {
                 newStats.bitrate = NBMediaPlayerCore.formatBitrate(bps: Double(bps))
             }
         }
+
+        guard !Task.isCancelled, loadGeneration == expectedGeneration, currentItem?.id == item.id else { return }
         stats = newStats
 
         if let audible = try? await asset.loadMediaSelectionGroup(for: .audible) {
-            audibleGroup = audible
-            audioTracks = audible.options.enumerated().map { idx, opt in
+            guard !Task.isCancelled, loadGeneration == expectedGeneration, currentItem?.id == item.id else { return }
+            let tracks = audible.options.enumerated().map { idx, opt in
                 NBMediaTrackOption(id: "a_\(idx)", title: opt.displayName, option: opt)
             }
+            audibleGroup = audible
+            audioTracks = tracks
             if let def = audible.defaultOption,
-               let match = audioTracks.first(where: { $0.option == def }) {
+               let match = tracks.first(where: { $0.option == def }) {
                 selectedAudioTrackId = match.id
             }
         }
         if let legible = try? await asset.loadMediaSelectionGroup(for: .legible) {
+            guard !Task.isCancelled, loadGeneration == expectedGeneration, currentItem?.id == item.id else { return }
             legibleGroup = legible
             var tracks: [NBMediaTrackOption] = [NBMediaTrackOption(id: "off", title: "Off", option: nil)]
             for (idx, opt) in legible.options.enumerated() {
@@ -1196,11 +1322,13 @@ final class NBMediaPlayerViewModel: ObservableObject {
            let groups = try? await asset.loadChapterMetadataGroups(withTitleLocale: firstLoc, containingItemsWithCommonKeys: [.commonKeyTitle]) {
             var list: [NBMediaChapter] = []
             for (idx, grp) in groups.enumerated() {
+                if Task.isCancelled || loadGeneration != expectedGeneration { return }
                 let startSec = grp.timeRange.start.seconds
                 let titleItem = AVMetadataItem.metadataItems(from: grp.items, withKey: AVMetadataKey.commonKeyTitle, keySpace: .common).first
                 let title = (try? await titleItem?.load(.stringValue)) ?? "Chapter \(idx + 1)"
                 list.append(NBMediaChapter(id: idx, title: title, startMs: Int64(max(0, startSec) * 1000)))
             }
+            guard !Task.isCancelled, loadGeneration == expectedGeneration, currentItem?.id == item.id else { return }
             chapters = list
         }
     }

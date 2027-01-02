@@ -47,6 +47,7 @@ class SiteSpec:
     candidates: tuple[str, ...]
     transform: Callable[[str, str, int], tuple[str, int]]
     check_stale_code: bool = False
+    optional: bool = False
 
 
 def _sub_required(
@@ -183,6 +184,15 @@ def _build_sites() -> list[SiteSpec]:
             min_count=1,
         )
 
+    def _readme_md(text: str, ver: str, _code: int) -> tuple[str, int]:
+        return _sub_required(
+            text,
+            re.compile(rf"(##\s+What's New in\s+`[vV])({SEMVER_INLINE})(`)"),
+            rf"\g<1>{ver}\g<3>",
+            site_name="README.md",
+            exact_count=1,
+        )
+
     return [
         SiteSpec("pyproject", "python", ("pyproject.toml",), _pyproject),
         SiteSpec("python_init", "python", ("noborders/__init__.py",), _init_py),
@@ -217,6 +227,7 @@ def _build_sites() -> list[SiteSpec]:
             _macos_runtime,
         ),
         SiteSpec("website_html", "website", ("website/index.html",), _website_html),
+        SiteSpec("readme_md", "python", ("README.md",), _readme_md, optional=True),
     ]
 
 
@@ -370,7 +381,12 @@ def run_bump(
     mismatches: list[str] = []
 
     for spec in sites:
-        path = _resolve_site_path(root, spec)
+        try:
+            path = _resolve_site_path(root, spec)
+        except SystemExit:
+            if spec.optional:
+                continue
+            raise
         orig = path.read_text(encoding="utf-8")
         updated, _count = spec.transform(orig, target_ver, target_code)
         planned.append((spec, path, orig, updated))

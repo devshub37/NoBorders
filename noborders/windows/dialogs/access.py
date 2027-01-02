@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox
@@ -27,22 +28,36 @@ def _is_path_allowed_local(path: str, policy: dict[str, Any]) -> bool:
         dc = str(d).strip().strip("/")
         if dc and (clean == dc or clean.startswith(dc + "/")):
             return False
+    if ar is None and ap is None:
+        return True
+    if ar is not None and root_id in ar:
+        return True
     if ap is not None:
         for a in ap:
             ac = str(a).strip().strip("/")
             if ac and (clean == ac or clean.startswith(ac + "/")):
                 return True
-    if ar is not None:
-        return root_id in ar
-    return True
+    return False
 
 
 def _has_denied_descendant_local(path: str, policy: dict[str, Any]) -> bool:
     clean = path.strip().strip("/")
+    prefix = f"{clean}/"
     dp = policy.get("denied_paths") or []
     for d in dp:
         dc = str(d).strip().strip("/")
-        if dc.startswith(clean + "/"):
+        if dc.startswith(prefix):
+            return True
+    return False
+
+
+def _has_allowed_descendant_local(path: str, policy: dict[str, Any]) -> bool:
+    clean = path.strip().strip("/")
+    prefix = f"{clean}/"
+    ap = policy.get("allowed_paths") or []
+    for a in ap:
+        ac = str(a).strip().strip("/")
+        if ac.startswith(prefix) and _is_path_allowed_local(ac, policy):
             return True
     return False
 
@@ -97,6 +112,8 @@ def open_access_popover(
     apply_existing_var = tk.BooleanVar(value=False)
     expanded: set[str] = set()
     children_cache: dict[str, list[dict[str, Any]]] = {}
+    loading_paths: set[str] = set()
+    failed_paths: dict[str, str] = {}
 
     tk.Label(
         dlg,
@@ -146,15 +163,61 @@ def open_access_popover(
     tree_inner.bind("<Configure>", lambda _e: tree_canvas.configure(scrollregion=tree_canvas.bbox("all")))
     tree_canvas.bind("<Configure>", lambda e: tree_canvas.itemconfigure(tree_win, width=e.width))
 
-    def load_children(path: str) -> list[dict[str, Any]]:
-        if path in children_cache:
-            return children_cache[path]
+    def _on_tree_mousewheel(event: Any) -> None:
         try:
-            entries = controller.list_storage_entries(path)
-        except Exception:
-            entries = []
-        children_cache[path] = entries
-        return entries
+            if not tree_canvas.winfo_exists():
+                return
+            bbox = tree_canvas.bbox("all")
+            if not bbox or (bbox[3] - bbox[1]) <= tree_canvas.winfo_height():
+                return
+            delta = -1 if event.delta > 0 else 1
+            tree_canvas.yview_scroll(delta, "units")
+        except tk.TclError:
+            pass
+
+    def _bind_mousewheel_tree(widget: tk.Misc) -> None:
+        widget.bind("<MouseWheel>", _on_tree_mousewheel, add="+")
+        for child in widget.winfo_children():
+            _bind_mousewheel_tree(child)
+
+    tree_canvas.bind("<MouseWheel>", _on_tree_mousewheel, add="+")
+    tree_inner.bind("<MouseWheel>", _on_tree_mousewheel, add="+")
+
+    def request_children(path: str, *, force: bool = False) -> Optional[list[dict[str, Any]]]:
+        if not force and path in children_cache:
+            return children_cache[path]
+        if path in loading_paths:
+            return None
+        loading_paths.add(path)
+        failed_paths.pop(path, None)
+
+        def _worker() -> None:
+            entries: list[dict[str, Any]] = []
+            err_msg: Optional[str] = None
+            try:
+                entries = controller.list_storage_entries(path)
+            except Exception as exc:
+                err_msg = str(exc)
+
+            def _apply() -> None:
+                loading_paths.discard(path)
+                if err_msg is not None:
+                    failed_paths[path] = err_msg
+                else:
+                    children_cache[path] = entries
+                try:
+                    if dlg.winfo_exists():
+                        render_tree()
+                except tk.TclError:
+                    pass
+
+            try:
+                dlg.after(0, _apply)
+            except (tk.TclError, RuntimeError):
+                loading_paths.discard(path)
+
+        threading.Thread(target=_worker, name="noborders-access-list", daemon=True).start()
+        return None
 
     def set_allow_all() -> None:
         pol["allowed_roots"] = None
@@ -164,20 +227,23 @@ def open_access_popover(
 
     def set_block_all() -> None:
         pol["allowed_roots"] = []
-        pol["allowed_paths"] = []
+        pol["allowed_paths"] = None
         pol["denied_paths"] = []
         render_tree()
 
     def toggle_path(path: str, is_root: bool) -> None:
         clean = path.strip().strip("/")
+        if not clean:
+            return
         allowed_now = _is_path_allowed_local(clean, pol)
+        roots = children_cache.get("", [])
+        all_root_ids = [
+            str(r.get("root_id") or r.get("path") or "").strip("/")
+            for r in roots
+            if (r.get("root_id") or r.get("path"))
+        ]
+        root_id = clean.split("/", 1)[0]
         if is_root:
-            roots = load_children("")
-            all_root_ids = [
-                str(r.get("root_id") or r.get("path") or "").strip("/")
-                for r in roots
-                if (r.get("root_id") or r.get("path"))
-            ]
             if pol["allowed_roots"] is None:
                 pol["allowed_roots"] = list(all_root_ids)
             if allowed_now:
@@ -193,21 +259,35 @@ def open_access_popover(
                 pol["denied_paths"] = [d for d in pol["denied_paths"] if d != clean and not d.startswith(clean + "/")]
         else:
             if allowed_now:
-                if clean not in pol["denied_paths"]:
-                    pol["denied_paths"].append(clean)
-                pol["denied_paths"] = [d for d in pol["denied_paths"] if d == clean or not d.startswith(clean + "/")]
                 if pol["allowed_paths"] is not None:
                     pol["allowed_paths"] = [
                         a for a in pol["allowed_paths"] if a != clean and not a.startswith(clean + "/")
                     ]
+                parent_allowed = (
+                    pol["allowed_roots"] is None
+                    or root_id in pol["allowed_roots"]
+                    or any(clean.startswith(str(a).strip("/") + "/") for a in (pol["allowed_paths"] or []))
+                )
+                if parent_allowed:
+                    if clean not in pol["denied_paths"]:
+                        pol["denied_paths"].append(clean)
+                    pol["denied_paths"] = [d for d in pol["denied_paths"] if d == clean or not d.startswith(clean + "/")]
             else:
                 pol["denied_paths"] = [d for d in pol["denied_paths"] if d != clean and not d.startswith(clean + "/")]
-                root_id = clean.split("/", 1)[0]
                 if pol["allowed_roots"] is not None and root_id not in pol["allowed_roots"]:
                     ap = list(pol["allowed_paths"] or [])
                     if clean not in ap:
                         ap.append(clean)
                     pol["allowed_paths"] = ap
+
+        if (
+            pol["allowed_roots"] is not None
+            and all_root_ids
+            and set(all_root_ids).issubset(set(pol["allowed_roots"]))
+            and not pol["denied_paths"]
+        ):
+            pol["allowed_roots"] = None
+            pol["allowed_paths"] = None
         render_tree()
 
     def toggle_expand(path: str) -> None:
@@ -215,7 +295,7 @@ def open_access_popover(
             expanded.remove(path)
         else:
             expanded.add(path)
-            load_children(path)
+            request_children(path)
         render_tree()
 
     def render_node(entry: dict[str, Any], depth: int, is_root: bool) -> None:
@@ -223,7 +303,10 @@ def open_access_popover(
         name = str(entry.get("name") or path)
         is_dir = bool(entry.get("is_dir") or is_root)
         allowed = _is_path_allowed_local(path, pol)
-        partial = allowed and is_dir and _has_denied_descendant_local(path, pol)
+        partial = is_dir and (
+            (allowed and _has_denied_descendant_local(path, pol))
+            or (not allowed and _has_allowed_descendant_local(path, pol))
+        )
         mark = "◐" if partial else ("☑" if allowed else "☐")
         row = tk.Frame(tree_inner, bg=THEME["white"])
         row.pack(fill="x", padx=(s(6 + depth * 16), s(6)), pady=s(1))
@@ -248,7 +331,7 @@ def open_access_popover(
             text=f"{mark}  {name}",
             command=lambda p=path, ir=is_root: toggle_path(p, ir),
             font=(font_family, 9, "bold" if is_root else "normal"),
-            fg=THEME["ink"] if allowed else THEME["muted"],
+            fg=THEME["ink"] if (allowed or partial) else THEME["muted"],
             bg=THEME["white"],
             bd=0,
             relief="flat",
@@ -257,13 +340,53 @@ def open_access_popover(
             activebackground=THEME["linen"],
         ).pack(side="left", fill="x", expand=True)
         if is_dir and path in expanded:
-            for child in load_children(path):
-                render_node(child, depth + 1, False)
+            if path in loading_paths and path not in children_cache:
+                tk.Label(
+                    tree_inner,
+                    text="Loading…",
+                    font=(font_family, 8),
+                    fg=THEME["muted"],
+                    bg=THEME["white"],
+                ).pack(anchor="w", padx=(s(28 + depth * 16), s(6)), pady=s(2))
+            elif path in failed_paths and path not in children_cache:
+                tk.Label(
+                    tree_inner,
+                    text=f"Could not load folder ({failed_paths[path]})",
+                    font=(font_family, 8),
+                    fg=THEME["danger"],
+                    bg=THEME["white"],
+                ).pack(anchor="w", padx=(s(28 + depth * 16), s(6)), pady=s(2))
+            else:
+                for child in children_cache.get(path, []):
+                    render_node(child, depth + 1, False)
 
     def render_tree() -> None:
         for w_child in tree_inner.winfo_children():
-            w_child.destroy()
-        roots = load_children("")
+            try:
+                w_child.destroy()
+            except tk.TclError:
+                pass
+        if "" not in children_cache:
+            if "" in failed_paths:
+                tk.Label(
+                    tree_inner,
+                    text=f"Could not load shared folders: {failed_paths['']}",
+                    font=(font_family, 9),
+                    fg=THEME["danger"],
+                    bg=THEME["white"],
+                ).pack(anchor="w", padx=s(10), pady=s(10))
+            else:
+                request_children("")
+                tk.Label(
+                    tree_inner,
+                    text="Loading shared folders…",
+                    font=(font_family, 9),
+                    fg=THEME["muted"],
+                    bg=THEME["white"],
+                ).pack(anchor="w", padx=s(10), pady=s(10))
+            _bind_mousewheel_tree(tree_inner)
+            return
+        roots = children_cache[""]
         if not roots:
             tk.Label(
                 tree_inner,
@@ -272,9 +395,11 @@ def open_access_popover(
                 fg=THEME["muted"],
                 bg=THEME["white"],
             ).pack(anchor="w", padx=s(10), pady=s(10))
+            _bind_mousewheel_tree(tree_inner)
             return
         for r in roots:
             render_node(r, 0, True)
+        _bind_mousewheel_tree(tree_inner)
 
     styled_button(
         ctrl_row,

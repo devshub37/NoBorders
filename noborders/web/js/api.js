@@ -308,16 +308,17 @@ export function isPathAllowedByPolicy(vpath, policy) {
     const dc = normalizePath(d);
     if (dc && (clean === dc || clean.startsWith(dc + '/'))) return false;
   }
+  const ar = Array.isArray(pol.allowed_roots) ? pol.allowed_roots : null;
   const ap = Array.isArray(pol.allowed_paths) ? pol.allowed_paths : null;
-  if (ap) {
+  if (ar === null && ap === null) return true;
+  if (ar !== null && ar.includes(clean.split('/')[0])) return true;
+  if (ap !== null) {
     for (const a of ap) {
       const ac = normalizePath(a);
       if (ac && (clean === ac || clean.startsWith(ac + '/'))) return true;
     }
   }
-  const ar = Array.isArray(pol.allowed_roots) ? pol.allowed_roots : null;
-  if (ar) return ar.includes(clean.split('/')[0]);
-  return true;
+  return false;
 }
 
 export function isRootVisibleByPolicy(rootId, policy) {
@@ -705,7 +706,9 @@ export async function apiFetch(path, opts = {}) {
   const resp = await fetch(API_BASE + path, Object.assign({}, opts, { headers }));
   if (resp.status === 401) {
     if (hooks.onAuthRequired) hooks.onAuthRequired();
-    throw new Error('Authentication required');
+    const err = new Error('Authentication required');
+    err.status = 401;
+    throw err;
   }
   if (!resp.ok) {
     let errMsg = resp.statusText;
@@ -713,11 +716,54 @@ export async function apiFetch(path, opts = {}) {
       const j = await resp.json();
       errMsg = j.message || j.error || errMsg;
     } catch (_) {}
-    throw new Error(errMsg);
+    const err = new Error(errMsg);
+    err.status = resp.status;
+    throw err;
   }
   const ct = resp.headers.get('content-type') || '';
   if (ct.includes('application/json')) return resp.json();
   return resp;
+}
+
+export async function loadQrSvgIntoImg(imgEl, { baseUrl = '', force = false, onLoaded = null, onError = null } = {}) {
+  if (!imgEl || !state.token || state.role !== 'mac_admin') return;
+  const baseParam = baseUrl ? `?base=${encodeURIComponent(baseUrl)}` : '';
+  const apiPath = `/api/pair/qr.svg${baseParam}`;
+  if (!force && imgEl.dataset.qrUrl === apiPath && imgEl._qrBlobUrl) {
+    if (onLoaded) onLoaded();
+    return;
+  }
+  const seq = (Number(imgEl.dataset.qrSeq || '0') || 0) + 1;
+  imgEl.dataset.qrSeq = String(seq);
+  try {
+    const resp = await apiFetch(apiPath);
+    const blob = await resp.blob();
+    const blobUrl = URL.createObjectURL(blob);
+    if (!imgEl.isConnected || Number(imgEl.dataset.qrSeq || '0') !== seq || state.role !== 'mac_admin' || !state.token) {
+      URL.revokeObjectURL(blobUrl);
+      return;
+    }
+    const prevUrl = imgEl._qrBlobUrl;
+    imgEl._qrBlobUrl = blobUrl;
+    imgEl.dataset.qrUrl = apiPath;
+    imgEl.src = blobUrl;
+    if (prevUrl && prevUrl !== blobUrl) {
+      try { URL.revokeObjectURL(prevUrl); } catch (_) {}
+    }
+    if (onLoaded) onLoaded();
+  } catch (err) {
+    if (onError) onError(err);
+  }
+}
+
+export function revokeQrImgBlob(imgEl) {
+  if (!imgEl) return;
+  if (imgEl._qrBlobUrl) {
+    try { URL.revokeObjectURL(imgEl._qrBlobUrl); } catch (_) {}
+    imgEl._qrBlobUrl = '';
+  }
+  imgEl.removeAttribute('src');
+  delete imgEl.dataset.qrUrl;
 }
 
 export async function mintMediaToken(side, peerId, vpath, ttlSeconds = 300) {
@@ -956,18 +1002,48 @@ export async function decryptE2eeV2Envelope(sessionKey, envelope, lastSeq, dir =
   return { seq, payload: decoded };
 }
 
-export function connectWebSocket(handlers = {}) {
-  if (state.ws) {
+let wsReconnectTimer = null;
+let wsReconnectAttempt = 0;
+
+export function disconnectWebSocket() {
+  if (wsReconnectTimer) {
+    clearTimeout(wsReconnectTimer);
+    wsReconnectTimer = null;
+  }
+  wsReconnectAttempt = 0;
+  const prev = state.ws;
+  state.ws = null;
+  if (prev) {
     try {
-      state.ws.close();
+      prev.close();
     } catch (_) {}
   }
+}
+
+export function connectWebSocket(handlers = {}) {
+  if (wsReconnectTimer) {
+    clearTimeout(wsReconnectTimer);
+    wsReconnectTimer = null;
+  }
+  if (state.ws) {
+    const oldWs = state.ws;
+    state.ws = null;
+    try {
+      oldWs.close();
+    } catch (_) {}
+  }
+  if (!state.token) return;
   const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const url = `${wsProto}//${location.host}${API_BASE}/ws/client?token=${encodeURIComponent(state.token)}`;
   const ws = new WebSocket(url);
   state.ws = ws;
 
+  ws.onopen = () => {
+    if (state.ws === ws) wsReconnectAttempt = 0;
+  };
+
   ws.onmessage = (ev) => {
+    if (state.ws !== ws) return;
     try {
       const msg = JSON.parse(ev.data);
       if (msg.event === 'init') {
@@ -1010,10 +1086,25 @@ export function connectWebSocket(handlers = {}) {
     } catch (_) {}
   };
 
-  ws.onclose = () => {
-    setTimeout(() => {
-      if (state.token) connectWebSocket(handlers);
-    }, 3000);
+  ws.onclose = (ev) => {
+    if (state.ws !== ws) return;
+    state.ws = null;
+    if (ev && (ev.code === 4001 || ev.code === 4003)) {
+      wsReconnectAttempt = 0;
+      try {
+        localStorage.removeItem(storageKey('session'));
+        localStorage.removeItem(storageKey('token'));
+      } catch (_) {}
+      if (hooks.onAuthRequired) hooks.onAuthRequired();
+      return;
+    }
+    if (!state.token) return;
+    const delayMs = Math.min(30000, 1000 * (2 ** Math.min(wsReconnectAttempt, 5))) + Math.floor(Math.random() * 500);
+    wsReconnectAttempt += 1;
+    wsReconnectTimer = setTimeout(() => {
+      wsReconnectTimer = null;
+      if (state.token && !state.ws) connectWebSocket(handlers);
+    }, delayMs);
   };
 }
 

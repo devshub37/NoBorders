@@ -74,9 +74,12 @@ def register_access_routes(app: web.Application, hub: "MacHubServer") -> None:
         principal = request.get(PRINCIPAL_KEY) or {}
         if principal.get("role") != "mac_admin":
             return web.json_response({"error": "forbidden"}, status=403)
-        body = await request.json() if request.can_read_body else {}
+        try:
+            body = await request.json() if request.can_read_body else {}
+        except Exception:
+            return web.json_response({"error": "invalid_json", "message": "Invalid JSON body"}, status=400)
         if not isinstance(body, dict):
-            body = {}
+            return web.json_response({"error": "invalid_json", "message": "JSON object required"}, status=400)
         readonly, allowed_roots, allowed_paths, denied_paths = _unwrap_policy_fields(
             body,
             primary_nested_key="default_access_policy",
@@ -108,7 +111,7 @@ def register_access_routes(app: web.Application, hub: "MacHubServer") -> None:
                     except Exception:
                         pass
             await hub._broadcast_browser_event("peers.changed", {"peers": hub._peers_payload()})
-        await hub._broadcast_browser_event("settings.changed", {"default_access_policy": policy})
+        await hub._broadcast_browser_event("settings.changed", {"default_access_policy": policy}, admin_only=True)
         return web.json_response({"ok": True, **policy, "default_access_policy": policy})
 
     async def handle_peer_access_get(request: web.Request) -> web.Response:
@@ -138,9 +141,12 @@ def register_access_routes(app: web.Application, hub: "MacHubServer") -> None:
                 status=403,
             )
         peer_id = request.match_info["peer_id"]
-        body = await request.json() if request.can_read_body else {}
+        try:
+            body = await request.json() if request.can_read_body else {}
+        except Exception:
+            return web.json_response({"error": "invalid_json", "message": "Invalid JSON body"}, status=400)
         if not isinstance(body, dict):
-            body = {}
+            return web.json_response({"error": "invalid_json", "message": "JSON object required"}, status=400)
         readonly, allowed_roots, allowed_paths, denied_paths = _unwrap_policy_fields(
             body,
             primary_nested_key="access_policy",

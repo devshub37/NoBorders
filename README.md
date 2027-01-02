@@ -57,12 +57,12 @@
 
 ---
 
-## What's New in `v0.5.x`
+## What's New in `v0.6.8`
 
-- **Quick Guide (`?`)** button next to Settings in Web, macOS, Windows, Android, and iOS — shows how to connect, all connection modes, and every feature at a glance.
-- **View Only by default** across every platform with expandable per-folder/file **`Access ▾`** control and canonical `access_policy` schema (`docs/PROTOCOL.md`).
-- **Consolidated Settings & Recently Used** shortcuts, upfront folder permission prompts, and deduplicated **Linked Devices** with consistent card alignment across desktop and mobile.
-- **Clean modular architecture**: shared `noborders/hub/` backend with split routes, zero-bundler ES modules under `noborders/web/js/`, modular Windows/macOS/Android/iOS app layers, split website CSS (`website/css/`), dynamic website version hydration from `noborders-release.json`, and unified `scripts/bump_version.py` + `scripts/resolve_version.py` tooling.
+- **Peer & View-Only Isolation**: Non-admin peers on `/api/network/status`, `/api/pair/qr.svg`, and `/ws/client` only see their own session and scoped storage roots (`docs/PROTOCOL.md`).
+- **Stronger Secrets, Encryption & Trash Safety**: Fail-closed E2EE v2 + pinned TLS enforcement across mobile/agent/relay, Android Keystore & iOS Keychain-only secret storage, clipboard sensitive-item & pause controls, and loud errors if **Move to Trash** fails instead of silent permanent deletion.
+- **Hardened Relay, Updaters & Local Bridges**: Per-peer Relay frame isolation, SHA-256 + `codesign` verification in the macOS updater, loopback WebDAV & Android MediaProxy hardening, and bounded WebSocket RPC clipboard/archive/decompression limits.
+- **Cross-Platform Polish & Accessibility**: Launch animation refinements, improved keyboard/screen-reader accessibility across Web, Desktop, Android, and iOS, and cleaner Windows/macOS packaging & CI verification.
 
 ---
 
@@ -109,9 +109,9 @@ Phone (Android / iOS / Safari)
 
 ```bash
 # Desktop entry points
-./scripts/build-mac-app.sh          # Build native macOS .app
-scripts\start-windows.bat           # Launch Windows desktop hub from Python
-./scripts/start-relay.sh            # Optional cross-network relay server
+./scripts/build-mac-app.sh --standalone  # Build standalone native macOS .app (dev build writes build/NoBorders-dev.app)
+scripts\start-windows.bat                # Launch Windows desktop hub from Python (--cli uses noborders.hub.cli)
+./scripts/start-relay.sh                 # Optional cross-network relay server
 
 # Mobile builds
 cd mobile/android && gradle assembleDebug

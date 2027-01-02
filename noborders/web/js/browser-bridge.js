@@ -3,6 +3,7 @@
 import {
   $,
   API_BASE,
+  IS_RELAY,
   apiFetch,
   base64ToBytes,
   bytesToBase64,
@@ -390,15 +391,19 @@ export async function handleBrowserStorageRpc(method, params) {
       blob = item.file || item.blob;
     }
     const bmp = await createImageBitmap(blob);
-    const max = Number(params.max_size || 320);
-    const scale = Math.min(max / bmp.width, max / bmp.height, 1);
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(bmp.width * scale));
-    canvas.height = Math.max(1, Math.round(bmp.height * scale));
-    canvas.getContext('2d').drawImage(bmp, 0, 0, canvas.width, canvas.height);
-    const jpgBlob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.8));
-    const bytes = new Uint8Array(await jpgBlob.arrayBuffer());
-    return { data_b64: bytesToBase64(bytes), mime: 'image/jpeg' };
+    try {
+      const max = Number(params.max_size || 320);
+      const scale = Math.min(max / bmp.width, max / bmp.height, 1);
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(bmp.width * scale));
+      canvas.height = Math.max(1, Math.round(bmp.height * scale));
+      canvas.getContext('2d').drawImage(bmp, 0, 0, canvas.width, canvas.height);
+      const jpgBlob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.8));
+      const bytes = new Uint8Array(await jpgBlob.arrayBuffer());
+      return { data_b64: bytesToBase64(bytes), mime: 'image/jpeg' };
+    } finally {
+      bmp.close();
+    }
   }
 
   if (method === 'fs.write_chunk') {
@@ -419,6 +424,11 @@ export async function handleBrowserStorageRpc(method, params) {
       }
 
       if (params.truncate || !state.writeBuffers.has(norm)) {
+        if (!state.writeBuffers.has(norm) && state.writeBuffers.size >= 64) {
+          const err = new Error('Too many concurrent writes');
+          err.status = 429;
+          throw err;
+        }
         state.writeBuffers.set(norm, []);
       }
     state.writeBuffers.get(norm).push(bytes);
@@ -435,6 +445,10 @@ export async function handleBrowserStorageRpc(method, params) {
       const mime = guessMimeByName(name);
       const blob = new Blob(chunks, { type: mime });
       const inboxPath = norm.startsWith('inbox/') ? norm : `inbox/${norm.replace(/^shared\//, '')}`;
+      const prevInbox = state.inboxFiles.get(inboxPath);
+      if (prevInbox && prevInbox.url) {
+        try { URL.revokeObjectURL(prevInbox.url); } catch (_) {}
+      }
       const url = URL.createObjectURL(blob);
       state.inboxFiles.set(inboxPath, {
         blob,
@@ -487,6 +501,10 @@ export async function handleBrowserStorageRpc(method, params) {
     const name = norm.split('/').pop() || 'note.txt';
     const blob = new Blob([bytes], { type: 'text/plain' });
     const inboxPath = norm.startsWith('inbox/') ? norm : `inbox/${norm.replace(/^shared\//, '')}`;
+    const prevInbox = state.inboxFiles.get(inboxPath);
+    if (prevInbox && prevInbox.url) {
+      try { URL.revokeObjectURL(prevInbox.url); } catch (_) {}
+    }
     const url = URL.createObjectURL(blob);
     state.inboxFiles.set(inboxPath, {
       blob,
@@ -531,9 +549,36 @@ export async function handleBrowserStorageRpc(method, params) {
   if (method === 'fs.delete') {
     const norm = normalizePath(params.path || '');
     assertBrowserAllowed(norm, true);
-    state.sharedFiles.delete(norm);
-    state.inboxFiles.delete(norm);
-    state.sharedDirs.delete(norm);
+    const rootId = norm.split('/')[0];
+    if (state.writableDirHandles.has(rootId)) {
+      if (norm === rootId) {
+        const e = new Error('Cannot delete root folder');
+        e.status = 403;
+        throw e;
+      }
+      const res = await resolveWritableHandle(norm, false);
+      if (res) {
+        await res.dir.removeEntry(res.leaf, { recursive: true });
+      }
+      notifyBrowserFilesChanged();
+      return { deleted: norm };
+    }
+    const prefix = norm + '/';
+    for (const [k, item] of Array.from(state.inboxFiles.entries())) {
+      if (k === norm || k.startsWith(prefix)) {
+        if (item && item.url) {
+          try { URL.revokeObjectURL(item.url); } catch (_) {}
+        }
+        state.inboxFiles.delete(k);
+      }
+    }
+    for (const k of Array.from(state.sharedFiles.keys())) {
+      if (k === norm || k.startsWith(prefix)) state.sharedFiles.delete(k);
+    }
+    for (const d of Array.from(state.sharedDirs)) {
+      if (d === norm || d.startsWith(prefix)) state.sharedDirs.delete(d);
+    }
+    state.writeBuffers.delete(norm);
     renderLocalShareLists();
     notifyBrowserFilesChanged();
     return { deleted: norm };
@@ -747,6 +792,23 @@ async function _openPhonePeerBridge() {
 
   if (!state.token || state.role !== 'peer') return;
 
+  if (IS_RELAY && !useE2ee) {
+    const mobileBadge = $('mobileBridgeBadge');
+    if (mobileBadge) {
+      mobileBadge.textContent = 'E2EE Required';
+      mobileBadge.className = 'pill share-ready-pill warn';
+    }
+    const statusText = $('bridgeStatusText');
+    if (statusText) {
+      statusText.textContent = 'Secure encryption (WebCrypto + host key) is required over relay.';
+    }
+    return;
+  }
+
+  if (location.protocol === 'https:' && !useE2ee) {
+    return;
+  }
+
   const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const wsUrl = `${wsProto}//${location.host}${API_BASE}/ws/peer`;
   const ws = new WebSocket(wsUrl);
@@ -818,8 +880,8 @@ async function _openPhonePeerBridge() {
         let msg = JSON.parse(ev.data);
         if (!authed) {
           if (msg.type === 'peer_auth_ok') {
-            if (useE2ee) {
-              if (!msg.e2ee || msg.e2ee_v !== 2 || !msg.ephemeral_pub_b64) {
+            if (IS_RELAY || useE2ee || msg.e2ee === true) {
+              if (!useE2ee || !msg.e2ee || msg.e2ee_v !== 2 || !msg.ephemeral_pub_b64) {
                 ws.close(4003, 'E2EE v2 required');
                 return;
               }
@@ -854,6 +916,19 @@ async function _openPhonePeerBridge() {
             setBadge(state.peerReadonly ? 'View Only' : 'Phone Linked', true);
             if (state.sharedFiles.size > 0 || state.writableDirHandles.size > 0) {
               notifyBrowserFilesChanged();
+            }
+          } else if (msg.type === 'peer_auth_error') {
+            const errCode = String(msg.error || '');
+            if (errCode === 'unauthorized' || errCode === 'revoked') {
+              try {
+                localStorage.removeItem(storageKey('session'));
+                localStorage.removeItem(storageKey('token'));
+              } catch (_) {}
+              ws.close(4003, 'Unauthorized');
+              if (hooks.enterUnpairedState) hooks.enterUnpairedState();
+              if (hooks.showPairModal) hooks.showPairModal(false);
+            } else {
+              ws.close(4003, 'Auth rejected');
             }
           } else {
             ws.close();
@@ -930,13 +1005,19 @@ async function _openPhonePeerBridge() {
     });
   };
 
-  ws.onclose = () => {
+  ws.onclose = (ev) => {
     for (const t of _bridgePingPending.values()) clearTimeout(t);
     _bridgePingPending.clear();
     if (state.peerWs === ws) {
       _bridgeAuthed = false;
       _bridgeSendMsg = null;
       state.peerWs = null;
+      state.writeBuffers.clear();
+    }
+    if (ev && (ev.code === 4001 || ev.code === 4003)) {
+      setBadge('Disconnected', false);
+      clearBridgeReconnectTimer();
+      return;
     }
     setBadge('Reconnecting…', false);
     clearBridgeReconnectTimer();

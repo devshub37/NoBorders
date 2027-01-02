@@ -252,6 +252,7 @@ class TransferOrchestrator:
                     "total": known_total,
                     "done": done,
                 },
+                admin_only=True,
             )
 
         if total == 0:
@@ -282,9 +283,15 @@ class TransferOrchestrator:
                         break
                     off += len(chunk)
                     yield chunk
+                if off != total:
+                    raise ConnectionError(f"Short read transferring {src_path} ({off}/{total} bytes)")
             else:
+                got = 0
                 async for chunk in self.stream_peer_file_range(src_peer.peer_id, src_path, 0, total - 1):
+                    got += len(chunk)
                     yield chunk
+                if got != total:
+                    raise ConnectionError(f"Short read transferring {src_path} ({got}/{total} bytes)")
 
         if dst_peer is None:
             res = await asyncio.to_thread(store.resolve, dst_path, require_writable=True)
@@ -306,6 +313,8 @@ class TransferOrchestrator:
                     if offset >= total or (now - last_progress_at) >= 0.2:
                         last_progress_at = now
                         await _emit_progress(offset, total, offset >= total)
+                if offset != total:
+                    raise ConnectionError(f"Incomplete transfer to {dst_path} ({offset}/{total} bytes)")
                 await asyncio.to_thread(fh.flush)
                 await asyncio.to_thread(fh.close)
                 fh = None

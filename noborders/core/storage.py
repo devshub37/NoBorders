@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import uuid
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -423,7 +424,7 @@ class LocalStorageProvider:
             raise ConflictError("Target path is a directory")
         if create_parents:
             res.real_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = res.real_path.parent / f".{res.real_path.name}.noborders.tmp.{os.getpid()}"
+        tmp_path = res.real_path.parent / f".{res.real_path.name}.noborders.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
         try:
             tmp_path.write_bytes(data)
             os.replace(tmp_path, res.real_path)
@@ -545,6 +546,10 @@ class LocalStorageProvider:
         if to_trash and self._use_win32_recycle_bin:
             if self._send_to_win32_recycle_bin(res.real_path):
                 return {"deleted": res.vpath, "trashed_to": "Recycle Bin"}
+            err = StorageError("Win32 Recycle Bin move failed")
+            err.code = "trash_failed"
+            err.status = 500
+            raise err
 
         if to_trash and self.trash_dir is not None:
             self.trash_dir.mkdir(parents=True, exist_ok=True)
@@ -559,8 +564,17 @@ class LocalStorageProvider:
             try:
                 shutil.move(str(res.real_path), str(candidate))
                 return {"deleted": res.vpath, "trashed_to": candidate.name}
-            except OSError:
-                pass
+            except OSError as exc:
+                err = StorageError(f"trash move failed: {exc}")
+                err.code = "trash_failed"
+                err.status = 500
+                raise err from exc
+
+        if to_trash:
+            err = StorageError("no trash backend available")
+            err.code = "trash_failed"
+            err.status = 500
+            raise err
 
         if res.real_path.is_dir() and not res.real_path.is_symlink():
             shutil.rmtree(res.real_path)
@@ -753,25 +767,56 @@ class LocalStorageProvider:
         except (zipfile.BadZipFile, OSError) as exc:
             raise BadRequestError(f"Cannot inspect archive: {exc}")
 
+    def _symlink_escapes_root(self, fp: Path, root: Path) -> bool:
+        """Return True if `fp` is a symlink whose target escapes `root` (or is missing)."""
+        try:
+            if not fp.is_symlink():
+                return False
+            target = fp.resolve(strict=False)
+            # Symlink to a nonexistent target is treated as unsafe.
+            if not target.exists():
+                return True
+            try:
+                target.relative_to(root)
+            except ValueError:
+                return True
+            return False
+        except OSError:
+            return True
+
     def _write_zip_into(self, zf: zipfile.ZipFile, vpaths: list[str]) -> None:
         for vp in vpaths:
             res = self.resolve(vp)
             if not res.real_path.exists():
                 raise NotFoundError(f"Not found: {vp}")
+            root_real = res.root.path
             base_name = res.real_path.name
             if res.real_path.is_file():
+                if self._symlink_escapes_root(res.real_path, root_real):
+                    continue
                 zf.write(res.real_path, arcname=base_name)
             else:
-                for dirpath, dirnames, filenames in os.walk(res.real_path):
-                    dirnames[:] = [d for d in dirnames if not d.startswith(".")]
-                    rel = Path(dirpath).relative_to(res.real_path)
+                for dirpath, dirnames, filenames in os.walk(res.real_path, followlinks=False):
+                    dir_p = Path(dirpath)
+                    kept_dirs: list[str] = []
+                    for d in dirnames:
+                        if d.startswith("."):
+                            continue
+                        dp = dir_p / d
+                        if self._symlink_escapes_root(dp, root_real):
+                            continue
+                        kept_dirs.append(d)
+                    dirnames[:] = kept_dirs
+                    rel = dir_p.relative_to(res.real_path)
                     arc_dir = base_name if str(rel) == "." else f"{base_name}/{rel.as_posix()}"
                     if not dirnames and not filenames:
                         zf.writestr(arc_dir + "/", b"")
                     for fn in filenames:
                         if fn.startswith("."):
                             continue
-                        fp = Path(dirpath) / fn
+                        fp = dir_p / fn
+                        if self._symlink_escapes_root(fp, root_real):
+                            continue
                         zf.write(fp, arcname=f"{arc_dir}/{fn}")
 
     def build_zip_bytes(self, vpaths: list[str]) -> bytes:
@@ -1012,6 +1057,43 @@ class ScopedStorageProvider:
                 return True
         return False
 
+    def _allowed_real_paths(self, pol: AccessPolicy) -> Optional[list[Path]]:
+        if pol.allowed_roots is None and pol.allowed_paths is None:
+            return None
+        roots = {r.id: r for r in self._base.get_roots()}
+        allowed_real: list[Path] = []
+        if pol.allowed_roots is not None:
+            for rid in pol.allowed_roots:
+                if pol._is_denied_vpath(rid):
+                    continue
+                r = roots.get(rid)
+                if r is not None:
+                    allowed_real.append(r.path)
+        if pol.allowed_paths is not None:
+            for ap in pol.allowed_paths:
+                if pol._is_denied_vpath(ap):
+                    continue
+                try:
+                    allowed_real.append(self._base.resolve(ap).real_path)
+                except StorageError:
+                    continue
+        return allowed_real
+
+    def _real_allowed_by_policy(self, real_path: Path, pol: AccessPolicy) -> bool:
+        allowed_reals = self._allowed_real_paths(pol)
+        if allowed_reals is None:
+            return True
+        return any(real_path == ap or real_path.is_relative_to(ap) for ap in allowed_reals)
+
+    def _resolved_entry_allowed(self, res: ResolvedPath, pol: AccessPolicy, blocked_reals: list[Path]) -> bool:
+        if blocked_reals and self._real_is_blocked(res.real_path, blocked_reals):
+            return False
+        cand_lexical = res.root.path.joinpath(*res.rel_parts) if res.rel_parts else res.root.path
+        if cand_lexical.is_symlink() or res.real_path != cand_lexical:
+            if not self._real_allowed_by_policy(res.real_path, pol):
+                return False
+        return True
+
     def _ensure_allowed(self, vpath: str, *, allow_traversable: bool = False) -> tuple[str, AccessPolicy]:
         norm = normalize_vpath(vpath)
         pol = self._policy()
@@ -1021,9 +1103,9 @@ class ScopedStorageProvider:
         if not ok:
             raise PermissionDeniedError(f"Access to '{norm}' is blocked by the host device")
         blocked_reals = pol.denied_real_paths(self._base)
-        if blocked_reals:
+        if blocked_reals or pol.allowed_roots is not None or pol.allowed_paths is not None:
             res = self._base.resolve(norm)
-            if self._real_is_blocked(res.real_path, blocked_reals):
+            if not self._resolved_entry_allowed(res, pol, blocked_reals):
                 raise PermissionDeniedError(f"Access to '{norm}' is blocked by the host device")
         return norm, pol
 
@@ -1063,13 +1145,12 @@ class ScopedStorageProvider:
             ok = pol.is_path_traversable(child_vp) if is_dir else pol.is_path_allowed(child_vp)
             if not ok:
                 continue
-            if blocked_reals:
-                try:
-                    c_real = self._base.resolve(child_vp).real_path
-                    if self._real_is_blocked(c_real, blocked_reals):
-                        continue
-                except StorageError:
+            try:
+                c_res = self._base.resolve(child_vp)
+                if not self._resolved_entry_allowed(c_res, pol, blocked_reals):
                     continue
+            except StorageError:
+                continue
             filtered.append(entry)
         res["entries"] = filtered
         return res
@@ -1151,12 +1232,12 @@ class ScopedStorageProvider:
                 vp = str(item.get("path") or "")
                 if not pol.is_path_allowed(vp):
                     continue
-                if blocked_reals:
-                    try:
-                        if self._real_is_blocked(self._base.resolve(vp).real_path, blocked_reals):
-                            continue
-                    except StorageError:
+                try:
+                    c_res = self._base.resolve(vp)
+                    if not self._resolved_entry_allowed(c_res, pol, blocked_reals):
                         continue
+                except StorageError:
+                    continue
                 out.append(item)
                 if len(out) >= limit:
                     break
@@ -1178,23 +1259,35 @@ class ScopedStorageProvider:
             res = self._base.resolve(norm)
             if not res.real_path.exists():
                 raise NotFoundError(f"Not found: {vp}")
+            root_real = res.root.path
             base_name = res.real_path.name
             if res.real_path.is_file():
                 self._ensure_allowed(norm)
+                if self._base._symlink_escapes_root(res.real_path, root_real):
+                    continue
                 zf.write(res.real_path, arcname=base_name)
             else:
-                for dirpath, dirnames, filenames in os.walk(res.real_path):
-                    rel = Path(dirpath).relative_to(res.real_path)
+                for dirpath, dirnames, filenames in os.walk(res.real_path, followlinks=False):
+                    dir_p = Path(dirpath)
+                    rel = dir_p.relative_to(res.real_path)
                     rel_posix = "" if str(rel) == "." else rel.as_posix()
                     cur_vp = f"{norm}/{rel_posix}" if rel_posix else norm
                     kept_dirs: list[str] = []
                     for d in dirnames:
                         if d.startswith("."):
                             continue
+                        dp = dir_p / d
+                        if self._base._symlink_escapes_root(dp, root_real):
+                            continue
                         d_vp = f"{cur_vp}/{d}"
                         if not pol.is_path_traversable(d_vp):
                             continue
-                        if blocked_reals and self._real_is_blocked((Path(dirpath) / d).resolve(), blocked_reals):
+                        resolved_d = dp.resolve(strict=False)
+                        if not resolved_d.is_relative_to(root_real):
+                            continue
+                        if blocked_reals and self._real_is_blocked(resolved_d, blocked_reals):
+                            continue
+                        if (dp.is_symlink() or resolved_d != dp) and not self._real_allowed_by_policy(resolved_d, pol):
                             continue
                         kept_dirs.append(d)
                     dirnames[:] = kept_dirs
@@ -1202,11 +1295,18 @@ class ScopedStorageProvider:
                     for fn in filenames:
                         if fn.startswith("."):
                             continue
+                        fp = dir_p / fn
+                        if self._base._symlink_escapes_root(fp, root_real):
+                            continue
                         f_vp = f"{cur_vp}/{fn}"
                         if not pol.is_path_allowed(f_vp):
                             continue
-                        fp = Path(dirpath) / fn
-                        if blocked_reals and self._real_is_blocked(fp.resolve(), blocked_reals):
+                        resolved_f = fp.resolve(strict=False)
+                        if not resolved_f.is_relative_to(root_real):
+                            continue
+                        if blocked_reals and self._real_is_blocked(resolved_f, blocked_reals):
+                            continue
+                        if (fp.is_symlink() or resolved_f != fp) and not self._real_allowed_by_policy(resolved_f, pol):
                             continue
                         zf.write(fp, arcname=f"{arc_dir}/{fn}")
 

@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.ProxyFileDescriptorCallback
 import android.os.storage.StorageManager
@@ -19,9 +20,13 @@ import android.provider.DocumentsContract.Root
 import android.provider.DocumentsProvider
 import android.system.ErrnoException
 import android.system.OsConstants
+import android.util.Log
 import android.webkit.MimeTypeMap
+import android.widget.Toast
 import com.noborders.app.R
 import com.noborders.app.network.HybridConnectionManager
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
@@ -129,6 +134,20 @@ internal object SafDocumentHelper {
         }
         return "application/octet-stream"
     }
+
+    enum class SafOpenMode {
+        READ_ONLY,
+        WRITE_TRUNCATE
+    }
+
+    fun validateOpenMode(mode: String): SafOpenMode {
+        val clean = mode.trim().lowercase(Locale.ROOT)
+        if (clean == "r") return SafOpenMode.READ_ONLY
+        if (clean == "w" || clean == "wt") return SafOpenMode.WRITE_TRUNCATE
+        throw UnsupportedOperationException(
+            "Open mode '$mode' is not supported; only read ('r') and write-truncate ('w'/'wt') are supported"
+        )
+    }
 }
 
 /**
@@ -139,7 +158,9 @@ class NoBordersDocumentsProvider : DocumentsProvider() {
 
     companion object {
         const val AUTHORITY = "com.noborders.app.documents"
+        private const val TAG = "NoBordersSAF"
         private const val RPC_TIMEOUT_MS = 12_000L
+        private const val UPLOAD_TIMEOUT_MS = 120_000L
 
         private val DEFAULT_ROOT_PROJECTION = arrayOf(
             Root.COLUMN_ROOT_ID,
@@ -304,7 +325,7 @@ class NoBordersDocumentsProvider : DocumentsProvider() {
         if (active.macId != rootId || !manager.state.value.connected || query.isBlank()) {
             return result
         }
-        runCatching {
+        try {
             val res = runBlocking {
                 withTimeout(RPC_TIMEOUT_MS) {
                     manager.callMac(
@@ -320,6 +341,9 @@ class NoBordersDocumentsProvider : DocumentsProvider() {
                     appendEntryRow(result, active.macId, entry, active.readonly)
                 }
             }
+        } catch (ce: CancellationException) {
+            if (ce !is TimeoutCancellationException) throw ce
+        } catch (_: Exception) {
         }
         return result
     }
@@ -334,13 +358,18 @@ class NoBordersDocumentsProvider : DocumentsProvider() {
     override fun getDocumentType(documentId: String): String {
         val parsed = parseAndValidateDocId(documentId)
         if (parsed.vpath.isEmpty()) return Document.MIME_TYPE_DIR
-        val entry = runCatching {
+        val entry = try {
             runBlocking {
                 withTimeout(RPC_TIMEOUT_MS) {
                     manager.callMac("fs.stat", JSONObject().put("path", parsed.vpath))
                 }
             }
-        }.getOrNull() ?: return SafDocumentHelper.resolveMimeType(parsed.vpath.substringAfterLast('/'), "", false)
+        } catch (ce: CancellationException) {
+            if (ce !is TimeoutCancellationException) throw ce
+            null
+        } catch (_: Exception) {
+            null
+        } ?: return SafDocumentHelper.resolveMimeType(parsed.vpath.substringAfterLast('/'), "", false)
         return SafDocumentHelper.resolveMimeType(
             name = entry.optString("name", parsed.vpath.substringAfterLast('/')),
             reportedMime = entry.optString("mime", ""),
@@ -356,9 +385,9 @@ class NoBordersDocumentsProvider : DocumentsProvider() {
         val parsed = parseAndValidateDocId(documentId)
         if (parsed.vpath.isEmpty()) throw FileNotFoundException("Cannot open root directory")
         val active = manager.activeHost() ?: throw FileNotFoundException("No paired device")
-        val isWrite = mode.contains("w", ignoreCase = true)
+        val openMode = SafDocumentHelper.validateOpenMode(mode)
 
-        if (!isWrite) {
+        if (openMode == SafDocumentHelper.SafOpenMode.READ_ONLY) {
             val stat = try {
                 runBlocking {
                     withTimeout(RPC_TIMEOUT_MS) {
@@ -423,16 +452,27 @@ class NoBordersDocumentsProvider : DocumentsProvider() {
         if (!tempFile.exists()) {
             tempFile.createNewFile()
         }
-        val pfdMode = ParcelFileDescriptor.parseMode(mode)
+        val pfdMode = ParcelFileDescriptor.parseMode("wt")
         val handler = ensureProxyHandler()
-        return ParcelFileDescriptor.open(tempFile, pfdMode, handler) { _ ->
+        return ParcelFileDescriptor.open(tempFile, pfdMode, handler) { closeErr ->
+            if (closeErr != null) {
+                Log.w(TAG, "SAF write stream closed with error for ${parsed.vpath}", closeErr)
+            }
             try {
                 runBlocking {
-                    manager.uploadLocalFileToMac(tempFile, fileName, parentVpath)
-                        .getOrThrow()
+                    withTimeout(UPLOAD_TIMEOUT_MS) {
+                        manager.uploadLocalFileToMac(tempFile, fileName, parentVpath)
+                            .getOrThrow()
+                    }
                 }
                 notifyChildChanged(parsed.macId, parentVpath)
-            } catch (_: Exception) {
+            } catch (ce: CancellationException) {
+                Log.e(TAG, "SAF upload timed out or cancelled for ${parsed.vpath}", ce)
+                notifySafUploadFailed(fileName, ce.message ?: "Upload timed out")
+                if (ce !is TimeoutCancellationException) throw ce
+            } catch (e: Exception) {
+                Log.e(TAG, "SAF upload failed for ${parsed.vpath}", e)
+                notifySafUploadFailed(fileName, e.message ?: "Upload failed")
             } finally {
                 runCatching { tempFile.delete() }
             }
@@ -530,6 +570,19 @@ class NoBordersDocumentsProvider : DocumentsProvider() {
             runCatching { tmp.delete() }
         }
         return AssetFileDescriptor(pfd, 0L, bytes.size.toLong())
+    }
+
+    private fun notifySafUploadFailed(fileName: String, detail: String) {
+        val appCtx = context?.applicationContext ?: return
+        Handler(Looper.getMainLooper()).post {
+            runCatching {
+                Toast.makeText(
+                    appCtx,
+                    "Failed to save $fileName to device: $detail",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
     }
 
     private fun ensureProxyHandler(): Handler {

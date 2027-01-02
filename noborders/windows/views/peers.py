@@ -142,17 +142,25 @@ class PeersView:
 
     def render(self, peers: list[dict[str, Any]]) -> None:
         s = self.s
-        for w in self.list_frame.winfo_children():
-            w.destroy()
+        try:
+            if not self.list_frame.winfo_exists():
+                return
+            for w in self.list_frame.winfo_children():
+                try:
+                    w.destroy()
+                except tk.TclError:
+                    pass
 
-        deduped = dedupe_peers(peers)
-        online = [p for p in deduped if p.get("connected")]
-        offline = [p for p in deduped if not p.get("connected")]
-        self.count_lbl.configure(
-            text=f"{len(online)} online",
-            fg=THEME["green"] if online else THEME["brown"],
-            bg=THEME["green_soft"] if online else THEME["brown_soft"],
-        )
+            deduped = dedupe_peers(peers)
+            online = [p for p in deduped if p.get("connected")]
+            offline = [p for p in deduped if not p.get("connected")]
+            self.count_lbl.configure(
+                text=f"{len(online)} online",
+                fg=THEME["green"] if online else THEME["brown"],
+                bg=THEME["green_soft"] if online else THEME["brown_soft"],
+            )
+        except tk.TclError:
+            return
 
         if not deduped:
             empty_box = tk.Frame(
@@ -344,3 +352,16 @@ class PeersView:
                 pady=4,
                 scale=self.scale,
             ).pack(side="left", padx=(s(6), 0))
+
+        extra_offline = len(offline) - 4
+        if extra_offline > 0:
+            tk.Label(
+                self.list_frame,
+                text=f"+{extra_offline} more offline (manage in Settings)",
+                font=(self.font_family, 8),
+                fg=THEME["muted"],
+                bg=THEME["white"],
+                anchor="w",
+                padx=s(4),
+                pady=s(2),
+            ).pack(fill="x")

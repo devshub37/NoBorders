@@ -16,6 +16,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -28,11 +32,11 @@ fun LinkedDeviceCard(
     isActive: Boolean,
     isConnectedActive: Boolean,
     transport: String,
-    accessSummary: String? = null,
     onSelect: () -> Unit,
     onConfigureAccess: () -> Unit,
     onUnlink: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    accessSummary: String? = null
 ) {
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -40,6 +44,10 @@ fun LinkedDeviceCard(
         border = BorderStroke(1.dp, if (isActive) NbBrown else NbBorder),
         modifier = modifier
             .fillMaxWidth()
+            .semantics {
+                role = Role.Button
+                contentDescription = "Select device ${host.macName.ifBlank { host.macId }}"
+            }
             .clickable(onClick = onSelect)
     ) {
         Column(

@@ -12,6 +12,7 @@ import {
   closeModal,
   dedupePeers,
   defaultDeviceLabel,
+  disconnectWebSocket,
   escapeHtml,
   formatPinDisplay,
   getDefaultAccessPolicy,
@@ -19,9 +20,12 @@ import {
   getPeerAccessPolicy,
   hasWebCrypto,
   hooks,
+  hostLabel,
+  loadQrSvgIntoImg,
   openModalFrom,
   policySummaryText,
   pulseConfirmButton,
+  revokeQrImgBlob,
   signPairingPop,
   state,
   storageKey,
@@ -72,7 +76,7 @@ export async function completePairRequest(payload, onAuthenticated) {
       peerId: state.peerId,
     })
   );
-  toast('Connected to ' + (data.mac_name || 'Mac'));
+  toast('Connected to ' + (data.mac_name || hostLabel()));
   if (onAuthenticated) onAuthenticated();
 }
 
@@ -140,11 +144,18 @@ export async function initAuth(onAuthenticated) {
       }
       if (onAuthenticated) onAuthenticated();
       return;
-    } catch (_) {
-      localStorage.removeItem(storageKey('session'));
-      localStorage.removeItem(storageKey('token'));
-      state.token = null;
-      state.role = null;
+    } catch (err) {
+      const status = err && typeof err.status === 'number' ? err.status : 0;
+      if (status === 401 || status === 403) {
+        localStorage.removeItem(storageKey('session'));
+        localStorage.removeItem(storageKey('token'));
+        state.token = null;
+        state.role = null;
+      } else {
+        toast('Host temporarily unreachable — reconnecting…');
+        if (onAuthenticated) onAuthenticated();
+        return;
+      }
     }
   }
 
@@ -181,8 +192,7 @@ export function updateConnectedHero() {
   if (roEl) roEl.classList.toggle('hidden', !state.peerReadonly);
   const viewLbl = $('btnViewHostStorageLabel');
   if (viewLbl) {
-    const label = state.hostPlatform === 'windows' ? 'PC' : state.hostPlatform === 'macos' ? 'Mac' : 'Device';
-    viewLbl.textContent = `View ${label} Storage`;
+    viewLbl.textContent = `View ${hostLabel()} Storage`;
   }
 }
 hooks.updateConnectedHero = updateConnectedHero;
@@ -229,24 +239,45 @@ export function hidePairModal() {
 }
 
 export function updateQrImageSrc(force = false) {
-  if (!state.token) return;
-  const baseParam = state.qrBaseUrl ? `&base=${encodeURIComponent(state.qrBaseUrl)}` : '';
-  const baseSrc = `${API_BASE}/api/pair/qr.svg?token=${encodeURIComponent(state.token)}${baseParam}`;
-  const src = force ? `${baseSrc}&t=${Date.now()}` : baseSrc;
-
+  if (!state.token || state.role !== 'mac_admin') return;
   const pairImg = $('pairQrImg');
-  if (pairImg && (force || pairImg.dataset.qrUrl !== baseSrc)) {
-    pairImg.src = src;
-    pairImg.dataset.qrUrl = baseSrc;
+  if (pairImg) {
+    loadQrSvgIntoImg(pairImg, { baseUrl: state.qrBaseUrl, force });
   }
 
   const onboardImg = document.getElementById('onboardQrImg');
   const onboardLoading = document.getElementById('onboardQrLoading');
-  if (onboardImg && (force || onboardImg.dataset.qrUrl !== baseSrc)) {
-    onboardImg.src = src;
-    onboardImg.dataset.qrUrl = baseSrc;
-    onboardImg.classList.remove('hidden');
-    if (onboardLoading) onboardLoading.classList.add('hidden');
+  if (onboardImg) {
+    loadQrSvgIntoImg(onboardImg, {
+      baseUrl: state.qrBaseUrl,
+      force,
+      onLoaded: () => {
+        onboardImg.classList.remove('hidden');
+        if (onboardLoading) onboardLoading.classList.add('hidden');
+      },
+    });
+  }
+}
+
+function updateTermuxGuidance(elId, warnId, primaryUrl, pin) {
+  const codeEl = $(elId);
+  if (!codeEl) return;
+  const isHttps = String(primaryUrl || '').startsWith('https://');
+  const curlFlags = isHttps ? '-fsSLk' : '-fsSL';
+  const cmd = `curl ${curlFlags} "${primaryUrl}/setup/termux.sh?pin=${pin}" -o termux.sh && less termux.sh && bash termux.sh`;
+  codeEl.textContent = cmd;
+  let warnEl = $(warnId);
+  if (!warnEl && codeEl.closest('.termux-box')) {
+    warnEl = document.createElement('p');
+    warnEl.id = warnId;
+    warnEl.className = 'muted small';
+    warnEl.style.margin = '6px 0 0';
+    codeEl.closest('.termux-box').appendChild(warnEl);
+  }
+  if (warnEl) {
+    warnEl.textContent = isHttps
+      ? 'Uses local self-signed HTTPS; inspect termux.sh before running on trusted Wi-Fi.'
+      : 'Warning: plain HTTP on local Wi-Fi has no transport encryption. Run only on your trusted home network and inspect termux.sh first.';
   }
 }
 
@@ -266,13 +297,12 @@ export async function loadNetworkInfo() {
       state.macPubB64 = info.pairing.mac_pub_b64;
     }
     state.apkAvailable = Boolean(info.apk_available);
-    const formattedPin = formatPinDisplay(info.pairing.pin);
-    $('activePinValue').textContent = formattedPin;
-    const onboardPin = document.getElementById('onboardPinValue');
-    if (onboardPin) onboardPin.textContent = formattedPin;
     if (state.apkAvailable) {
       $('modalApkRow').classList.remove('hidden');
     }
+
+    const isAdmin = state.role === 'mac_admin';
+    if ($('btnRefreshPin')) $('btnRefreshPin').classList.toggle('hidden', !isAdmin);
 
     const sel = $('qrEndpointSelect');
     const prev = state.qrBaseUrl || sel.value;
@@ -284,7 +314,7 @@ export async function loadNetworkInfo() {
     for (const u of info.lan_urls || []) {
       if (u.startsWith('http://')) opts.push({ label: 'Wi-Fi / Hotspot: ' + u.replace('http://', ''), value: u });
     }
-    if (info.pairing.relay_web_url) {
+    if (info.pairing && info.pairing.relay_web_url) {
       opts.push({ label: 'Different Wi-Fi (Relay)', value: info.pairing.relay_web_url });
     }
     for (const o of opts) {
@@ -297,14 +327,31 @@ export async function loadNetworkInfo() {
       state.qrBaseUrl = opts.some((o) => o.value === prev) ? prev : opts[0].value;
       sel.value = state.qrBaseUrl;
     }
-    updateQrImageSrc();
 
-    const primaryHttp = (info.lan_urls || []).find((u) => u.startsWith('http://')) || location.origin;
-    const termuxCmd = `curl -sL "${primaryHttp}/setup/termux.sh?pin=${info.pairing.pin}" | bash`;
-    $('termuxCmdText').textContent = termuxCmd;
-    $('mobileTermuxCmd').textContent = termuxCmd;
-    $('btnCopyTermuxCmd').onclick = () => copyTextToDevice(termuxCmd, $('btnCopyTermuxCmd'));
-    $('btnCopyMobileTermux').onclick = () => copyTextToDevice(termuxCmd, $('btnCopyMobileTermux'));
+    if (info.pairing) {
+      const formattedPin = formatPinDisplay(info.pairing.pin);
+      $('activePinValue').textContent = formattedPin;
+      const onboardPin = document.getElementById('onboardPinValue');
+      if (onboardPin) onboardPin.textContent = formattedPin;
+
+      const primaryHttp =
+        (info.lan_urls || []).find((u) => u.startsWith('http://')) ||
+        (info.lan_urls || []).find((u) => u.startsWith('https://')) ||
+        location.origin;
+      updateTermuxGuidance('termuxCmdText', 'termuxWarnText', primaryHttp, info.pairing.pin);
+      updateTermuxGuidance('mobileTermuxCmd', 'mobileTermuxWarnText', primaryHttp, info.pairing.pin);
+      const termuxCmd = $('termuxCmdText') ? $('termuxCmdText').textContent : '';
+      $('btnCopyTermuxCmd').onclick = () => copyTextToDevice(termuxCmd, $('btnCopyTermuxCmd'));
+      $('btnCopyMobileTermux').onclick = () => copyTextToDevice(termuxCmd, $('btnCopyMobileTermux'));
+    } else {
+      $('activePinValue').textContent = '------';
+    }
+
+    if (isAdmin && info.pairing) {
+      updateQrImageSrc();
+    } else {
+      revokeQrImgBlob($('pairQrImg'));
+    }
 
     const ep = $('endpointList');
     ep.innerHTML = '';
@@ -316,7 +363,7 @@ export async function loadNetworkInfo() {
       btn.onclick = () => copyTextToDevice(u, btn);
       ep.appendChild(div);
     }
-    if (info.pairing.relay_web_url) {
+    if (info.pairing && info.pairing.relay_web_url) {
       const div = document.createElement('div');
       div.className = 'endpoint-item';
       div.innerHTML = `<code>${escapeHtml(info.pairing.relay_web_url)}</code><button class="icon-btn" type="button">Relay</button>`;
@@ -324,9 +371,6 @@ export async function loadNetworkInfo() {
       btn.onclick = () => copyTextToDevice(info.pairing.relay_web_url, btn);
       ep.appendChild(div);
     }
-
-    const isAdmin = state.role === 'mac_admin';
-    if ($('btnRefreshPin')) $('btnRefreshPin').classList.toggle('hidden', !isAdmin);
 
     const pd = $('pairedDevicesList');
     pd.innerHTML = '';
@@ -500,15 +544,31 @@ export function bindPairingEvents(onAuthenticated) {
     };
   }
   const performSignOut = () => {
-    localStorage.removeItem(storageKey('session'));
-    if (state.ws) {
-      try { state.ws.close(); } catch (_) {}
-      state.ws = null;
-    }
+    try {
+      localStorage.removeItem(storageKey('session'));
+      localStorage.removeItem(storageKey('token'));
+    } catch (_) {}
+    disconnectWebSocket();
     if (state.peerWs) {
-      try { state.peerWs.close(); } catch (_) {}
+      const pws = state.peerWs;
       state.peerWs = null;
+      try { pws.close(1000, 'Signed out'); } catch (_) {}
     }
+    revokeQrImgBlob($('pairQrImg'));
+    revokeQrImgBlob(document.getElementById('onboardQrImg'));
+    for (const item of state.inboxFiles.values()) {
+      if (item && item.url) {
+        try { URL.revokeObjectURL(item.url); } catch (_) {}
+      }
+    }
+    state.sharedFiles.clear();
+    state.sharedDirs.clear();
+    state.writableDirHandles.clear();
+    state.inboxFiles.clear();
+    state.writeBuffers.clear();
+    state.networkInfo = null;
+    state.macPubB64 = null;
+    state.peers = [];
     closeModal('settingsModal');
     enterUnpairedState();
     showPairModal(false, $('btnOpenPair'));
@@ -521,9 +581,13 @@ export function bindPairingEvents(onAuthenticated) {
     updateQrImageSrc(true);
   };
   $('btnRefreshPin').onclick = async () => {
-    await apiFetch('/api/pair/create', { method: 'POST' });
-    pulseConfirmButton($('btnRefreshPin'), 'Refreshed');
-    loadNetworkInfo();
+    try {
+      await apiFetch('/api/pair/create', { method: 'POST' });
+      pulseConfirmButton($('btnRefreshPin'), 'Refreshed');
+      await loadNetworkInfo();
+    } catch (err) {
+      toast('Couldn’t refresh PIN: ' + err.message, 'error');
+    }
   };
 
   $('btnStartScan').onclick = () => startQrScanner(onAuthenticated);

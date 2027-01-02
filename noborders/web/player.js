@@ -973,7 +973,16 @@ export function mount(container, opts = {}) {
   });
 
   const onKeyDown = (e) => {
-    if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const tgt = e.target;
+    if (
+      tgt &&
+      (tgt.isContentEditable ||
+        /^(INPUT|TEXTAREA|SELECT|BUTTON|A)$/.test(tgt.tagName) ||
+        (tgt.closest && tgt.closest('[role="menuitem"], [role="tab"], [contenteditable]')))
+    ) {
+      if (e.key !== 'Escape') return;
+    }
     if (e.key === 'Escape') {
       if (state.activePanel) {
         e.stopPropagation();

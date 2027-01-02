@@ -615,3 +615,792 @@ async def test_hub_stop_closes_rotating_log_handler(tmp_path: Path):
 
     assert handler not in logger.handlers
     assert getattr(handler, "stream", None) is None
+
+
+def test_storage_zip_blocks_escaping_symlinks(tmp_path: Path):
+    import zipfile
+    import io
+    from noborders.core.storage import AccessPolicy, ScopedStorageProvider
+
+    root_dir = tmp_path / "shared"
+    root_dir.mkdir()
+    outside_dir = tmp_path / "outside"
+    outside_dir.mkdir()
+    (outside_dir / "secret.txt").write_text("SECRET_OUTSIDE", encoding="utf-8")
+    (root_dir / "safe.txt").write_text("safe_inside", encoding="utf-8")
+    sub = root_dir / "sub"
+    sub.mkdir()
+    (sub / "nested.txt").write_text("nested_ok", encoding="utf-8")
+
+    (root_dir / "escape_file.txt").symlink_to(outside_dir / "secret.txt")
+    (root_dir / "escape_dir").symlink_to(outside_dir)
+    (root_dir / "dangling.txt").symlink_to(tmp_path / "does_not_exist.txt")
+
+    base = LocalStorageProvider([RootSpec(id="shared", name="Shared", path=root_dir)])
+    raw_zip = base.build_zip_bytes(["shared"])
+    with zipfile.ZipFile(io.BytesIO(raw_zip), "r") as zf:
+        names = set(zf.namelist())
+    assert "shared/safe.txt" in names
+    assert "shared/sub/nested.txt" in names
+    assert not any("escape" in n or "dangling" in n or "secret" in n for n in names)
+
+    # Also verify ScopedStorageProvider._write_zip_filtered blocks symlinks even when blocked_reals is empty
+    scoped = ScopedStorageProvider(base, lambda: AccessPolicy(allowed_roots=["shared"]))
+    scoped_zip = scoped.build_zip_bytes(["shared"])
+    with zipfile.ZipFile(io.BytesIO(scoped_zip), "r") as zf:
+        snames = set(zf.namelist())
+    assert "shared/safe.txt" in snames
+    assert "shared/sub/nested.txt" in snames
+    assert not any("escape" in n or "dangling" in n or "secret" in n for n in snames)
+
+
+def test_identity_merge_peer_preserves_readonly_even_when_other_is_older(tmp_path: Path):
+    from noborders.core.identity import DeviceIdentity, PairStore, PairedPeer
+
+    ident = DeviceIdentity.load_or_create(tmp_path / "ident", device_name="MacHost", platform="macos")
+    store = PairStore(tmp_path / "ident", ident)
+
+    target = PairedPeer(
+        peer_id="p_new",
+        name="Phone",
+        platform="android",
+        token_hash="h1",
+        last_seen=200.0,
+        readonly=False,
+        denied_paths=["shared/a"],
+    )
+    other = PairedPeer(
+        peer_id="p_old",
+        name="Phone",
+        platform="android",
+        token_hash="h2",
+        last_seen=100.0,
+        readonly=True,
+        denied_paths=["shared/b"],
+    )
+    store._merge_peer_into(target, other)
+    assert target.readonly is True
+    assert set(target.denied_paths) == {"shared/a", "shared/b"}
+
+
+async def test_logging_close_refcount_multi_hub_isolation(tmp_path: Path):
+    import logging
+    from noborders.core.logging_setup import close_logging, configure_logging
+
+    shared_state = tmp_path / "shared_state"
+    configure_logging("hub", shared_state)
+    configure_logging("hub", shared_state)
+
+    logger = logging.getLogger("noborders")
+    handlers = [h for h in logger.handlers if getattr(h, "_noborders_log_name", None) == "hub"]
+    assert len(handlers) == 1
+    handler = handlers[0]
+    assert getattr(handler, "stream", None) is not None
+
+    # Closing first reference must keep second hub's handler open
+    close_logging("hub", state_dir=shared_state)
+    assert handler in logger.handlers
+    assert getattr(handler, "stream", None) is not None
+
+    # Closing final reference removes and closes handler
+    close_logging("hub", state_dir=shared_state)
+    assert handler not in logger.handlers
+    assert getattr(handler, "stream", None) is None
+
+
+async def test_mkv_hls_decompress_bomb_and_lock_cleanup():
+    import zlib
+    from noborders.core.mkv_hls import MkvHlsCache, MkvTrack, UnsupportedMkvError, _decompress_frame
+
+    track = MkvTrack(number=1, track_type=1, codec_id="V_MPEG4/ISO/AVC", comp_algo=0)
+    bomb = zlib.compress(b"\x00" * (33 * 1024 * 1024), level=9)
+    with pytest.raises(UnsupportedMkvError, match="maximum allowed size"):
+        _decompress_frame(bomb, track)
+
+    cache = MkvHlsCache(max_entries=4)
+
+    async def _failing_read(offset: int, length: int) -> bytes:
+        _ = (offset, length)
+        raise UnsupportedMkvError("corrupt mkv header")
+
+    key = ("mac", "shared/bad.mkv", 1234, 1.0)
+    with pytest.raises(UnsupportedMkvError):
+        await cache.get_or_build(key, 1234, _failing_read)
+    assert key not in cache._locks
+    assert key not in cache._lock_refs
+
+
+async def test_rpc_concurrency_cap_and_sanitized_unexpected_error():
+    from noborders.core.rpc import MAX_CONCURRENT_RPC_REQUESTS, RpcPeer
+
+    sent: list[dict] = []
+
+    async def _send(raw: str) -> None:
+        sent.append(json.loads(raw))
+
+    rpc = RpcPeer(_send, peer_id="p_cap")
+    in_flight = 0
+    max_in_flight = 0
+    gate = asyncio.Event()
+    reached_cap = asyncio.Event()
+
+    async def _slow_handler(params: dict) -> dict:
+        nonlocal in_flight, max_in_flight
+        in_flight += 1
+        max_in_flight = max(max_in_flight, in_flight)
+        if in_flight >= MAX_CONCURRENT_RPC_REQUESTS:
+            reached_cap.set()
+        try:
+            await gate.wait()
+            return {"ok": params.get("i")}
+        finally:
+            in_flight -= 1
+
+    async def _crash_handler(_params: dict) -> dict:
+        raise RuntimeError("sensitive_db_password_or_stack_detail")
+
+    rpc.on_request("slow.op", _slow_handler)
+    rpc.on_request("crash.op", _crash_handler)
+
+    total = MAX_CONCURRENT_RPC_REQUESTS + 16
+    for i in range(total):
+        await rpc.handle_raw(json.dumps({"type": "req", "id": f"r{i}", "method": "slow.op", "params": {"i": i}}))
+    await asyncio.wait_for(reached_cap.wait(), timeout=2.0)
+    await asyncio.sleep(0.05)
+    assert max_in_flight == MAX_CONCURRENT_RPC_REQUESTS
+    gate.set()
+    await asyncio.gather(*list(rpc._active_tasks), return_exceptions=True)
+
+    await rpc.handle_raw(json.dumps({"type": "req", "id": "crash1", "method": "crash.op", "params": {}}))
+    await asyncio.gather(*list(rpc._active_tasks), return_exceptions=True)
+    crash_res = next(m for m in sent if m.get("id") == "crash1")
+    assert crash_res["error"]["code"] == "internal_error"
+    assert crash_res["error"]["status"] == 500
+    assert crash_res["error"]["message"] == "Internal storage error"
+    assert "sensitive_db_password" not in json.dumps(crash_res)
+
+
+def test_updater_safe_extract_zip_limits(tmp_path: Path):
+    import zipfile
+    from noborders.core.updater import safe_extract_zip
+
+    many_zip = tmp_path / "many.zip"
+    with zipfile.ZipFile(many_zip, "w") as zf:
+        for i in range(3):
+            zf.writestr(f"f{i}.txt", b"ok")
+    with pytest.raises(ValueError, match="maximum file count"):
+        safe_extract_zip(many_zip, tmp_path / "out_many", max_files=2)
+
+    big_zip = tmp_path / "big.zip"
+    with zipfile.ZipFile(big_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("big.bin", b"A" * 512)
+    out_big = tmp_path / "out_big"
+    with pytest.raises(ValueError, match="maximum uncompressed size"):
+        safe_extract_zip(big_zip, out_big, max_total_bytes=100)
+    assert not out_big.exists()
+
+
+async def test_relay_hardening_frames_ws_path_proxy_headers_mac_online_pinned_and_ratelimit(tmp_path: Path):
+    import os
+    from noborders.core import relay_framing
+    from noborders.hub.relay_client import RelayTunnelClient
+
+    assert relay_framing.encode_http_chunk_frame is encode_http_chunk_frame
+    assert relay_framing.decode_http_chunk_frame is decode_http_chunk_frame
+
+    # _is_safe_proxy_path & _validate_browser_ws_path validation
+    assert RelayTunnelClient._is_safe_proxy_path("/api/health?a=1") is True
+    assert RelayTunnelClient._is_safe_proxy_path("//evil.example/api") is False
+    assert RelayTunnelClient._is_safe_proxy_path("https://evil.example/api") is False
+    assert RelayTunnelClient._is_safe_proxy_path("relative/path") is False
+    assert RelayTunnelClient._is_safe_proxy_path("/bad\r\npath") is False
+
+    assert RelayTunnelClient._validate_browser_ws_path("/ws/client") == "/ws/client"
+    assert RelayTunnelClient._validate_browser_ws_path("/ws/client?token=abc") == "/ws/client?token=abc"
+    assert RelayTunnelClient._validate_browser_ws_path("/../ws/client") is None
+    assert RelayTunnelClient._validate_browser_ws_path("//evil.example/ws/client") is None
+    assert RelayTunnelClient._validate_browser_ws_path("/api/local/bootstrap") is None
+
+    # Relay server + Hub tunnel integration
+    relay_state = tmp_path / "relay_state"
+    relay = RelayServer(
+        RelayConfig(host="127.0.0.1", port=0, state_dir=relay_state, auth_token="relay-tok")
+    )
+    await relay.start()
+    relay_base = f"http://127.0.0.1:{relay.bound_port}"
+    try:
+        hub = _make_hub(tmp_path / "hub", relay_url=relay_base, relay_auth_token="relay-tok")
+        # Record headers received by Hub on a route to verify X-Forwarded-* stripping
+        seen_headers: dict[str, str] = {}
+
+        async def _echo_headers(request: aiohttp.web.Request) -> aiohttp.web.Response:
+            seen_headers.clear()
+            for k, v in request.headers.items():
+                seen_headers[k.lower()] = v
+            return aiohttp.web.json_response({"ok": True})
+
+        hub.app.router.add_get("/api/test/echo-headers", _echo_headers)
+        await hub.start()
+        try:
+            for _ in range(40):
+                if hub.relay_client and hub.relay_client.connected:
+                    break
+                await asyncio.sleep(0.05)
+            assert hub.relay_client and hub.relay_client.connected
+
+            # pinned_hosts.json saved atomically with 0o600
+            pinned_file = relay_state / "pinned_hosts.json"
+            assert pinned_file.is_file()
+            if os.name == "posix":
+                assert (pinned_file.stat().st_mode & 0o777) == 0o600
+
+            # Sending bad JSON + bad binary frame on relay WS does not kill tunnel
+            assert hub.relay_client._ws is not None
+            await hub.relay_client._ws.send_str("{bad-json")
+            await hub.relay_client._ws.send_bytes(b"\xff\x01x")
+            mac_reg = relay.macs[hub.identity.device_id]
+            await mac_reg.ws.send_str("{bad-json")
+            await mac_reg.ws.send_bytes(b"\xff\x01x")
+            await asyncio.sleep(0.05)
+
+            async with aiohttp.ClientSession() as session:
+                admin_h = await _admin_headers(session, f"http://127.0.0.1:{hub.bound_port}")
+                # Tunnel still works & strips spoofed X-Forwarded-* headers
+                async with session.get(
+                    f"{relay_base}/r/{hub.identity.device_id}/api/test/echo-headers",
+                    headers={
+                        **admin_h,
+                        "X-Forwarded-For": "1.2.3.4",
+                        "X-Forwarded-Proto": "https",
+                        "X-Real-IP": "5.6.7.8",
+                        "Forwarded": "for=9.9.9.9",
+                    },
+                ) as r:
+                    assert r.status == 200
+                    assert "x-forwarded-for" not in seen_headers
+                    assert "x-forwarded-proto" not in seen_headers
+                    assert "x-real-ip" not in seen_headers
+                    assert "forwarded" not in seen_headers
+                    assert seen_headers.get("x-noborders-via-relay") == hub._internal_relay_secret
+
+                # Direct _proxy_http_request rejects //evil path with 400
+                sent_err: list[dict] = []
+                orig_send_err = hub.relay_client._send_http_error_response
+
+                async def _cap_err(req_id: str, status: int, message: str) -> None:
+                    sent_err.append({"req_id": req_id, "status": status, "message": message})
+
+                hub.relay_client._send_http_error_response = _cap_err  # type: ignore[method-assign]
+                try:
+                    await hub.relay_client._proxy_http_request(
+                        session,
+                        {"req_id": "badpath1", "method": "GET", "path": "//evil.example/steal"},
+                    )
+                finally:
+                    hub.relay_client._send_http_error_response = orig_send_err  # type: ignore[method-assign]
+                assert sent_err == [{"req_id": "badpath1", "status": 400, "message": "Invalid request path"}]
+
+                # handle_mac_online omits mac_name from unauthenticated response
+                async with session.get(f"{relay_base}/api/relay/mac/{hub.identity.device_id}/online") as r:
+                    assert r.status == 200
+                    online_data = await r.json()
+                    assert online_data == {"online": True, "mac_id": hub.identity.device_id}
+                    assert "mac_name" not in online_data
+
+                # Relay rate limiting returns 429 + Retry-After
+                relay.online_rate_limiter = SlidingWindowRateLimiter(max_requests=1, window_seconds=60.0)
+                r_ok = await session.get(f"{relay_base}/api/relay/mac/{hub.identity.device_id}/online")
+                assert r_ok.status == 200
+                r_lim = await session.get(f"{relay_base}/api/relay/mac/{hub.identity.device_id}/online")
+                assert r_lim.status == 429
+                assert int(r_lim.headers.get("Retry-After", "0")) >= 1
+        finally:
+            await hub.stop()
+    finally:
+        await relay.stop()
+
+
+async def test_clipboard_manager_enforces_limits_directly_and_blocks_ws_bypass(tmp_path: Path):
+    import base64
+    from noborders.core.crypto import derive_shared_key
+    from noborders.hub.clipboard import (
+        ClipboardManager,
+        MAX_CLIPBOARD_IMAGE_BYTES,
+        MAX_CLIPBOARD_TEXT_CHARS,
+    )
+    from noborders.core.rpc import RpcError
+
+    mgr = ClipboardManager(local_device_id="m1", local_device_name="Mac", sync_system=False)
+    with pytest.raises(ValueError, match="maximum length"):
+        await mgr.set_clipboard("x" * (MAX_CLIPBOARD_TEXT_CHARS + 1))
+
+    oversized_b64 = base64.b64encode(b"z" * (MAX_CLIPBOARD_IMAGE_BYTES + 1)).decode("ascii")
+    with pytest.raises(ValueError, match="maximum size"):
+        await mgr.set_clipboard("[Image]", kind="image", image_b64=oversized_b64)
+    assert mgr.latest() is None
+
+    # Verify WS RPC clipboard.set also enforces limits (no HTTP bypass)
+    hub = _make_hub(tmp_path)
+    await hub.start()
+    base = f"http://127.0.0.1:{hub.bound_port}"
+    try:
+        async with aiohttp.ClientSession() as session:
+            pair_data, priv, _ = await _pair_peer(session, base, hub, device_id="clip_ws_peer")
+            static_key = derive_shared_key(priv, pair_data["mac_pub_b64"])
+            eph_priv, eph_pub_b64 = generate_ecdh_keypair()
+            async with session.ws_connect(f"{base}/ws/peer") as ws:
+                await ws.send_json(
+                    {
+                        "type": "peer_auth",
+                        "token": pair_data["auth_token"],
+                        "e2ee": True,
+                        "ephemeral_pub_b64": eph_pub_b64,
+                        "device_info": {"client_type": "native"},
+                    }
+                )
+                ack = await ws.receive_json()
+                assert ack["type"] == "peer_auth_ok"
+                sess_key = derive_session_key(
+                    static_key,
+                    eph_priv,
+                    ack["ephemeral_pub_b64"],
+                    ack["mac_id"],
+                    ack["peer_id"],
+                )
+                rpc = RpcPeer(ws.send_str, e2ee_key=sess_key, peer_id=ack["peer_id"], e2ee_version=2, send_dir="p2h", recv_dir="h2p")
+
+                async def _recv() -> None:
+                    async for m in ws:
+                        if m.type == aiohttp.WSMsgType.TEXT:
+                            await rpc.handle_raw(m.data)
+
+                recv_task = asyncio.create_task(_recv())
+                try:
+                    with pytest.raises(RpcError) as exc_info:
+                        await rpc.call("clipboard.set", {"text": "x" * (MAX_CLIPBOARD_TEXT_CHARS + 1)})
+                    assert exc_info.value.status == 413
+                    assert hub.clipboard.latest() is None
+                finally:
+                    rpc.close()
+                    recv_task.cancel()
+                    await asyncio.gather(recv_task, return_exceptions=True)
+    finally:
+        await hub.stop()
+
+
+async def test_webdav_apple_metadata_put_rejects_oversized_body_413(tmp_path: Path):
+    root_dir = tmp_path / "dav_root"
+    root_dir.mkdir()
+    storage = LocalStorageProvider([RootSpec(id="shared", name="Shared", path=root_dir)])
+    bridge = WebDAVBridge(
+        mac_storage=storage,
+        get_peer=lambda _pid: None,
+        list_peers=lambda: [],
+        auth_token="dav-tok",
+    )
+    app = aiohttp.web.Application(client_max_size=0)
+    app.router.add_route("*", "/{tail:.*}", bridge.handle)
+    runner = aiohttp.web.AppRunner(app)
+    await runner.setup()
+    site = aiohttp.web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+    try:
+        async with aiohttp.ClientSession() as session:
+            oversized = b"x" * (WebDAVBridge._MAX_APPLE_META_BYTES + 1)
+            async with session.put(
+                f"http://127.0.0.1:{port}/webdav/mac/shared/._big_meta",
+                headers={"Authorization": "Bearer dav-tok"},
+                data=oversized,
+            ) as r:
+                assert r.status == 413
+    finally:
+        await runner.cleanup()
+
+
+async def test_hub_browser_bridge_bypass_short_read_move_thumb_mime_and_invalid_json(tmp_path: Path):
+    import base64
+
+    hub = _make_hub(tmp_path)
+    await hub.start()
+    base = f"http://127.0.0.1:{hub.bound_port}"
+    try:
+        async with aiohttp.ClientSession() as session:
+            admin_h = await _admin_headers(session, base)
+
+            # 1) Non-web client claiming browser_bridge=True cannot bypass E2EE
+            ch = hub.pair_store.create_pairing_challenge(ttl_seconds=300)
+            hub._active_challenge = ch
+            async with session.post(
+                f"{base}/api/pair/complete",
+                json={"pin": ch.pin, "device_id": "no_ecdh_native", "device_name": "FakeBridge", "client_type": "native"},
+            ) as r:
+                assert r.status == 200
+                no_key_pair = await r.json()
+
+            async with session.ws_connect(f"{base}/ws/peer") as ws:
+                await ws.send_json(
+                    {
+                        "type": "peer_auth",
+                        "token": no_key_pair["auth_token"],
+                        "e2ee": False,
+                        "device_info": {"client_type": "native", "browser_bridge": True},
+                    }
+                )
+                msg = await ws.receive_json()
+                assert msg["type"] == "peer_auth_error"
+                assert msg["error"] == "e2ee_required"
+
+            # 2) Invalid JSON returns 400 instead of 500 across fs/pair/clipboard routes
+            for route in ("/api/mac/fs/mkdir", "/api/pair/complete", "/api/clipboard"):
+                async with session.post(
+                    f"{base}{route}",
+                    headers={**admin_h, "Content-Type": "application/json"},
+                    data="{invalid-json",
+                ) as r:
+                    assert r.status == 400, f"Expected 400 for invalid JSON on {route}, got {r.status}"
+
+            # 3) Peer thumbnail MIME restricted to image allowlist
+            pair_data, priv, _ = await _pair_peer(session, base, hub, device_id="thumb_peer")
+            static_key = __import__("noborders.core.crypto", fromlist=["derive_shared_key"]).derive_shared_key(
+                priv, pair_data["mac_pub_b64"]
+            )
+            eph_priv, eph_pub_b64 = generate_ecdh_keypair()
+            async with session.ws_connect(f"{base}/ws/peer") as ws:
+                await ws.send_json(
+                    {
+                        "type": "peer_auth",
+                        "token": pair_data["auth_token"],
+                        "e2ee": True,
+                        "ephemeral_pub_b64": eph_pub_b64,
+                        "device_info": {"client_type": "native"},
+                    }
+                )
+                ack = await ws.receive_json()
+                assert ack["type"] == "peer_auth_ok"
+                sess_key = derive_session_key(
+                    static_key, eph_priv, ack["ephemeral_pub_b64"], ack["mac_id"], ack["peer_id"]
+                )
+                rpc = RpcPeer(ws.send_str, e2ee_key=sess_key, peer_id=ack["peer_id"], e2ee_version=2, send_dir="p2h", recv_dir="h2p")
+
+                async def _fake_thumb(_params: dict) -> dict:
+                    return {
+                        "mime": "image/svg+xml",
+                        "data_b64": base64.b64encode(b"<svg onload=alert(1)/>").decode("ascii"),
+                    }
+
+                rpc.on_request("fs.thumbnail", _fake_thumb)
+
+                async def _recv() -> None:
+                    async for m in ws:
+                        if m.type == aiohttp.WSMsgType.TEXT:
+                            await rpc.handle_raw(m.data)
+
+                recv_task = asyncio.create_task(_recv())
+                try:
+                    async with session.get(
+                        f"{base}/api/peers/thumb_peer/fs/thumbnail?path=shared/pic.svg",
+                        headers=admin_h,
+                    ) as r:
+                        assert r.status == 200
+                        assert r.headers.get("Content-Type", "").split(";", 1)[0] == "image/jpeg"
+                finally:
+                    rpc.close()
+                    recv_task.cancel()
+                    await asyncio.gather(recv_task, return_exceptions=True)
+
+            # 4) move_mode=True does not delete source if short read occurs during transfer_file
+            src_file = tmp_path / "shared" / "move_src.bin"
+            src_file.write_bytes(b"0123456789")
+            orig_read_chunk = hub.storage.read_chunk
+
+            def _short_read_chunk(vpath: str, offset: int = 0, length: int = 262144):
+                if vpath.endswith("move_src.bin"):
+                    return {"data_b64": base64.b64encode(b"0123").decode("ascii")} if offset == 0 else {"data_b64": ""}
+                return orig_read_chunk(vpath, offset=offset, length=length)
+
+            hub.storage.read_chunk = _short_read_chunk  # type: ignore[method-assign]
+            try:
+                async with session.post(
+                    f"{base}/api/transfer",
+                    headers=admin_h,
+                    json={
+                        "src_device": "mac",
+                        "src_paths": ["shared/move_src.bin"],
+                        "dst_device": "mac",
+                        "dst_dir": "shared/sub_dst",
+                        "move": True,
+                    },
+                ) as r:
+                    assert r.status >= 500
+                assert src_file.exists(), "Source file must NOT be deleted after short read!"
+            finally:
+                hub.storage.read_chunk = orig_read_chunk  # type: ignore[method-assign]
+    finally:
+        await hub.stop()
+
+
+async def test_phone_agent_tls_fail_closed_and_e2ee_v2_peer_id(tmp_path: Path):
+    import base64
+    from noborders.core.config import PhoneAgentConfig
+    from noborders.phone.agent import PhonePeerAgent
+
+    root = tmp_path / "phone_root"
+    root.mkdir()
+    agent = PhonePeerAgent(
+        PhoneAgentConfig(state_dir=tmp_path / "phone_state", roots=[RootSpec(id="internal", name="Phone", path=root)]),
+        prefer_lan=True,
+    )
+
+    for url in ("https://192.168.1.50:8766", "wss://192.168.1.50:8766/ws/peer"):
+        agent.pairing["tls_cert_sha256"] = ""
+        with pytest.raises(ValueError, match="TLS certificate fingerprint"):
+            agent._lan_ssl_arg(url)
+        agent.pairing["tls_cert_sha256"] = "not-a-64-hex-sha"
+        with pytest.raises(ValueError, match="TLS certificate fingerprint"):
+            agent._lan_ssl_arg(url)
+
+    agent.pairing["tls_cert_sha256"] = "ab" * 32
+    fp = agent._lan_ssl_arg("wss://192.168.1.50:8766/ws/peer")
+    assert isinstance(fp, aiohttp.Fingerprint)
+
+    # Verify E2EE v2 fallback peer_id uses pairing["peer_id"] (not identity.device_id) when ack omits peer_id
+    static_key = bytes([0x42] * 32)
+    canonical_peer_id = "canonical_paired_peer_id"
+    assert agent.identity.device_id != canonical_peer_id
+
+    srv_eph_priv, srv_eph_pub_b64 = generate_ecdh_keypair()
+    rpc_result: dict = {}
+    rpc_done = asyncio.Event()
+
+    async def handle_health(_req: aiohttp.web.Request) -> aiohttp.web.Response:
+        return aiohttp.web.json_response({"ok": True, "device_id": "mac_test_1"})
+
+    async def handle_ws_peer(request: aiohttp.web.Request) -> aiohttp.web.WebSocketResponse:
+        ws = aiohttp.web.WebSocketResponse()
+        await ws.prepare(request)
+        first = await ws.receive_json()
+        assert first["type"] == "peer_auth"
+        # Intentionally omit "peer_id" from ack to exercise the fallback
+        await ws.send_json(
+            {
+                "type": "peer_auth_ok",
+                "e2ee": True,
+                "e2ee_v": 2,
+                "mac_id": "mac_test_1",
+                "ephemeral_pub_b64": srv_eph_pub_b64,
+            }
+        )
+        sess_key = derive_session_key(
+            static_key, srv_eph_priv, first["ephemeral_pub_b64"], "mac_test_1", canonical_peer_id
+        )
+        srv_rpc = RpcPeer(ws.send_str, e2ee_key=sess_key, peer_id=canonical_peer_id, e2ee_version=2, send_dir="h2p", recv_dir="p2h")
+
+        async def _pump() -> None:
+            async for m in ws:
+                if m.type == aiohttp.WSMsgType.TEXT:
+                    await srv_rpc.handle_raw(m.data)
+
+        pump_task = asyncio.create_task(_pump())
+        try:
+            res = await srv_rpc.call("fs.roots", {}, timeout=5.0)
+            rpc_result.update(res)
+            rpc_done.set()
+        finally:
+            srv_rpc.close()
+            pump_task.cancel()
+            await asyncio.gather(pump_task, return_exceptions=True)
+        return ws
+
+    app = aiohttp.web.Application()
+    app.router.add_get("/api/health", handle_health)
+    app.router.add_get("/ws/peer", handle_ws_peer)
+    runner = aiohttp.web.AppRunner(app)
+    await runner.setup()
+    site = aiohttp.web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+    try:
+        agent.pairing = {
+            "auth_token": "tok_test",
+            "mac_id": "mac_test_1",
+            "peer_id": canonical_peer_id,
+            "shared_key_b64": base64.b64encode(static_key).decode("ascii"),
+            "lan_urls": [f"http://127.0.0.1:{port}"],
+        }
+        await agent.start()
+        try:
+            await asyncio.wait_for(rpc_done.wait(), timeout=5.0)
+            assert any(
+                (r.get("root_id") == "internal" or r.get("path") == "internal")
+                for r in rpc_result.get("roots", [])
+            )
+        finally:
+            await agent.stop()
+    finally:
+        await runner.cleanup()
+
+
+async def test_hub_non_web_client_types_browser_bridge_and_relayed_e2ee_v1_rejected(tmp_path: Path):
+    hub = _make_hub(tmp_path)
+    await hub.start()
+    base = f"http://127.0.0.1:{hub.bound_port}"
+    try:
+        async with aiohttp.ClientSession() as session:
+            # 1) client_type=None and client_type="android" claiming browser_bridge=True are rejected
+            for idx, ct in enumerate((None, "android")):
+                ch = hub.pair_store.create_pairing_challenge(ttl_seconds=300)
+                hub._active_challenge = ch
+                pair_body: dict = {
+                    "pin": ch.pin,
+                    "device_id": f"non_web_bridge_{idx}",
+                    "device_name": f"FakeBridge{idx}",
+                    "platform": "android",
+                }
+                if ct is not None:
+                    pair_body["client_type"] = ct
+                async with session.post(f"{base}/api/pair/complete", json=pair_body) as r:
+                    assert r.status == 200
+                    paired = await r.json()
+
+                dev_info: dict = {"browser_bridge": True, "platform": "android"}
+                if ct is not None:
+                    dev_info["client_type"] = ct
+
+                async with session.ws_connect(f"{base}/ws/peer") as ws:
+                    await ws.send_json(
+                        {
+                            "type": "peer_auth",
+                            "token": paired["auth_token"],
+                            "e2ee": False,
+                            "device_info": dev_info,
+                        }
+                    )
+                    msg = await ws.receive_json()
+                    assert msg["type"] == "peer_auth_error"
+                    assert msg["error"] == "e2ee_required"
+
+            # 2) Relayed /ws/peer with internal relay secret rejects E2EE v1 downgrade (missing ephemeral_pub_b64)
+            ecdh_pair, _, _ = await _pair_peer(session, base, hub, device_id="relayed_v1_peer", with_ecdh=True)
+            async with session.ws_connect(
+                f"{base}/ws/peer",
+                headers={"X-NoBorders-Via-Relay": hub._internal_relay_secret},
+            ) as ws:
+                await ws.send_json(
+                    {
+                        "type": "peer_auth",
+                        "token": ecdh_pair["auth_token"],
+                        "e2ee": True,
+                        "device_info": {"client_type": "native"},
+                    }
+                )
+                msg = await ws.receive_json()
+                assert msg["type"] == "peer_auth_error"
+                assert msg["error"] == "e2ee_v2_required"
+    finally:
+        await hub.stop()
+
+
+def test_scoped_storage_allowed_paths_blocks_intra_root_symlinks(tmp_path: Path):
+    import io
+    import zipfile
+    from noborders.core.storage import AccessPolicy, PermissionDeniedError, ScopedStorageProvider
+
+    root_dir = tmp_path / "shared"
+    allowed_dir = root_dir / "allowed"
+    secret_dir = root_dir / "secret_dir"
+    allowed_dir.mkdir(parents=True)
+    secret_dir.mkdir(parents=True)
+
+    (allowed_dir / "ok.txt").write_text("allowed_ok", encoding="utf-8")
+    (secret_dir / "flag.txt").write_text("TOP_SECRET_FLAG", encoding="utf-8")
+    (allowed_dir / "link_flag.txt").symlink_to(Path("..") / "secret_dir" / "flag.txt")
+    (allowed_dir / "link_secret_dir").symlink_to(Path("..") / "secret_dir")
+
+    base = LocalStorageProvider([RootSpec(id="shared", name="Shared", path=root_dir)])
+    policy = AccessPolicy(allowed_paths=["shared/allowed"], denied_paths=[])
+    assert policy.denied_real_paths(base) == []
+
+    scoped = ScopedStorageProvider(base, lambda: policy)
+
+    # resolve & read_bytes reject intra-root symlink pointing to unallowed sibling
+    with pytest.raises(PermissionDeniedError):
+        scoped.resolve("shared/allowed/link_flag.txt")
+    with pytest.raises(PermissionDeniedError):
+        scoped.read_bytes("shared/allowed/link_flag.txt")
+    with pytest.raises(PermissionDeniedError):
+        scoped.read_bytes("shared/allowed/link_secret_dir/flag.txt")
+    assert scoped.read_bytes("shared/allowed/ok.txt") == b"allowed_ok"
+
+    # list_dir filters out symlinks pointing outside allowed_paths
+    listed = {e["name"] for e in scoped.list_dir("shared/allowed")["entries"]}
+    assert listed == {"ok.txt"}
+
+    # search filters out symlinks pointing outside allowed_paths
+    hits_all = {h["path"] for h in scoped.search("flag")}
+    hits_sub = {h["path"] for h in scoped.search("flag", root_vpath="shared/allowed")}
+    assert hits_all == set()
+    assert hits_sub == set()
+    assert [h["path"] for h in scoped.search("ok")] == ["shared/allowed/ok.txt"]
+
+    # build_zip_bytes excludes symlinks pointing outside allowed_paths
+    zbytes = scoped.build_zip_bytes(["shared/allowed"])
+    with zipfile.ZipFile(io.BytesIO(zbytes), "r") as zf:
+        znames = set(zf.namelist())
+    assert znames == {"allowed/ok.txt"}
+
+
+async def test_phone_agent_clip_set_rpc_rejects_oversized_image(tmp_path: Path):
+    import base64
+    from noborders.core.config import PhoneAgentConfig
+    from noborders.core.rpc import RpcError
+    from noborders.phone.agent import MAX_CLIPBOARD_IMAGE_BYTES, PhonePeerAgent
+
+    root = tmp_path / "phone_root"
+    root.mkdir()
+    received: list[dict] = []
+    agent = PhonePeerAgent(
+        PhoneAgentConfig(
+            state_dir=tmp_path / "phone_state",
+            roots=[RootSpec(id="internal", name="Phone", path=root)],
+            enable_clipboard_sync=False,
+        ),
+        on_clipboard=lambda entry: received.append(entry),
+    )
+
+    c_to_s: list[str] = []
+    s_to_c: list[str] = []
+    client_rpc = RpcPeer(lambda raw: asyncio.sleep(0, result=c_to_s.append(raw)), peer_id="client")
+    server_rpc = RpcPeer(lambda raw: asyncio.sleep(0, result=s_to_c.append(raw)), peer_id="server")
+    agent._register_phone_handlers(server_rpc)
+
+    async def _pump() -> None:
+        while True:
+            while c_to_s:
+                await server_rpc.handle_raw(c_to_s.pop(0))
+            while s_to_c:
+                await client_rpc.handle_raw(s_to_c.pop(0))
+            await asyncio.sleep(0.005)
+
+    pump_task = asyncio.create_task(_pump())
+    try:
+        oversized_raw_b64 = base64.b64encode(b"A" * (MAX_CLIPBOARD_IMAGE_BYTES + 1)).decode("ascii")
+        with pytest.raises(RpcError):
+            await client_rpc.call(
+                "clipboard.set",
+                {"kind": "image", "text": "[Image]", "image_b64": oversized_raw_b64},
+            )
+        assert received == []
+
+        huge_str_b64 = "A" * ((MAX_CLIPBOARD_IMAGE_BYTES * 4 // 3) + 64)
+        with pytest.raises(RpcError):
+            await client_rpc.call(
+                "clipboard.set",
+                {"kind": "image", "text": "[Image]", "image_b64": huge_str_b64},
+            )
+        assert received == []
+    finally:
+        client_rpc.close()
+        server_rpc.close()
+        pump_task.cancel()
+        await asyncio.gather(pump_task, return_exceptions=True)

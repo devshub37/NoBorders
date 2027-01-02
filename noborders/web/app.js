@@ -2,7 +2,6 @@
 
 import {
   $,
-  IS_MOBILE_UA,
   attachRubberBand,
   closeModal,
   connectWebSocket,
@@ -10,6 +9,7 @@ import {
   markFreqInstant,
   prefersReducedMotion,
   state,
+  toast,
 } from './js/api.js';
 import { bindAccessModalEvents, closeAccessPopover } from './js/access-modal.js';
 import { bindBrowserBridgeEvents, connectPhonePeerBridge, renderLocalShareLists } from './js/browser-bridge.js';
@@ -33,6 +33,7 @@ function initLaunchAnimation() {
   const overlay = $('nbLaunchOverlay');
   let completed = false;
   let timerId = null;
+  let teardownListeners = null;
 
   const completeLaunch = () => {
     if (completed) return;
@@ -40,6 +41,10 @@ function initLaunchAnimation() {
     if (timerId) {
       clearTimeout(timerId);
       timerId = null;
+    }
+    if (teardownListeners) {
+      teardownListeners();
+      teardownListeners = null;
     }
     rootEl.setAttribute('data-launch-state', 'complete');
     if (overlay) {
@@ -55,12 +60,20 @@ function initLaunchAnimation() {
     return;
   }
 
-  if (overlay) {
-    overlay.addEventListener('animationend', (e) => {
-      if (e.target === overlay) completeLaunch();
+  const onAnimEnd = (e) => {
+    if (e.target === overlay) completeLaunch();
+  };
+  teardownListeners = () => {
+    if (overlay) overlay.removeEventListener('animationend', onAnimEnd);
+    ['pointerdown', 'click', 'keydown'].forEach((evt) => {
+      document.removeEventListener(evt, completeLaunch);
     });
+  };
+
+  if (overlay) {
+    overlay.addEventListener('animationend', onAnimEnd);
   }
-  timerId = setTimeout(completeLaunch, 750);
+  timerId = setTimeout(completeLaunch, 2200);
   ['pointerdown', 'click', 'keydown'].forEach((evt) => {
     document.addEventListener(evt, completeLaunch, { once: true, passive: true });
   });
@@ -342,8 +355,8 @@ bindShellEvents();
 bindPairingEvents(onAuthenticated);
 bindExplorerEvents();
 bindAccessModalEvents();
+bindClipboardEvents();
 bindMediaDrawerEvents();
 bindSettingsEvents();
-bindClipboardEvents();
 bindBrowserBridgeEvents();
 initAuth(onAuthenticated);

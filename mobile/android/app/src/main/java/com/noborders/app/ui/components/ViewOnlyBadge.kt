@@ -14,8 +14,8 @@ import androidx.compose.ui.unit.sp
 
 @Composable
 fun ViewOnlyBadge(
-    darkSurface: Boolean = false,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    darkSurface: Boolean = false
 ) {
     Surface(
         shape = RoundedCornerShape(999.dp),

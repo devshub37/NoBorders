@@ -206,11 +206,30 @@ enum StreamTransfer {
         }
     }
 
+    private final class UploadProgressDelegate: NSObject, URLSessionTaskDelegate {
+        let onProgress: @Sendable (Double) -> Void
+        init(onProgress: @escaping @Sendable (Double) -> Void) {
+            self.onProgress = onProgress
+        }
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            didSendBodyData bytesSent: Int64,
+            totalBytesSent: Int64,
+            totalBytesExpectedToSend: Int64
+        ) {
+            guard totalBytesExpectedToSend > 0 else { return }
+            let frac = max(0.0, min(1.0, Double(totalBytesSent) / Double(totalBytesExpectedToSend)))
+            onProgress(frac)
+        }
+    }
+
     static func uploadViaRpcResumable(
         totalSize: Int64,
         destDirVpath: String,
         fileName: String,
         callMac: (String, [String: Any]) async throws -> [String: Any],
+        onProgress: (@Sendable (Double) -> Void)? = nil,
         readChunk: (Int64, Int) throws -> Data
     ) async throws {
         let targetPath = "\(destDirVpath)/\(fileName)"
@@ -231,6 +250,7 @@ enum StreamTransfer {
                 "dst": targetPath,
                 "overwrite": true
             ])
+            onProgress?(1.0)
             return
         }
 
@@ -245,6 +265,7 @@ enum StreamTransfer {
         }
 
         var offset = startOffset
+        onProgress?(Double(offset) / Double(totalSize))
         while offset < totalSize {
             let len = Int(min(Int64(chunkSize), totalSize - offset))
             let chunk = try readChunk(offset, len)
@@ -259,6 +280,15 @@ enum StreamTransfer {
                 "data_b64": chunk.base64EncodedString()
             ])
             offset += Int64(chunk.count)
+            onProgress?(min(1.0, Double(offset) / Double(totalSize)))
+        }
+
+        guard offset >= totalSize else {
+            throw NSError(
+                domain: "NoBorders",
+                code: 500,
+                userInfo: [NSLocalizedDescriptionKey: "Short read while uploading \(fileName): read \(offset) of \(totalSize) bytes"]
+            )
         }
 
         _ = try await callMac("fs.move", [
@@ -266,6 +296,7 @@ enum StreamTransfer {
             "dst": targetPath,
             "overwrite": true
         ])
+        onProgress?(1.0)
     }
 
     static func uploadDataToMac(
@@ -327,7 +358,8 @@ enum StreamTransfer {
         lanHttpBase: String?,
         authToken: String,
         sessionForUrl: (URL) -> URLSession,
-        callMac: (String, [String: Any]) async throws -> [String: Any]
+        callMac: (String, [String: Any]) async throws -> [String: Any],
+        onProgress: (@Sendable (Double) -> Void)? = nil
     ) async throws {
         let dir = destDirVpath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard !dir.isEmpty else {
@@ -372,9 +404,11 @@ enum StreamTransfer {
                     req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
                     req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
 
-                    let (respData, resp) = try await sessionForUrl(url).upload(for: req, fromFile: tempMultipart)
+                    let delegate = onProgress.map { UploadProgressDelegate(onProgress: $0) }
+                    let (respData, resp) = try await sessionForUrl(url).upload(for: req, fromFile: tempMultipart, delegate: delegate)
                     if let http = resp as? HTTPURLResponse {
                         if http.statusCode >= 200 && http.statusCode < 300 {
+                            onProgress?(1.0)
                             return
                         }
                         if http.statusCode == 403 {
@@ -392,7 +426,13 @@ enum StreamTransfer {
 
         let fh = try FileHandle(forReadingFrom: localURL)
         defer { try? fh.close() }
-        try await uploadViaRpcResumable(totalSize: total, destDirVpath: dir, fileName: fileName, callMac: callMac) { offset, len in
+        try await uploadViaRpcResumable(
+            totalSize: total,
+            destDirVpath: dir,
+            fileName: fileName,
+            callMac: callMac,
+            onProgress: onProgress
+        ) { offset, len in
             try fh.seek(toOffset: UInt64(offset))
             return fh.readData(ofLength: len)
         }

@@ -31,6 +31,7 @@ THEME: dict[str, str] = {
     "muted": "#6F6256",
     "brown": "#7D4E2D",
     "brown_hover": "#935C36",
+    "brown_light": "#C69A72",
     "brown_soft": "#F3EAE2",
     "green": "#1F6E43",
     "green_soft": "#E7F4EC",
@@ -41,6 +42,30 @@ THEME: dict[str, str] = {
 }
 
 _WIN_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+
+def enable_windows_dpi_awareness() -> None:
+    """Enable Per-Monitor v2 DPI awareness on Windows, with graceful fallback."""
+    if sys.platform != "win32":
+        return
+    import ctypes
+
+    try:
+        # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+        if ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):  # type: ignore[attr-defined]
+            return
+    except Exception:
+        pass
+    try:
+        # PROCESS_PER_MONITOR_DPI_AWARE = 2
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)  # type: ignore[attr-defined]
+        return
+    except Exception:
+        pass
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)  # type: ignore[attr-defined]
+    except Exception:
+        pass
 
 
 def resolve_fonts() -> tuple[str, str]:
@@ -305,11 +330,21 @@ def styled_button(
     pady: int = 6,
     scale: float = 1.0,
 ) -> "tk.Button":
-    """Create a flat, hover- and press-responsive NoBorders button (`press-down` #01)."""
+    """Create a flat, hover-, press-, and focus-responsive NoBorders button (`press-down` #01)."""
     import tkinter as tk
 
     font_family, _ = resolve_fonts()
     s = make_scaler(scale)
+
+    def _hover_border_for(base: str) -> str:
+        return THEME["border_strong"] if base in (THEME["white"], THEME["ivory"], THEME["linen"]) else THEME["brown_soft"]
+
+    def _focus_ring_for(base: str) -> str:
+        if base in (THEME["obsidian"], THEME["charcoal"], THEME["brown"], THEME["brown_hover"]):
+            return THEME["brown_light"]
+        return THEME["brown"]
+
+    focus_ring = _focus_ring_for(bg)
     btn = tk.Button(
         parent,
         text=text,
@@ -324,29 +359,49 @@ def styled_button(
         padx=s(padx),
         pady=s(pady),
         cursor="hand2",
-        highlightthickness=1,
+        takefocus=True,
+        highlightthickness=2,
         highlightbackground=bg,
+        highlightcolor=focus_ring,
     )
     btn._nb_base_bg = bg  # type: ignore[attr-defined]
     btn._nb_base_fg = fg  # type: ignore[attr-defined]
     btn._nb_base_hover = hover_bg or bg  # type: ignore[attr-defined]
     btn._nb_base_text = text  # type: ignore[attr-defined]
+    btn._nb_hover_border = _hover_border_for(bg)  # type: ignore[attr-defined]
+    btn._nb_focus_ring = focus_ring  # type: ignore[attr-defined]
     btn._nb_confirm_active = False  # type: ignore[attr-defined]
     btn._nb_hovered = False  # type: ignore[attr-defined]
+    btn._nb_focused = False  # type: ignore[attr-defined]
 
-    hover_border = THEME["border_strong"] if bg in (THEME["white"], THEME["ivory"], THEME["linen"]) else THEME["brown_soft"]
+    def _apply_idle_chrome() -> None:
+        base_bg = getattr(btn, "_nb_base_bg", bg)
+        base_hover = getattr(btn, "_nb_base_hover", base_bg)
+        h_border = getattr(btn, "_nb_hover_border", _hover_border_for(base_bg))
+        f_ring = getattr(btn, "_nb_focus_ring", _focus_ring_for(base_bg))
+        hovered = bool(getattr(btn, "_nb_hovered", False))
+        focused = bool(getattr(btn, "_nb_focused", False))
+        cur_bg = base_hover if hovered else base_bg
+        cur_border = f_ring if focused else (h_border if hovered else base_bg)
+        btn.configure(
+            bg=cur_bg,
+            highlightbackground=cur_border,
+            highlightcolor=f_ring,
+            highlightthickness=2,
+            relief="flat",
+        )
 
     def _on_enter(_e: Any) -> None:
         btn._nb_hovered = True  # type: ignore[attr-defined]
         if getattr(btn, "_nb_confirm_active", False):
             return
-        btn.configure(bg=hover_bg or bg, highlightbackground=hover_border)
+        _apply_idle_chrome()
 
     def _on_leave(_e: Any) -> None:
         btn._nb_hovered = False  # type: ignore[attr-defined]
         if getattr(btn, "_nb_confirm_active", False):
             return
-        btn.configure(bg=bg, highlightbackground=bg, relief="flat")
+        _apply_idle_chrome()
 
     def _on_press(_e: Any) -> None:
         if getattr(btn, "_nb_confirm_active", False):
@@ -356,18 +411,86 @@ def styled_button(
     def _on_release(_e: Any) -> None:
         if getattr(btn, "_nb_confirm_active", False):
             return
-        hovered = bool(getattr(btn, "_nb_hovered", False))
-        btn.configure(
-            relief="flat",
-            bg=(hover_bg or bg) if hovered else bg,
-            highlightbackground=hover_border if hovered else bg,
-        )
+        _apply_idle_chrome()
+
+    def _on_focus_in(_e: Any) -> None:
+        btn._nb_focused = True  # type: ignore[attr-defined]
+        if getattr(btn, "_nb_confirm_active", False):
+            return
+        _apply_idle_chrome()
+
+    def _on_focus_out(_e: Any) -> None:
+        btn._nb_focused = False  # type: ignore[attr-defined]
+        if getattr(btn, "_nb_confirm_active", False):
+            return
+        _apply_idle_chrome()
+
+    def _on_return(_e: Any) -> str:
+        try:
+            if str(btn.cget("state")) != "disabled":
+                btn.invoke()
+        except Exception:
+            pass
+        return "break"
 
     btn.bind("<Enter>", _on_enter)
     btn.bind("<Leave>", _on_leave)
     btn.bind("<ButtonPress-1>", _on_press)
     btn.bind("<ButtonRelease-1>", _on_release)
+    btn.bind("<FocusIn>", _on_focus_in)
+    btn.bind("<FocusOut>", _on_focus_out)
+    btn.bind("<Return>", _on_return)
     return btn
+
+
+def restyle_button(
+    btn: "tk.Button",
+    *,
+    text: Optional[str] = None,
+    bg: Optional[str] = None,
+    fg: Optional[str] = None,
+    hover_bg: Optional[str] = None,
+) -> None:
+    """Safely update a `styled_button`'s base/hover colors and text without drift."""
+    cur_bg = bg if bg is not None else getattr(btn, "_nb_base_bg", THEME["obsidian"])
+    cur_fg = fg if fg is not None else getattr(btn, "_nb_base_fg", THEME["white"])
+    if hover_bg is not None:
+        cur_hover = hover_bg
+    elif bg is None:
+        cur_hover = getattr(btn, "_nb_base_hover", cur_bg)
+    else:
+        cur_hover = cur_bg
+    cur_text = text if text is not None else getattr(btn, "_nb_base_text", "")
+    hover_border = (
+        THEME["border_strong"]
+        if cur_bg in (THEME["white"], THEME["ivory"], THEME["linen"])
+        else THEME["brown_soft"]
+    )
+    focus_ring = (
+        THEME["brown_light"]
+        if cur_bg in (THEME["obsidian"], THEME["charcoal"], THEME["brown"], THEME["brown_hover"])
+        else THEME["brown"]
+    )
+    btn._nb_base_bg = cur_bg  # type: ignore[attr-defined]
+    btn._nb_base_fg = cur_fg  # type: ignore[attr-defined]
+    btn._nb_base_hover = cur_hover  # type: ignore[attr-defined]
+    btn._nb_base_text = cur_text  # type: ignore[attr-defined]
+    btn._nb_hover_border = hover_border  # type: ignore[attr-defined]
+    btn._nb_focus_ring = focus_ring  # type: ignore[attr-defined]
+    if getattr(btn, "_nb_confirm_active", False):
+        return
+    hovered = bool(getattr(btn, "_nb_hovered", False))
+    focused = bool(getattr(btn, "_nb_focused", False))
+    btn.configure(
+        text=cur_text,
+        bg=cur_hover if hovered else cur_bg,
+        fg=cur_fg,
+        activebackground=cur_hover,
+        activeforeground=cur_fg,
+        highlightbackground=focus_ring if focused else (hover_border if hovered else cur_bg),
+        highlightcolor=focus_ring,
+        highlightthickness=2,
+    )
 
 
 def pulse_confirm_button(root: "tk.Misc", btn: Optional["tk.Button"], ok_text: str = "✓ Copied") -> None:
@@ -397,10 +520,15 @@ def pulse_confirm_button(root: "tk.Misc", btn: Optional["tk.Button"], ok_text: s
         highlightthickness=2,
         relief="flat",
     )
-    root.after(
-        140,
-        lambda: btn.winfo_exists() and getattr(btn, "_nb_confirm_active", False) and btn.configure(highlightthickness=1),
-    )
+    try:
+        root.after(
+            140,
+            lambda: btn.winfo_exists()
+            and getattr(btn, "_nb_confirm_active", False)
+            and btn.configure(highlightthickness=1),
+        )
+    except Exception:
+        pass
 
     def _restore() -> None:
         btn._nb_confirm_active = False  # type: ignore[attr-defined]
@@ -411,20 +539,29 @@ def pulse_confirm_button(root: "tk.Misc", btn: Optional["tk.Button"], ok_text: s
                 base_fg = getattr(btn, "_nb_base_fg", THEME["white"])
                 base_hover = getattr(btn, "_nb_base_hover", base_bg)
                 base_text = getattr(btn, "_nb_base_text", "")
+                hover_border = getattr(btn, "_nb_hover_border", base_bg)
+                focus_ring = getattr(btn, "_nb_focus_ring", THEME["brown"])
+                hovered = bool(getattr(btn, "_nb_hovered", False))
+                focused = bool(getattr(btn, "_nb_focused", False))
                 btn.configure(
                     text=base_text,
-                    bg=base_bg,
+                    bg=base_hover if hovered else base_bg,
                     fg=base_fg,
                     activebackground=base_hover,
                     activeforeground=base_fg,
-                    highlightbackground=base_bg,
-                    highlightthickness=1,
+                    highlightbackground=focus_ring if focused else (hover_border if hovered else base_bg),
+                    highlightcolor=focus_ring,
+                    highlightthickness=2,
                     relief="flat",
                 )
         except Exception:
             pass
 
-    btn._nb_confirm_after = root.after(1350, _restore)  # type: ignore[attr-defined]
+    try:
+        btn._nb_confirm_after = root.after(1350, _restore)  # type: ignore[attr-defined]
+    except Exception:
+        btn._nb_confirm_active = False  # type: ignore[attr-defined]
+        btn._nb_confirm_after = None  # type: ignore[attr-defined]
 
 
 def _parse_hex_rgb(color: str) -> tuple[int, int, int]:

@@ -3,6 +3,8 @@ package com.noborders.app.ui.player
 import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import androidx.compose.runtime.getValue
@@ -14,8 +16,10 @@ import androidx.compose.runtime.setValue
 import com.noborders.app.network.HybridConnectionManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer
@@ -24,6 +28,7 @@ import org.videolan.libvlc.util.VLCVideoLayout
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
+import java.util.concurrent.Executors
 
 internal class VlcEngineController(
     private val appContext: Context,
@@ -34,6 +39,10 @@ internal class VlcEngineController(
     companion object {
         const val KEY_SCALE_ORDINAL = "video_scale_ordinal"
         const val KEY_HW_ACCEL = "hw_accel_enabled"
+
+        private val teardownExecutor = Executors.newSingleThreadExecutor { r ->
+            Thread(r, "noborders-vlc-teardown").apply { isDaemon = true }
+        }
     }
 
     private var libVlc: LibVLC? = null
@@ -42,6 +51,7 @@ internal class VlcEngineController(
     private var activePfd: ParcelFileDescriptor? = null
     private var streamResolveJob: Job? = null
     private var equalizer: MediaPlayer.Equalizer? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
     var attachedLayout: VLCVideoLayout? = null
     private var viewsAttached = false
 
@@ -153,92 +163,118 @@ internal class VlcEngineController(
         }
 
         mp.setEventListener { event ->
-            when (event.type) {
-                MediaPlayer.Event.Opening -> {
-                    isBuffering = true
-                    isEnded = false
-                }
-                MediaPlayer.Event.Buffering -> {
-                    isBuffering = event.buffering < 100f
-                }
-                MediaPlayer.Event.Playing -> {
-                    isPlaying = true
-                    isEnded = false
-                    isBuffering = false
-                    val len = mp.length
-                    if (len > 0L) durationMs = len
-                    isSeekable = mp.isSeekable
-                    if (pendingResumeMs > 0L && isSeekable) {
-                        val resumeAt = pendingResumeMs
-                        pendingResumeMs = 0L
-                        if (VlcPlayerCore.shouldResumeFromPosition(resumeAt, durationMs)) {
-                            runCatching { mp.time = resumeAt }
-                            positionMs = resumeAt
-                            showTransientInfo("Resumed at ${VlcPlayerCore.millisToString(resumeAt)}")
-                        }
+            val eventType = event.type
+            val bufferingPct = event.buffering
+            val seekable = event.seekable
+            val lengthChanged = event.lengthChanged
+            val timeChanged = event.timeChanged
+            val voutCount = event.voutCount
+            val runnable = Runnable {
+                if (mediaPlayer !== mp) return@Runnable
+                handlePlayerEvent(mp, eventType, bufferingPct, seekable, lengthChanged, timeChanged, voutCount)
+            }
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                runnable.run()
+            } else {
+                mainHandler.post(runnable)
+            }
+        }
+    }
+
+    private fun handlePlayerEvent(
+        mp: MediaPlayer,
+        eventType: Int,
+        bufferingPct: Float,
+        seekable: Boolean,
+        lengthChanged: Long,
+        timeChanged: Long,
+        voutCount: Int
+    ) {
+        when (eventType) {
+            MediaPlayer.Event.Opening -> {
+                isBuffering = true
+                isEnded = false
+            }
+            MediaPlayer.Event.Buffering -> {
+                isBuffering = bufferingPct < 100f
+            }
+            MediaPlayer.Event.Playing -> {
+                isPlaying = true
+                isEnded = false
+                isBuffering = false
+                val len = mp.length
+                if (len > 0L) durationMs = len
+                isSeekable = mp.isSeekable
+                if (pendingResumeMs > 0L && isSeekable) {
+                    val resumeAt = pendingResumeMs
+                    pendingResumeMs = 0L
+                    if (VlcPlayerCore.shouldResumeFromPosition(resumeAt, durationMs)) {
+                        runCatching { mp.time = resumeAt }
+                        positionMs = resumeAt
+                        showTransientInfo("Resumed at ${VlcPlayerCore.millisToString(resumeAt)}")
                     }
+                }
+                mp.getCurrentVideoTrack()?.let { vt ->
+                    if (vt.width > 0 && vt.height > 0) {
+                        videoWidth = vt.width
+                        videoHeight = vt.height
+                    }
+                }
+                refreshTracksAndChapters()
+            }
+            MediaPlayer.Event.Paused, MediaPlayer.Event.Stopped -> {
+                isPlaying = false
+            }
+            MediaPlayer.Event.SeekableChanged -> {
+                isSeekable = seekable
+            }
+            MediaPlayer.Event.LengthChanged -> {
+                if (lengthChanged > 0L) durationMs = lengthChanged
+            }
+            MediaPlayer.Event.TimeChanged -> {
+                val t = timeChanged.coerceAtLeast(0L)
+                positionMs = t
+                if (abRepeat.shouldLoopToStart(t)) {
+                    runCatching { mp.time = abRepeat.startMs }
+                    positionMs = abRepeat.startMs
+                }
+            }
+            MediaPlayer.Event.ESAdded, MediaPlayer.Event.ESDeleted, MediaPlayer.Event.ESSelected -> {
+                refreshTracksAndChapters()
+            }
+            MediaPlayer.Event.Vout -> {
+                if (voutCount > 0) {
                     mp.getCurrentVideoTrack()?.let { vt ->
                         if (vt.width > 0 && vt.height > 0) {
                             videoWidth = vt.width
                             videoHeight = vt.height
                         }
                     }
-                    refreshTracksAndChapters()
                 }
-                MediaPlayer.Event.Paused, MediaPlayer.Event.Stopped -> {
-                    isPlaying = false
-                }
-                MediaPlayer.Event.SeekableChanged -> {
-                    isSeekable = event.seekable
-                }
-                MediaPlayer.Event.LengthChanged -> {
-                    if (event.lengthChanged > 0L) durationMs = event.lengthChanged
-                }
-                MediaPlayer.Event.TimeChanged -> {
-                    val t = event.timeChanged.coerceAtLeast(0L)
-                    positionMs = t
-                    if (abRepeat.shouldLoopToStart(t)) {
-                        runCatching { mp.time = abRepeat.startMs }
-                        positionMs = abRepeat.startMs
+            }
+            MediaPlayer.Event.EndReached -> {
+                isPlaying = false
+                isBuffering = false
+                savePlaybackPosition(0L)
+                when {
+                    sleepStopAtEnd -> {
+                        sleepStopAtEnd = false
+                        showTransientInfo("Sleep timer paused playback")
+                    }
+                    repeatOne -> {
+                        mp.stop()
+                        mp.play()
+                    }
+                    else -> {
+                        isEnded = true
+                        if (durationMs > 0L) positionMs = durationMs
                     }
                 }
-                MediaPlayer.Event.ESAdded, MediaPlayer.Event.ESDeleted, MediaPlayer.Event.ESSelected -> {
-                    refreshTracksAndChapters()
-                }
-                MediaPlayer.Event.Vout -> {
-                    if (event.voutCount > 0) {
-                        mp.getCurrentVideoTrack()?.let { vt ->
-                            if (vt.width > 0 && vt.height > 0) {
-                                videoWidth = vt.width
-                                videoHeight = vt.height
-                            }
-                        }
-                    }
-                }
-                MediaPlayer.Event.EndReached -> {
-                    isPlaying = false
-                    isBuffering = false
-                    savePlaybackPosition(0L)
-                    when {
-                        sleepStopAtEnd -> {
-                            sleepStopAtEnd = false
-                            showTransientInfo("Sleep timer paused playback")
-                        }
-                        repeatOne -> {
-                            mp.stop()
-                            mp.play()
-                        }
-                        else -> {
-                            isEnded = true
-                            if (durationMs > 0L) positionMs = durationMs
-                        }
-                    }
-                }
-                MediaPlayer.Event.EncounteredError -> {
-                    isPlaying = false
-                    isBuffering = false
-                    errorMsg = "Could not decode this media file."
-                }
+            }
+            MediaPlayer.Event.EncounteredError -> {
+                isPlaying = false
+                isBuffering = false
+                errorMsg = "Could not decode this media file."
             }
         }
     }
@@ -431,33 +467,53 @@ internal class VlcEngineController(
         showTransientInfo("EQ: ${eqPresetNames.getOrElse(index) { "Preset" }}")
     }
 
-    fun loadExternalSubtitle(uri: Uri) {
-        val mp = mediaPlayer ?: return
+    private fun pruneSubtitleCache(subDir: File) {
         runCatching {
-            val subDir = File(appContext.cacheDir, "vlc_subs").apply { mkdirs() }
-            var name = "subtitle.srt"
-            appContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                if (c.moveToFirst()) {
-                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (idx >= 0 && !c.isNull(idx)) {
-                        c.getString(idx)?.takeIf { it.isNotBlank() }?.let { name = it }
-                    }
+            val now = System.currentTimeMillis()
+            val maxAgeMs = 7L * 24L * 60L * 60L * 1000L
+            val files = subDir.listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() } ?: return
+            files.forEachIndexed { idx, file ->
+                if (idx >= 16 || (now - file.lastModified() > maxAgeMs)) {
+                    file.delete()
                 }
             }
-            val safeName = name.replace(Regex("[^A-Za-z0-9._-]"), "_")
-            val dest = File(subDir, safeName)
-            appContext.contentResolver.openInputStream(uri)?.use { ins ->
-                FileOutputStream(dest).use { outs -> ins.copyTo(outs) }
-            } ?: throw IllegalStateException("Cannot read subtitle file")
-            val ok = mp.addSlave(IMedia.Slave.Type.Subtitle, Uri.fromFile(dest), true)
-            if (ok) {
-                refreshTracksAndChapters()
-                showTransientInfo("Loaded subtitle: $name")
-            } else {
-                showTransientInfo("Could not load subtitle")
+        }
+    }
+
+    fun loadExternalSubtitle(uri: Uri) {
+        val mp = mediaPlayer ?: return
+        scope.launch {
+            runCatching {
+                val (dest, name) = withContext(Dispatchers.IO) {
+                    val subDir = File(appContext.cacheDir, "vlc_subs").apply { mkdirs() }
+                    pruneSubtitleCache(subDir)
+                    var subName = "subtitle.srt"
+                    appContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) {
+                            val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (idx >= 0 && !c.isNull(idx)) {
+                                c.getString(idx)?.takeIf { it.isNotBlank() }?.let { subName = it }
+                            }
+                        }
+                    }
+                    val safeName = subName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                    val target = File(subDir, "${System.currentTimeMillis()}_$safeName")
+                    appContext.contentResolver.openInputStream(uri)?.use { ins ->
+                        FileOutputStream(target).use { outs -> ins.copyTo(outs) }
+                    } ?: throw IllegalStateException("Cannot read subtitle file")
+                    target to subName
+                }
+                if (mediaPlayer !== mp) return@runCatching
+                val ok = mp.addSlave(IMedia.Slave.Type.Subtitle, Uri.fromFile(dest), true)
+                if (ok) {
+                    refreshTracksAndChapters()
+                    showTransientInfo("Loaded subtitle: $name")
+                } else {
+                    showTransientInfo("Could not load subtitle")
+                }
+            }.onFailure {
+                showTransientInfo("Subtitle error: ${it.message}")
             }
-        }.onFailure {
-            showTransientInfo("Subtitle error: ${it.message}")
         }
     }
 
@@ -575,19 +631,31 @@ internal class VlcEngineController(
     fun releaseVlcEngine() {
         streamResolveJob?.cancel()
         streamResolveJob = null
-        if (viewsAttached) {
-            runCatching { mediaPlayer?.detachViews() }
-            viewsAttached = false
-        }
-        mediaPlayer?.setEventListener(null)
-        runCatching { mediaPlayer?.stop() }
-        runCatching { activeMedia?.release() }
-        activeMedia = null
-        runCatching { mediaPlayer?.release() }
+        mainHandler.removeCallbacksAndMessages(null)
+        val mp = mediaPlayer
+        val vlc = libVlc
+        val media = activeMedia
+        val pfd = activePfd
+        val wasAttached = viewsAttached
+
         mediaPlayer = null
-        runCatching { libVlc?.release() }
         libVlc = null
-        runCatching { activePfd?.close() }
+        activeMedia = null
         activePfd = null
+        viewsAttached = false
+
+        if (wasAttached && mp != null) {
+            runCatching { mp.detachViews() }
+        }
+        mp?.setEventListener(null)
+
+        if (mp == null && vlc == null && media == null && pfd == null) return
+        teardownExecutor.execute {
+            runCatching { mp?.stop() }
+            runCatching { media?.release() }
+            runCatching { mp?.release() }
+            runCatching { vlc?.release() }
+            runCatching { pfd?.close() }
+        }
     }
 }

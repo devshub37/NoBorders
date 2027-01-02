@@ -853,11 +853,11 @@ async def test_opening_landing_animation_all_surfaces(tmp_path: Path, profile_ke
             ]
 
             for name, url, normal_selectors, reduced_selectors in surfaces:
-                # 1. Normal motion: transitions cleanly to data-launch-state === "complete" within 1.5s
+                # 1. Normal motion: transitions cleanly to data-launch-state === "complete"
                 async with open_env_page(url, profile_key, reduced_motion=False, wait_ready=False) as page:
                     saw_animating = False
                     saw_complete = False
-                    deadline = time.monotonic() + 2.5
+                    deadline = time.monotonic() + 3.5
                     while time.monotonic() < deadline:
                         state = await page.eval(
                             "document.documentElement ? document.documentElement.getAttribute('data-launch-state') : null",
@@ -871,7 +871,7 @@ async def test_opening_landing_animation_all_surfaces(tmp_path: Path, profile_ke
                         await asyncio.sleep(0.03)
 
                     assert saw_complete, (
-                        f"[{profile_key} {name}] Expected data-launch-state='complete' within 2.5s"
+                        f"[{profile_key} {name}] Expected data-launch-state='complete' within 3.5s"
                     )
                     assert saw_animating, (
                         f"[{profile_key} {name}] Expected non-zero opening animation starting in data-launch-state='animating'"

@@ -1479,3 +1479,64 @@ async def test_website_r8_scroll_progress_reveals_and_404(
             assert info["overflow"] <= 1, f"404.html horizontal overflow at {width}x{height}: {info}"
             assert all(lk["w"] > 40 and lk["h"] >= 40 for lk in info["links"]), f"404.html links undersized: {info}"
             page404.assert_no_errors(f"r8_404_{width}x{height}")
+
+
+def test_website_security_headers_download_allowlist_seo_and_dead_assets() -> None:
+    """Verify static website CSP/security headers, APK allowlist, SEO metadata, and asset cleanup."""
+    import re
+
+    vercel_cfg = json.loads((WEBSITE_DIR / "vercel.json").read_text(encoding="utf-8"))
+    firebase_cfg = json.loads((REPO_ROOT / "firebase.json").read_text(encoding="utf-8"))
+
+    def _headers_map(entries: list[dict[str, Any]], source_match: str) -> dict[str, str]:
+        for rule in entries:
+            if rule.get("source") == source_match:
+                return {h["key"]: h["value"] for h in rule.get("headers", [])}
+        raise AssertionError(f"Missing header rule for {source_match!r}")
+
+    vercel_global = _headers_map(vercel_cfg["headers"], "/(.*)")
+    vercel_assets = _headers_map(vercel_cfg["headers"], "/assets/(.*)")
+    fb_global = _headers_map(firebase_cfg["hosting"]["headers"], "**")
+    fb_assets = _headers_map(firebase_cfg["hosting"]["headers"], "/assets/**")
+
+    for label, hdrs in (("vercel.json", vercel_global), ("firebase.json", fb_global)):
+        csp = hdrs.get("Content-Security-Policy", "")
+        assert csp, f"Missing Content-Security-Policy in {label}"
+        script_src_match = re.search(r"script-src\s+([^;]+)", csp)
+        assert script_src_match, f"Missing script-src in {label} CSP: {csp}"
+        assert "'unsafe-inline'" not in script_src_match.group(1), (
+            f"script-src must not allow 'unsafe-inline' in {label}: {csp}"
+        )
+        assert hdrs.get("X-Frame-Options") == "SAMEORIGIN", f"Unexpected X-Frame-Options in {label}"
+        assert "max-age=" in hdrs.get("Strict-Transport-Security", ""), f"Missing HSTS in {label}"
+        assert hdrs.get("Permissions-Policy"), f"Missing Permissions-Policy in {label}"
+
+    for label, hdrs in (("vercel.json", vercel_assets), ("firebase.json", fb_assets)):
+        cc = hdrs.get("Cache-Control", "")
+        assert cc == "public, max-age=3600, must-revalidate", f"Unexpected /assets/ Cache-Control in {label}: {cc!r}"
+        assert "immutable" not in cc, f"Unhashed /assets/ must not be immutable in {label}: {cc!r}"
+
+    download_mjs = (WEBSITE_DIR / "api" / "download.mjs").read_text(encoding="utf-8")
+    for apk_name in ("NoBorders.apk", "NoBorders-arm64-v8a.apk", "NoBorders-armeabi-v7a.apk"):
+        assert f"'{apk_name}'" in download_mjs, f"Missing {apk_name} in download.mjs allowlist"
+    assert "decodeURIComponent" in download_mjs
+    assert "try {" in download_mjs and "status: 400" in download_mjs
+
+    index_html = (WEBSITE_DIR / "index.html").read_text(encoding="utf-8")
+    assert '<link rel="canonical"' in index_html
+    assert 'property="og:url"' in index_html
+
+    styles_css = (WEBSITE_DIR / "styles.css").read_text(encoding="utf-8")
+    assert "sections.css" not in styles_css
+    assert not (WEBSITE_DIR / "css" / "sections.css").exists()
+
+    assert (WEBSITE_DIR / "robots.txt").is_file() and (WEBSITE_DIR / "robots.txt").read_text(encoding="utf-8").strip()
+    assert (WEBSITE_DIR / "sitemap.xml").is_file() and "<urlset" in (WEBSITE_DIR / "sitemap.xml").read_text(encoding="utf-8")
+
+    for removed in (
+        WEBSITE_DIR / "assets" / "icons" / "ios.svg",
+        WEBSITE_DIR / "assets" / "icons" / "macOS.svg",
+        REPO_ROOT / "noborders" / "web" / "icons" / "favicon-64.png",
+        WEBSITE_DIR / "firebase-config.json",
+    ):
+        assert not removed.exists(), f"Zero-reference asset should be deleted: {removed}"

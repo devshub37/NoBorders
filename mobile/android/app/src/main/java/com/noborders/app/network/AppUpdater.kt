@@ -197,6 +197,17 @@ internal class AppUpdater(
             return Triple(abiUrl, abiSha, abiVc ?: uniVc)
         }
 
+        internal fun isAllowedOfficialHttpsHost(host: String): Boolean {
+            val clean = host.trim().lowercase(Locale.ROOT)
+            if (clean.isEmpty()) return false
+            return clean == "github.com" ||
+                clean == "api.github.com" ||
+                clean.endsWith(".githubusercontent.com") ||
+                clean == "noborders-beta.vercel.app" ||
+                clean == "noborders.app" ||
+                clean.endsWith(".noborders.app")
+        }
+
         internal fun shouldSurfaceUpdateDialog(
             latestVersion: String,
             force: Boolean,
@@ -234,7 +245,7 @@ internal class AppUpdater(
                 ?.removePrefix("v")
                 ?.removePrefix("V")
                 ?.takeIf { it.isNotBlank() }
-                ?: "0.6.7"
+                ?: "0.6.8"
             val verCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 info.longVersionCode
             } else {
@@ -243,7 +254,7 @@ internal class AppUpdater(
             }
             verName to verCode
         } catch (_: Exception) {
-            "0.6.7" to 607L
+            "0.6.8" to 608L
         }
     }
 
@@ -309,16 +320,14 @@ internal class AppUpdater(
             if (!granted) return
         }
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                UPDATE_CHANNEL_ID,
-                "App Updates",
-                NotificationManager.IMPORTANCE_DEFAULT
-            ).apply {
-                description = "Alerts when a new version of NoBorders is released"
-            }
-            nm.createNotificationChannel(channel)
+        val channel = NotificationChannel(
+            UPDATE_CHANNEL_ID,
+            "App Updates",
+            NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            description = "Alerts when a new version of NoBorders is released"
         }
+        nm.createNotificationChannel(channel)
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_OPEN_UPDATE_PROMPT, true)
@@ -372,22 +381,43 @@ internal class AppUpdater(
             a.port == b.port
     }
 
-    private fun isValidUpdateDownloadUrl(rawUrl: String): Boolean {
+    internal fun isValidUpdateDownloadUrl(rawUrl: String): Boolean {
         val httpUrl = rawUrl.trim().toHttpUrlOrNull() ?: return false
+        val activeLan = activeLanHttpBaseProvider()?.trimEnd('/')
+        val matchesActive = !activeLan.isNullOrBlank() && isSameHttpOrigin(rawUrl, activeLan)
+        val matchesSavedLan = savedHostsProvider().any { host ->
+            host.lanUrls.any { isSameHttpOrigin(rawUrl, it) }
+        }
+        val isKnownLanOrigin = matchesActive || matchesSavedLan
+
         if (httpUrl.scheme.equals("https", ignoreCase = true) && httpUrl.host.isNotBlank()) {
-            return true
+            return isAllowedOfficialHttpsHost(httpUrl.host) ||
+                (isKnownLanOrigin && isLocalOrPrivateHost(httpUrl.host))
         }
         if (httpUrl.scheme.equals("http", ignoreCase = true) &&
-            httpUrl.encodedPath == "/download/NoBorders.apk"
+            httpUrl.encodedPath.startsWith("/download/NoBorders") &&
+            httpUrl.encodedPath.endsWith(".apk", ignoreCase = true)
         ) {
-            val activeLan = activeLanHttpBaseProvider()?.trimEnd('/')
-            val matchesActive = !activeLan.isNullOrBlank() && isSameHttpOrigin(rawUrl, activeLan)
-            val matchesSavedLan = savedHostsProvider().any { host ->
-                host.lanUrls.any { isSameHttpOrigin(rawUrl, it) }
-            }
-            return matchesActive || matchesSavedLan || isLocalOrPrivateHost(httpUrl.host)
+            return isKnownLanOrigin && isLocalOrPrivateHost(httpUrl.host)
         }
         return false
+    }
+
+    private fun pruneStaleUpdateFiles(updatesDir: File, keepFile: File? = null) {
+        runCatching {
+            if (!updatesDir.isDirectory) return
+            val now = System.currentTimeMillis()
+            val maxAgeMs = 24L * 60L * 60L * 1000L
+            for (f in updatesDir.listFiles().orEmpty()) {
+                if (!f.isFile) continue
+                if (keepFile != null && f.absolutePath == keepFile.absolutePath) continue
+                val isPart = f.name.endsWith(".part")
+                val isOld = now - f.lastModified() > maxAgeMs
+                if (isPart || isOld || f.name != UPDATE_APK_FILENAME) {
+                    f.delete()
+                }
+            }
+        }
     }
 
     private fun extractAssetFields(
@@ -551,8 +581,7 @@ internal class AppUpdater(
             _updateState.value = st.copy(readyApkPath = null, progress = 0f)
             return
         }
-        val canInstall = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
-            context.packageManager.canRequestPackageInstalls()
+        val canInstall = context.packageManager.canRequestPackageInstalls()
         if (canInstall && st.statusMessage == "Allow app installs in Settings, then tap Install") {
             val verLabel = st.latestVersion?.let { "v$it " } ?: ""
             _updateState.value = st.copy(
@@ -652,14 +681,13 @@ internal class AppUpdater(
             var readyPath: String? = null
 
             if (!updateAvailable) {
-                runCatching {
-                    cachedApk.delete()
-                    File(updatesDir, "$UPDATE_APK_FILENAME.part").delete()
-                }
+                pruneStaleUpdateFiles(updatesDir, keepFile = null)
+                runCatching { cachedApk.delete() }
                 if (!versionIsNewer) {
                     cancelUpdateNotification()
                 }
             } else {
+                pruneStaleUpdateFiles(updatesDir, keepFile = cachedApk)
                 val prev = _updateState.value
                 val sameTarget = prev.readyApkPath == cachedApk.absolutePath &&
                     prev.downloadUrl == parsed.downloadUrl &&
@@ -768,6 +796,7 @@ internal class AppUpdater(
         }
 
         val updatesDir = File(context.cacheDir, UPDATE_CACHE_DIR).apply { mkdirs() }
+        pruneStaleUpdateFiles(updatesDir, keepFile = null)
         val partFile = File(updatesDir, "$UPDATE_APK_FILENAME.part")
         val finalFile = File(updatesDir, UPDATE_APK_FILENAME)
         partFile.delete()
@@ -934,9 +963,7 @@ internal class AppUpdater(
             return
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            !context.packageManager.canRequestPackageInstalls()
-        ) {
+        if (!context.packageManager.canRequestPackageInstalls()) {
             _updateState.value = st.copy(
                 readyApkPath = apkFile.absolutePath,
                 statusMessage = "Allow app installs in Settings, then tap Install",

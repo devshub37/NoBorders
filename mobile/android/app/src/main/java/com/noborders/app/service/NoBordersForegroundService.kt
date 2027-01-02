@@ -1,6 +1,7 @@
 package com.noborders.app.service
 
 import android.app.AlarmManager
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -14,28 +15,36 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
+import android.util.Log
 import androidx.core.app.ServiceCompat
 import com.noborders.app.network.HybridConnectionManager
 import com.noborders.app.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 class NoBordersForegroundService : Service() {
 
     companion object {
         const val ACTION_STOP_SERVICE = "com.noborders.app.ACTION_STOP_SERVICE"
+        private const val TAG = "NoBordersFGS"
         private const val CHANNEL_ID = "noborders_sync"
         private const val NOTIF_ID = 1001
+        private const val WAKE_LOCK_TIMEOUT_MS = 10L * 60L * 1000L
+        private const val WAKE_LOCK_RENEW_MS = 8L * 60L * 1000L
     }
 
     private lateinit var manager: HybridConnectionManager
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var wakeRenewJob: Job? = null
     private var stoppedByUser = false
     private var timedOut = false
 
@@ -44,6 +53,7 @@ class NoBordersForegroundService : Service() {
         manager = HybridConnectionManager.get(applicationContext)
         startForegroundSafe("Sharing storage & clipboard with connected device")
         acquireKeepAliveLocks()
+        startWakeRenewLoop()
         manager.start()
 
         serviceScope.launch {
@@ -89,11 +99,14 @@ class NoBordersForegroundService : Service() {
 
     override fun onTimeout(startId: Int, fgsType: Int) {
         timedOut = true
+        wakeRenewJob?.cancel()
         releaseKeepAliveLocks()
+        stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf(startId)
     }
 
     override fun onDestroy() {
+        wakeRenewJob?.cancel()
         serviceScope.cancel()
         releaseKeepAliveLocks()
         if (!stoppedByUser && !timedOut && manager.isPaired()) {
@@ -103,6 +116,18 @@ class NoBordersForegroundService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun startWakeRenewLoop() {
+        wakeRenewJob?.cancel()
+        wakeRenewJob = serviceScope.launch {
+            while (isActive) {
+                delay(WAKE_LOCK_RENEW_MS)
+                if (!stoppedByUser && !timedOut && manager.isPaired()) {
+                    acquireKeepAliveLocks()
+                }
+            }
+        }
+    }
 
     private fun startForegroundSafe(text: String) {
         try {
@@ -118,7 +143,11 @@ class NoBordersForegroundService : Service() {
             } else {
                 startForeground(NOTIF_ID, notif)
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && e is ForegroundServiceStartNotAllowedException) {
+                Log.w(TAG, "Foreground service start not allowed in current app state", e)
+                stopSelf()
+            }
         }
     }
 
@@ -140,7 +169,9 @@ class NoBordersForegroundService : Service() {
                 }
             }
             if (wakeLock?.isHeld == false) {
-                wakeLock?.acquire()
+                wakeLock?.acquire(WAKE_LOCK_TIMEOUT_MS)
+            } else if (wakeLock?.isHeld == true) {
+                wakeLock?.acquire(WAKE_LOCK_TIMEOUT_MS)
             }
         } catch (_: Exception) {
         }
@@ -182,23 +213,20 @@ class NoBordersForegroundService : Service() {
         try {
             val restartIntent = Intent(applicationContext, NoBordersForegroundService::class.java)
             val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            val pending = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                PendingIntent.getForegroundService(applicationContext, 2001, restartIntent, piFlags)
-            } else {
-                PendingIntent.getService(applicationContext, 2001, restartIntent, piFlags)
-            }
+            val pending = PendingIntent.getForegroundService(applicationContext, 2001, restartIntent, piFlags)
             val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager
             am?.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + delayMs, pending)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && e is ForegroundServiceStartNotAllowedException) {
+                Log.w(TAG, "Cannot schedule foreground service restart", e)
+            }
         }
     }
 
     private fun createChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val ch = NotificationChannel(CHANNEL_ID, "NoBorders Link", NotificationManager.IMPORTANCE_LOW)
-            ch.setShowBadge(false)
-            getSystemService(NotificationManager::class.java)?.createNotificationChannel(ch)
-        }
+        val ch = NotificationChannel(CHANNEL_ID, "NoBorders Link", NotificationManager.IMPORTANCE_LOW)
+        ch.setShowBadge(false)
+        getSystemService(NotificationManager::class.java)?.createNotificationChannel(ch)
     }
 
     private fun buildNotification(text: String): Notification {
@@ -222,13 +250,7 @@ class NoBordersForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(this, CHANNEL_ID)
-        } else {
-            @Suppress("DEPRECATION")
-            Notification.Builder(this)
-        }
-        val notifBuilder = builder
+        val notifBuilder = Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("NoBorders Active")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.stat_notify_sync)

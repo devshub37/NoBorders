@@ -12,7 +12,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -39,7 +38,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -98,27 +96,25 @@ fun LaunchOverlay(
         }
 
         launch {
-            ringOne.animateTo(1f, animationSpec = tween(600, easing = FastOutSlowInEasing))
+            ringOne.animateTo(1f, animationSpec = tween(1500, easing = FastOutSlowInEasing))
         }
         launch {
-            delay(120)
-            ringTwo.animateTo(1f, animationSpec = tween(540, easing = FastOutSlowInEasing))
+            delay(320)
+            ringTwo.animateTo(1f, animationSpec = tween(1400, easing = FastOutSlowInEasing))
         }
         launch {
-            titleReveal.animateTo(1f, animationSpec = tween(380, easing = FastOutSlowInEasing))
+            titleReveal.animateTo(1f, animationSpec = tween(900, easing = FastOutSlowInEasing))
         }
         launch {
-            delay(70)
-            subtitleReveal.animateTo(1f, animationSpec = tween(360, easing = FastOutSlowInEasing))
+            delay(240)
+            subtitleReveal.animateTo(1f, animationSpec = tween(880, easing = FastOutSlowInEasing))
         }
 
-        progress.animateTo(1f, animationSpec = tween(500, easing = FastOutSlowInEasing))
-        delay(50)
-        overlayAlpha.animateTo(0f, animationSpec = tween(150, easing = FastOutSlowInEasing))
+        progress.animateTo(1f, animationSpec = tween(1550, easing = FastOutSlowInEasing))
+        delay(180)
+        overlayAlpha.animateTo(0f, animationSpec = tween(320, easing = FastOutSlowInEasing))
         finishOnce()
     }
-
-    val pct = (progress.value * 100f).toInt().coerceIn(0, 100)
 
     Box(
         modifier = modifier
@@ -225,35 +221,22 @@ fun LaunchOverlay(
                 }
             }
 
-            // Preloader Counter hairline (#50 / seq #48)
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(7.dp)
+            // Minimal 2dp bronze hairline sweep (clean, no percentage readout)
+            Box(
+                modifier = Modifier
+                    .width(156.dp)
+                    .height(2.dp)
+                    .clip(CircleShape)
+                    .background(NbWhite.copy(alpha = 0.14f))
             ) {
                 Box(
                     modifier = Modifier
-                        .width(156.dp)
-                        .height(2.dp)
-                        .clip(CircleShape)
-                        .background(NbWhite.copy(alpha = 0.14f))
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                scaleX = progress.value.coerceAtLeast(0.02f)
-                                transformOrigin = TransformOrigin(0f, 0.5f)
-                            }
-                            .background(NbBrownLight)
-                    )
-                }
-                Spacer(modifier = Modifier.height(1.dp))
-                Text(
-                    text = "$pct%",
-                    color = NbBrownLight.copy(alpha = 0.88f),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    style = TextStyle(fontFeatureSettings = "tnum")
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = progress.value.coerceAtLeast(0.02f)
+                            transformOrigin = TransformOrigin(0f, 0.5f)
+                        }
+                        .background(NbBrownLight)
                 )
             }
         }

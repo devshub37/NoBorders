@@ -121,7 +121,7 @@ async def test_web_ui_upload_zip_qr_and_local_tls(tmp_path: Path, monkeypatch):
             pt = urllib.parse.parse_qs(parsed.query)["pair_token"][0]
             async with session.post(
                 f"{base}/api/pair/complete",
-                json={"pair_token": pt, "device_name": "Safari Phone", "platform": "ios"},
+                json={"pair_token": pt, "device_name": "Safari Phone", "platform": "ios", "client_type": "web"},
             ) as r:
                 assert r.status == 200
                 qr_pair = await r.json()

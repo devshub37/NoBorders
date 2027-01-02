@@ -86,4 +86,21 @@ class SafDocumentHelperTest {
             SafDocumentHelper.resolveMimeType("blob.unknownext", "", isDir = false)
         )
     }
+
+    @Test
+    fun validateOpenModeSupportsReadAndWriteTruncateAndRejectsRwWa() {
+        assertEquals(SafDocumentHelper.SafOpenMode.READ_ONLY, SafDocumentHelper.validateOpenMode("r"))
+        assertEquals(SafDocumentHelper.SafOpenMode.WRITE_TRUNCATE, SafDocumentHelper.validateOpenMode("w"))
+        assertEquals(SafDocumentHelper.SafOpenMode.WRITE_TRUNCATE, SafDocumentHelper.validateOpenMode("wt"))
+
+        for (bad in listOf("rw", "rwt", "wa", "a", "")) {
+            var threw = false
+            try {
+                SafDocumentHelper.validateOpenMode(bad)
+            } catch (_: UnsupportedOperationException) {
+                threw = true
+            }
+            assertTrue("Expected UnsupportedOperationException for mode '$bad'", threw)
+        }
+    }
 }

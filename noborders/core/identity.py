@@ -410,8 +410,7 @@ class PairStore:
         target.known_ips = ip_list[-16:]
 
         # Keep existing explicit restrictions so a re-pair/merge never weakens privacy
-        if not target.readonly and other.readonly and other.last_seen >= target.last_seen:
-            target.readonly = True
+        target.readonly = bool(target.readonly or other.readonly)
         if target.allowed_roots is None and other.allowed_roots is not None:
             target.allowed_roots = list(other.allowed_roots)
         if target.allowed_paths is None and other.allowed_paths is not None:
@@ -665,7 +664,7 @@ class PairStore:
                 pop_rejected = True
                 if clean_hw and existing.hardware_id and hmac.compare_digest(clean_hw, existing.hardware_id):
                     clean_hw = None
-                if clean_fp and existing.device_fingerprint and clean_fp == existing.device_fingerprint:
+                if clean_fp and existing.device_fingerprint and hmac.compare_digest(clean_fp, existing.device_fingerprint):
                     clean_fp = None
                 existing = None
 

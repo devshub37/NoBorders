@@ -11,6 +11,7 @@ import logging
 import os
 import re
 import secrets
+import tempfile
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -22,15 +23,25 @@ from aiohttp import web
 from ..core.config import RelayConfig
 from ..core.crypto import verify_p256
 from ..core.ratelimit import SlidingWindowRateLimiter
+from ..core.relay_framing import (
+    FRAME_HTTP_REQ_CHUNK,
+    FRAME_HTTP_RES_CHUNK,
+    decode_http_chunk_frame,
+    encode_http_chunk_frame,
+)
 
 logger = logging.getLogger(__name__)
-
-FRAME_HTTP_REQ_CHUNK = 0x01
-FRAME_HTTP_RES_CHUNK = 0x02
 
 MAX_PENDING_HTTP_STREAM_QUEUE = 64
 MAX_PENDING_HTTP_STREAMS_PER_MAC = 128
 MAX_PENDING_HTTP_STREAMS_TOTAL = 512
+MAX_PINNED_HOSTS = 4096
+PINNED_HOST_TTL_SECONDS = 90 * 86400
+_STRIPPED_RELAY_HEADERS = {
+    "x-real-ip",
+    "forwarded",
+    "x-noborders-via-relay",
+}
 
 _ROOT_SCRIPT = """
     (() => {
@@ -102,27 +113,6 @@ _RELAY_CSP = (
 )
 
 
-def encode_http_chunk_frame(kind: int, req_id: str, payload: bytes) -> bytes:
-    """Encode a binary bulk HTTP chunk frame (`kind | req_id_len | req_id | payload`)."""
-    req_id_bytes = req_id.encode("utf-8")
-    if not (1 <= len(req_id_bytes) <= 64):
-        raise ValueError(f"Invalid req_id length: {len(req_id_bytes)}")
-    return bytes([kind, len(req_id_bytes)]) + req_id_bytes + payload
-
-
-def decode_http_chunk_frame(data: bytes) -> tuple[int, str, bytes]:
-    """Decode a binary bulk HTTP chunk frame into `(kind, req_id, payload)`."""
-    if len(data) < 3:
-        raise ValueError("Binary relay frame too short")
-    kind = data[0]
-    req_id_len = data[1]
-    if req_id_len < 1 or req_id_len > 64 or len(data) < 2 + req_id_len:
-        raise ValueError("Invalid binary relay frame header")
-    req_id = data[2 : 2 + req_id_len].decode("utf-8")
-    payload = data[2 + req_id_len :]
-    return kind, req_id, payload
-
-
 @dataclass
 class RegisteredMac:
     device_id: str
@@ -152,6 +142,7 @@ class RelayServer:
         self.pending_http_streams: dict[str, asyncio.Queue[dict[str, Any]]] = {}
         self._pending_stream_macs: dict[str, str] = {}
         self.pending_pair: dict[str, asyncio.Future[dict[str, Any]]] = {}
+        self._pinned_mac_seen: dict[str, float] = {}
         self.pinned_mac_keys: dict[str, str] = self._load_pinned_mac_keys()
         self.pair_rate_limiter = SlidingWindowRateLimiter(
             max_requests=20,
@@ -164,6 +155,18 @@ class RelayServer:
             window_seconds=60.0,
             max_keys=4096,
             global_max_requests=200,
+        )
+        self.tunnel_rate_limiter = SlidingWindowRateLimiter(
+            max_requests=600,
+            window_seconds=60.0,
+            max_keys=4096,
+            global_max_requests=2000,
+        )
+        self.online_rate_limiter = SlidingWindowRateLimiter(
+            max_requests=120,
+            window_seconds=60.0,
+            max_keys=4096,
+            global_max_requests=600,
         )
 
         self.app = self._build_app()
@@ -236,13 +239,19 @@ class RelayServer:
         )
 
     async def handle_mac_online(self, request: web.Request) -> web.Response:
+        allowed, retry_after = self.online_rate_limiter.allow(self._client_ip(request))
+        if not allowed:
+            return web.json_response(
+                {"error": "rate_limited", "message": "Too many status requests"},
+                status=429,
+                headers={"Retry-After": str(retry_after)},
+            )
         mac_id = request.match_info["mac_id"]
         mac = self.macs.get(mac_id)
         return web.json_response(
             {
                 "online": mac is not None and not mac.ws.closed,
                 "mac_id": mac_id,
-                "mac_name": mac.device_name if mac else None,
             }
         )
 
@@ -302,25 +311,88 @@ class RelayServer:
     def _pinned_keys_path(self) -> Path:
         return Path(self.config.state_dir) / "pinned_hosts.json"
 
+    def _prune_pinned_mac_keys(self, now: Optional[float] = None) -> None:
+        cur = time.time() if now is None else now
+        cutoff = cur - PINNED_HOST_TTL_SECONDS
+        expired = [mid for mid, ts in self._pinned_mac_seen.items() if ts < cutoff]
+        for mid in expired:
+            self.pinned_mac_keys.pop(mid, None)
+            self._pinned_mac_seen.pop(mid, None)
+        if len(self.pinned_mac_keys) > MAX_PINNED_HOSTS:
+            ordered = sorted(
+                self.pinned_mac_keys.keys(),
+                key=lambda k: self._pinned_mac_seen.get(k, 0.0),
+            )
+            excess = len(self.pinned_mac_keys) - MAX_PINNED_HOSTS
+            for mid in ordered[:excess]:
+                self.pinned_mac_keys.pop(mid, None)
+                self._pinned_mac_seen.pop(mid, None)
+
     def _load_pinned_mac_keys(self) -> dict[str, str]:
         try:
             path = self._pinned_keys_path()
             if path.exists():
                 raw = json.loads(path.read_text(encoding="utf-8"))
                 if isinstance(raw, dict):
-                    return {str(k): str(v) for k, v in raw.items() if k and v}
+                    now = time.time()
+                    keys: dict[str, str] = {}
+                    for k, v in raw.items():
+                        if not k:
+                            continue
+                        mid = str(k)
+                        if isinstance(v, dict):
+                            pub = str(v.get("pub") or "").strip()
+                            try:
+                                seen = float(v.get("last_seen") or now)
+                            except (TypeError, ValueError):
+                                seen = now
+                        else:
+                            pub = str(v or "").strip()
+                            seen = now
+                        if not pub or (now - seen) > PINNED_HOST_TTL_SECONDS:
+                            continue
+                        keys[mid] = pub
+                        self._pinned_mac_seen[mid] = seen
+                    self.pinned_mac_keys = keys
+                    self._prune_pinned_mac_keys(now)
+                    return self.pinned_mac_keys
         except Exception as exc:
             logger.warning("Failed to load pinned relay host keys: %s", exc)
         return {}
 
     def _save_pinned_mac_keys(self) -> None:
+        tmp_path: Optional[Path] = None
         try:
+            now = time.time()
+            self._prune_pinned_mac_keys(now)
             path = self._pinned_keys_path()
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(self.pinned_mac_keys, indent=2), encoding="utf-8")
-            os.chmod(path, 0o600)
+            payload = {
+                mid: {
+                    "pub": pub,
+                    "last_seen": self._pinned_mac_seen.get(mid, now),
+                }
+                for mid, pub in self.pinned_mac_keys.items()
+            }
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=path.parent,
+                prefix=f".{path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp:
+                tmp_path = Path(tmp.name)
+                json.dump(payload, tmp, indent=2)
+                tmp.flush()
+            os.chmod(tmp_path, 0o600)
+            os.replace(tmp_path, path)
+            tmp_path = None
         except Exception as exc:
             logger.warning("Failed to persist pinned relay host keys: %s", exc)
+        finally:
+            if tmp_path is not None and tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
 
     async def _enqueue_http_stream_event(self, req_id: str, item: dict[str, Any]) -> None:
         q = self.pending_http_streams.get(req_id)
@@ -411,6 +483,8 @@ class RelayServer:
             if expected_pub is not None and expected_pub != pub_b64:
                 await ws.close(code=4003, message=b"Device key mismatch")
                 return ws
+            now = time.time()
+            self._pinned_mac_seen[mac_id] = now
             if expected_pub is None:
                 self.pinned_mac_keys[mac_id] = pub_b64
                 self._save_pinned_mac_keys()
@@ -448,43 +522,64 @@ class RelayServer:
                     if msg.type in (web.WSMsgType.CLOSE, web.WSMsgType.ERROR):
                         break
                     continue
-                data = json.loads(msg.data)
-                mtype = data.get("type")
+                try:
+                    data = json.loads(msg.data)
+                except (json.JSONDecodeError, TypeError, ValueError) as exc:
+                    logger.warning("Ignoring malformed JSON frame from %s: %s", mac_id, exc)
+                    continue
+                if not isinstance(data, dict):
+                    logger.warning("Ignoring non-object JSON frame from %s", mac_id)
+                    continue
 
-                if mtype == "peer_frame":
-                    sid = data.get("session_id")
-                    target = self.peer_sockets.get(sid)
-                    if target is not None and not target[1].closed:
-                        await target[1].send_str(data["payload"])
+                try:
+                    mtype = data.get("type")
 
-                elif mtype == "peer_close":
-                    sid = data.get("session_id")
-                    target = self.peer_sockets.pop(sid, None)
-                    if target is not None and not target[1].closed:
-                        await target[1].close()
+                    if mtype == "peer_frame":
+                        sid = data.get("session_id")
+                        payload = data.get("payload")
+                        target = self.peer_sockets.get(sid) if isinstance(sid, str) else None
+                        if target is not None and not target[1].closed and isinstance(payload, str):
+                            await target[1].send_str(payload)
 
-                elif mtype in {"http_res_start", "http_res_chunk", "http_res_end"}:
-                    req_id = data.get("req_id")
-                    if req_id:
-                        await self._enqueue_http_stream_event(req_id, data)
+                    elif mtype == "peer_close":
+                        sid = data.get("session_id")
+                        target = self.peer_sockets.pop(sid, None) if isinstance(sid, str) else None
+                        if target is not None and not target[1].closed:
+                            await target[1].close()
 
-                elif mtype == "pair_lookup_res":
-                    req_id = data.get("req_id")
-                    fut = self.pending_pair.get(req_id)
-                    if fut and not fut.done():
-                        fut.set_result(data["result"])
+                    elif mtype in {"http_res_start", "http_res_chunk", "http_res_end"}:
+                        req_id = data.get("req_id")
+                        if isinstance(req_id, str) and req_id:
+                            await self._enqueue_http_stream_event(req_id, data)
 
-                elif mtype == "browser_ws_frame":
-                    sid = data.get("session_id")
-                    btgt = self.browser_sockets.get(sid)
-                    if btgt is not None and not btgt[1].closed:
-                        await btgt[1].send_str(data["payload"])
+                    elif mtype == "pair_lookup_res":
+                        req_id = data.get("req_id")
+                        fut = self.pending_pair.get(req_id) if isinstance(req_id, str) else None
+                        if fut and not fut.done() and isinstance(data.get("result"), dict):
+                            fut.set_result(data["result"])
 
-                elif mtype == "browser_ws_close":
-                    sid = data.get("session_id")
-                    btgt = self.browser_sockets.pop(sid, None)
-                    if btgt is not None and not btgt[1].closed:
-                        await btgt[1].close()
+                    elif mtype == "browser_ws_frame":
+                        sid = data.get("session_id")
+                        payload = data.get("payload")
+                        btgt = self.browser_sockets.get(sid) if isinstance(sid, str) else None
+                        if btgt is not None and not btgt[1].closed and isinstance(payload, str):
+                            await btgt[1].send_str(payload)
+
+                    elif mtype == "browser_ws_close":
+                        sid = data.get("session_id")
+                        btgt = self.browser_sockets.pop(sid, None) if isinstance(sid, str) else None
+                        if btgt is not None and not btgt[1].closed:
+                            await btgt[1].close()
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.warning(
+                        "Error routing relay message type=%s from %s: %s",
+                        data.get("type"),
+                        mac_id,
+                        exc,
+                    )
+                    continue
 
         except asyncio.CancelledError:
             raise
@@ -567,6 +662,13 @@ class RelayServer:
         raise web.HTTPFound(location=f"/r/{mac_id}/{qs}")
 
     async def handle_tunnel_route(self, request: web.Request) -> web.StreamResponse:
+        allowed, retry_after = self.tunnel_rate_limiter.allow(self._client_ip(request))
+        if not allowed:
+            return web.json_response(
+                {"error": "rate_limited", "message": "Too many tunneled requests"},
+                status=429,
+                headers={"Retry-After": str(retry_after)},
+            )
         mac_id = request.match_info["mac_id"]
         mac = self.macs.get(mac_id)
         if mac is None or mac.ws.closed:
@@ -640,7 +742,11 @@ class RelayServer:
         self.pending_http_streams[req_id] = queue
         self._pending_stream_macs[req_id] = mac_id
         try:
-            req_headers = dict(request.headers)
+            req_headers = {
+                k: v
+                for k, v in request.headers.items()
+                if k.lower() not in _STRIPPED_RELAY_HEADERS and not k.lower().startswith("x-forwarded-")
+            }
             content_len = request.content_length
             stream_body = request.can_read_body and (content_len is None or content_len > 2 * 1024 * 1024)
             if stream_body:

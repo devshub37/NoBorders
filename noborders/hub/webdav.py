@@ -22,9 +22,7 @@ from ..core.rpc import (
     DEFAULT_CHUNK_SIZE,
     RpcError,
     RpcPeer,
-    read_remote_file_bytes,
     stream_remote_file_range,
-    write_remote_file_bytes,
     write_remote_file_stream,
 )
 from ..core.storage import (
@@ -90,6 +88,7 @@ class WebDAVBridge:
     _LOCK_TTL_SECONDS = 3600.0
     _MAX_LOCKS = 1024
     _MAX_META_FILES = 512
+    _MAX_APPLE_META_BYTES = 16 * 1024 * 1024
     _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
     def __init__(
@@ -261,32 +260,6 @@ class WebDAVBridge:
             headers={"Retry-After": "1"},
         )
 
-    async def _read_file_range(self, device_id: str, vpath: str, start: int, end: int) -> bytes:
-        if end < start:
-            return b""
-        if device_id == "mac":
-            def _read_local_range() -> bytes:
-                buf = bytearray()
-                for chunk in self.mac_storage.iter_file_range(vpath, start, end):
-                    buf.extend(chunk)
-                return bytes(buf)
-
-            return await asyncio.to_thread(_read_local_range)
-        peer = self.get_peer(device_id)
-        if peer is None:
-            raise web.HTTPNotFound(text=f"Device '{device_id}' is not connected")
-        out = bytearray()
-        try:
-            async for chunk in stream_remote_file_range(
-                peer.rpc, vpath, start, end, chunk_size=DEFAULT_CHUNK_SIZE
-            ):
-                out.extend(chunk)
-        except RpcError as exc:
-            if exc.status == 404:
-                raise web.HTTPNotFound(text=exc.message)
-            raise web.HTTPBadRequest(text=exc.message)
-        return bytes(out)
-
     async def _stream_file_range(self, device_id: str, vpath: str, start: int, end: int):
         if end < start:
             return
@@ -324,35 +297,6 @@ class WebDAVBridge:
         except RpcError as exc:
             if exc.status == 404:
                 raise web.HTTPNotFound(text=exc.message)
-            raise web.HTTPBadRequest(text=exc.message)
-
-    async def _read_file(self, device_id: str, vpath: str) -> bytes:
-        if device_id == "mac":
-            return await asyncio.to_thread(
-                self.mac_storage.read_bytes, vpath, 512 * 1024 * 1024
-            )
-        peer = self.get_peer(device_id)
-        if peer is None:
-            raise web.HTTPNotFound(text=f"Device '{device_id}' is not connected")
-        try:
-            return await read_remote_file_bytes(peer.rpc, vpath)
-        except RpcError as exc:
-            if exc.status == 404:
-                raise web.HTTPNotFound(text=exc.message)
-            raise web.HTTPBadRequest(text=exc.message)
-
-    async def _write_file(self, device_id: str, vpath: str, data: bytes) -> None:
-        if device_id == "mac":
-            await asyncio.to_thread(self.mac_storage.write_bytes_atomic, vpath, data)
-            return
-        peer = self.get_peer(device_id)
-        if peer is None:
-            raise web.HTTPNotFound(text=f"Device '{device_id}' is not connected")
-        try:
-            await write_remote_file_bytes(peer.rpc, vpath, data)
-        except RpcError as exc:
-            if exc.status == 403:
-                raise web.HTTPForbidden(text=exc.message)
             raise web.HTTPBadRequest(text=exc.message)
 
     def _build_propfind_xml(self, responses: list[tuple[str, dict[str, Any]]]) -> bytes:
@@ -465,7 +409,20 @@ class WebDAVBridge:
                     headers={"Content-Length": str(len(blob))},
                 )
             if method == "PUT":
-                blob = await request.read()
+                if request.content_length is not None and request.content_length > self._MAX_APPLE_META_BYTES:
+                    raise web.HTTPRequestEntityTooLarge(
+                        max_size=self._MAX_APPLE_META_BYTES,
+                        actual_size=request.content_length,
+                    )
+                buf = bytearray()
+                async for chunk in request.content.iter_chunked(65536):
+                    buf.extend(chunk)
+                    if len(buf) > self._MAX_APPLE_META_BYTES:
+                        raise web.HTTPRequestEntityTooLarge(
+                            max_size=self._MAX_APPLE_META_BYTES,
+                            actual_size=len(buf),
+                        )
+                blob = bytes(buf)
                 existed = key in self._meta_files
                 self._store_meta_file(key, blob)
                 return web.Response(status=204 if existed else 201)

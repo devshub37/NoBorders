@@ -172,4 +172,14 @@ class AppUpdateDecisionTest {
         )
         assertEquals(universal, AppUpdater.pickAndroidAsset(universal, badUrlAbis, listOf("arm64-v8a")))
     }
+
+    @Test
+    fun allowedOfficialHttpsHostsAcceptsOfficialAndRejectsUntrusted() {
+        assertTrue(AppUpdater.isAllowedOfficialHttpsHost("github.com"))
+        assertTrue(AppUpdater.isAllowedOfficialHttpsHost("objects.githubusercontent.com"))
+        assertTrue(AppUpdater.isAllowedOfficialHttpsHost("noborders-beta.vercel.app"))
+        assertFalse(AppUpdater.isAllowedOfficialHttpsHost("evil-github.com"))
+        assertFalse(AppUpdater.isAllowedOfficialHttpsHost("example.com"))
+        assertFalse(AppUpdater.isAllowedOfficialHttpsHost(""))
+    }
 }

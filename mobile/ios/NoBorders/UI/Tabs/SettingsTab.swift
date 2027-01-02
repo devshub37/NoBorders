@@ -135,6 +135,14 @@ struct SettingsTab: View {
                     }
 
                     SettingsCard(
+                        title: "Clipboard Sync",
+                        footer: "When disabled, clipboard changes on this iPhone won't sync automatically and remote updates won't overwrite your pasteboard. You can still send or copy items manually."
+                    ) {
+                        Toggle("Auto-Sync Clipboard", isOn: $manager.autoClipboardSync)
+                            .tint(Color.nbBrown)
+                    }
+
+                    SettingsCard(
                         title: "App Version & Updates",
                         footer: "SideStore / AltStore source: \(HybridConnectionManager.altStoreSourceUrl)"
                     ) {
@@ -173,7 +181,7 @@ struct SettingsTab: View {
                                 .buttonStyle(.borderedProminent)
                                 .tint(Color.nbBrown)
 
-                                if let notesUrl = URL(string: update.releaseNotesUrl) {
+                                if let notesUrl = ExternalURLValidator.safeHttpsURL(from: update.releaseNotesUrl) {
                                     Button {
                                         openURL(notesUrl)
                                     } label: {

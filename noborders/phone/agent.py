@@ -10,11 +10,14 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
+import binascii
 import hashlib
 import json
 import logging
 import os
 import platform
+import re
 import shutil
 import signal
 import subprocess
@@ -39,6 +42,9 @@ from ..core.rpc import RpcPeer, register_storage_handlers
 from ..core.storage import LocalStorageProvider
 
 logger = logging.getLogger(__name__)
+
+MAX_CLIPBOARD_TEXT_CHARS = 2_000_000
+MAX_CLIPBOARD_IMAGE_BYTES = 1_500_000
 
 
 def default_phone_roots() -> list[RootSpec]:
@@ -164,13 +170,11 @@ class PhonePeerAgent:
             "pop_sig_b64": pop_sig_b64,
         }
         clean_fp = (tls_cert_sha256 or "").strip().lower()
-        pair_ssl: Any = False
+        pair_ssl: Any = True
         if mac_url and mac_url.startswith("https://"):
-            if len(clean_fp) == 64:
-                try:
-                    pair_ssl = aiohttp.Fingerprint(bytes.fromhex(clean_fp))
-                except ValueError:
-                    pair_ssl = False
+            if not re.fullmatch(r"[0-9a-f]{64}", clean_fp):
+                raise ValueError("Missing or invalid 64-hex TLS certificate fingerprint for HTTPS pairing")
+            pair_ssl = aiohttp.Fingerprint(bytes.fromhex(clean_fp))
         async with aiohttp.ClientSession() as session:
             if mac_url:
                 url = mac_url.rstrip("/") + "/api/pair/complete"
@@ -183,7 +187,7 @@ class PhonePeerAgent:
                 async with session.post(
                     url,
                     json=dict(payload, mac_id=mac_id),
-                    ssl=True if url.startswith("https://") else False,
+                    ssl=True if url.startswith("https://") else None,
                     timeout=aiohttp.ClientTimeout(total=15),
                 ) as resp:
                     data = await resp.json()
@@ -330,12 +334,9 @@ class PhonePeerAgent:
         if not url.startswith(("https://", "wss://")):
             return True
         fp = str(self.pairing.get("tls_cert_sha256") or "").strip().lower()
-        if len(fp) == 64:
-            try:
-                return aiohttp.Fingerprint(bytes.fromhex(fp))
-            except ValueError:
-                pass
-        return False
+        if re.fullmatch(r"[0-9a-f]{64}", fp):
+            return aiohttp.Fingerprint(bytes.fromhex(fp))
+        raise ValueError("Missing or invalid 64-hex TLS certificate fingerprint for HTTPS/WSS")
 
     async def _connection_loop(self) -> None:
         backoff = 1.0
@@ -396,40 +397,44 @@ class PhonePeerAgent:
                             self.pairing["tls_cert_sha256"] = ack["tls_cert_sha256"]
                             self._save_pairing(self.pairing)
 
+                        peer_id_fallback = str(
+                            ack.get("peer_id")
+                            or self.pairing.get("peer_id")
+                            or self.identity.device_id
+                        )
                         if key is not None:
                             if not ack.get("e2ee"):
                                 raise PermissionError("Hub refused E2EE")
                             if ack.get("e2ee_v") == 2 and ack.get("ephemeral_pub_b64") and eph_priv is not None:
-                                peer_id = str(
-                                    ack.get("peer_id")
-                                    or self.pairing.get("peer_id")
-                                    or self.identity.device_id
-                                )
                                 mac_id = str(ack.get("mac_id") or self.pairing.get("mac_id") or "")
                                 session_key = derive_session_key(
                                     key,
                                     eph_priv,
                                     str(ack["ephemeral_pub_b64"]),
                                     mac_id,
-                                    peer_id,
+                                    peer_id_fallback,
                                 )
                                 rpc = RpcPeer(
                                     ws.send_str,
                                     e2ee_key=session_key,
-                                    peer_id=peer_id,
+                                    peer_id=peer_id_fallback,
                                     e2ee_version=2,
                                     send_dir="p2h",
                                     recv_dir="h2p",
                                 )
+                            elif mode == "relay":
+                                raise PermissionError("E2EE v2 is required over relay")
                             else:
                                 rpc = RpcPeer(
                                     ws.send_str,
                                     e2ee_key=key,
-                                    peer_id=self.identity.device_id,
+                                    peer_id=peer_id_fallback,
                                     e2ee_version=1,
                                 )
+                        elif mode == "relay":
+                            raise PermissionError("E2EE v2 is required over relay")
                         else:
-                            rpc = RpcPeer(ws.send_str, e2ee_key=None, peer_id=self.identity.device_id)
+                            rpc = RpcPeer(ws.send_str, e2ee_key=None, peer_id=peer_id_fallback)
                         self._register_phone_handlers(rpc)
                         self.rpc = rpc
                         self.active_transport = mode
@@ -471,13 +476,28 @@ class PhonePeerAgent:
         async def clip_set(params: dict[str, Any]) -> Any:
             kind = str(params.get("kind") or "text")
             text = str(params.get("text", "[Image]" if kind == "image" else ""))
+            if len(text) > MAX_CLIPBOARD_TEXT_CHARS:
+                raise ValueError("Clipboard text exceeds maximum length")
+            image_b64 = params.get("image_b64")
+            if image_b64 is not None:
+                if not isinstance(image_b64, str):
+                    raise ValueError("Invalid image_b64 payload")
+                if len(image_b64) > (MAX_CLIPBOARD_IMAGE_BYTES * 4 // 3) + 16:
+                    raise ValueError(f"Clipboard image exceeds maximum size ({MAX_CLIPBOARD_IMAGE_BYTES} bytes)")
+                if kind == "image" and image_b64:
+                    try:
+                        raw_img = base64.b64decode(image_b64, validate=True)
+                    except (binascii.Error, ValueError) as exc:
+                        raise ValueError("Invalid base64 image") from exc
+                    if len(raw_img) > MAX_CLIPBOARD_IMAGE_BYTES:
+                        raise ValueError(f"Clipboard image exceeds maximum size ({MAX_CLIPBOARD_IMAGE_BYTES} bytes)")
             if kind == "text":
-                self._apply_phone_clipboard(text)
+                await self._apply_phone_clipboard(text)
             if self.on_clipboard is not None:
                 res = self.on_clipboard({
                     "kind": kind,
                     "text": text,
-                    "image_b64": params.get("image_b64"),
+                    "image_b64": image_b64 if kind == "image" else None,
                 })
                 if asyncio.iscoroutine(res):
                     await res
@@ -487,8 +507,25 @@ class PhonePeerAgent:
             entry = params.get("entry") or params or {}
             kind = str(entry.get("kind") or "text")
             text = entry.get("text")
+            if text is not None and len(str(text)) > MAX_CLIPBOARD_TEXT_CHARS:
+                logger.warning("Ignoring oversized clipboard notification (%d chars)", len(str(text)))
+                return
+            image_b64 = entry.get("image_b64")
+            if kind == "image" and image_b64 is not None:
+                if not isinstance(image_b64, str) or len(image_b64) > (MAX_CLIPBOARD_IMAGE_BYTES * 4 // 3) + 16:
+                    logger.warning("Ignoring oversized or invalid clipboard image notification")
+                    return
+                if image_b64:
+                    try:
+                        raw_img = base64.b64decode(image_b64, validate=True)
+                    except (binascii.Error, ValueError):
+                        logger.warning("Ignoring invalid base64 clipboard image notification")
+                        return
+                    if len(raw_img) > MAX_CLIPBOARD_IMAGE_BYTES:
+                        logger.warning("Ignoring oversized clipboard image notification (%d bytes)", len(raw_img))
+                        return
             if kind == "text" and text is not None:
-                self._apply_phone_clipboard(str(text))
+                await self._apply_phone_clipboard(str(text))
             if self.on_clipboard is not None:
                 res = self.on_clipboard(entry)
                 if asyncio.iscoroutine(res):
@@ -506,8 +543,8 @@ class PhonePeerAgent:
             if self._ws is not None:
                 try:
                     await self._ws.close()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Error closing WebSocket on peer.unlinked: %s", exc)
 
         rpc.on_request("device.info", device_info)
         rpc.on_request("clipboard.set", clip_set)
@@ -515,13 +552,22 @@ class PhonePeerAgent:
         rpc.on_notify("peer.access_changed", on_access_changed)
         rpc.on_notify("peer.unlinked", on_unlinked)
 
-    def _apply_phone_clipboard(self, text: str) -> None:
+    async def _apply_phone_clipboard(self, text: str) -> None:
+        if len(text) > MAX_CLIPBOARD_TEXT_CHARS:
+            return
         self._last_clip_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
         if self._has_termux_clip:
             try:
-                subprocess.run(["termux-clipboard-set"], input=text, text=True, timeout=2, check=False)
-            except Exception:
-                pass
+                await asyncio.to_thread(
+                    subprocess.run,
+                    ["termux-clipboard-set"],
+                    input=text,
+                    text=True,
+                    timeout=2,
+                    check=False,
+                )
+            except Exception as exc:
+                logger.debug("termux-clipboard-set failed: %s", exc)
 
     async def _clipboard_poll_loop(self) -> None:
         while self._running:
@@ -534,15 +580,15 @@ class PhonePeerAgent:
                         text=True,
                         timeout=2,
                     )
-                    if res.returncode == 0 and res.stdout:
+                    if res.returncode == 0 and res.stdout and len(res.stdout) <= MAX_CLIPBOARD_TEXT_CHARS:
                         h = hashlib.sha256(res.stdout.encode("utf-8")).hexdigest()
                         if h != self._last_clip_hash:
                             self._last_clip_hash = h
                             await self.rpc.notify("clipboard.changed", {"text": res.stdout})
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Phone clipboard poll iteration failed: %s", exc)
             await asyncio.sleep(1.0)
 
     async def list_mac(self, vpath: str = "") -> dict[str, Any]:
@@ -559,6 +605,15 @@ class PhonePeerAgent:
     ) -> dict[str, Any]:
         if self.rpc is None:
             raise ConnectionError("Not connected to Mac Hub")
+        if len(text) > MAX_CLIPBOARD_TEXT_CHARS:
+            raise ValueError("Clipboard text exceeds maximum length")
+        if kind == "image" and image_b64 is not None:
+            try:
+                raw_img = base64.b64decode(image_b64, validate=True)
+            except (binascii.Error, ValueError) as exc:
+                raise ValueError("Invalid base64 clipboard image") from exc
+            if len(raw_img) > MAX_CLIPBOARD_IMAGE_BYTES:
+                raise ValueError("Clipboard image exceeds maximum size")
         payload: dict[str, Any] = {"text": text, "kind": kind}
         if image_b64 is not None:
             payload["image_b64"] = image_b64

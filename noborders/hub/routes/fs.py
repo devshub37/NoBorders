@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+import json
 import mimetypes
 import os
 import re
@@ -12,6 +13,7 @@ import secrets
 import shlex
 import sys
 import tarfile
+import time
 import urllib.parse
 import uuid
 from pathlib import Path
@@ -37,6 +39,57 @@ _ACTIVE_MIME_TYPES = {
     "text/xml",
 }
 _HOST_HEADER_RE = re.compile(r"^(?:\[[0-9a-fA-F:]+\]|[A-Za-z0-9.-]+)(?::\d{1,5})?$")
+_ALLOWED_THUMB_MIMES = {"image/jpeg", "image/png", "image/webp"}
+_STALE_PART_TTL_SECONDS = 86400.0
+
+
+def _prune_stale_part_files(directory: Path, ttl_seconds: float = _STALE_PART_TTL_SECONDS) -> None:
+    cutoff = time.time() - ttl_seconds
+    try:
+        with os.scandir(directory) as it:
+            for entry in it:
+                try:
+                    if not entry.name.startswith(".") or ".noborders.part." not in entry.name:
+                        continue
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    if entry.stat(follow_symlinks=False).st_mtime < cutoff:
+                        Path(entry.path).unlink(missing_ok=True)
+                except OSError:
+                    continue
+    except OSError:
+        pass
+
+
+async def _read_json_dict(
+    request: web.Request,
+    *,
+    required: tuple[str, ...] = (),
+    allow_empty: bool = False,
+) -> tuple[dict[str, Any] | None, web.Response | None]:
+    if allow_empty:
+        raw = await request.read()
+        if not raw.strip():
+            body: Any = {}
+        else:
+            try:
+                body = json.loads(raw.decode("utf-8"))
+            except Exception:
+                return None, web.json_response({"error": "invalid_json", "message": "Invalid JSON body"}, status=400)
+    else:
+        try:
+            body = await request.json()
+        except Exception:
+            return None, web.json_response({"error": "invalid_json", "message": "Invalid JSON body"}, status=400)
+    if not isinstance(body, dict):
+        return None, web.json_response({"error": "invalid_json", "message": "JSON object required"}, status=400)
+    for key in required:
+        if key not in body or body[key] is None:
+            return None, web.json_response(
+                {"error": "bad_request", "message": f"Missing required field: {key}"},
+                status=400,
+            )
+    return body, None
 
 
 def register_fs_routes(app: web.Application, hub: "MacHubServer") -> None:
@@ -45,7 +98,10 @@ def register_fs_routes(app: web.Application, hub: "MacHubServer") -> None:
     async def handle_finder_mount(request: web.Request) -> web.Response:
         if not hub.bound_webdav_port:
             return web.json_response({"error": "webdav_disabled"}, status=400)
-        body = await request.json() if request.can_read_body else {}
+        body, err = await _read_json_dict(request, allow_empty=True)
+        if err is not None:
+            return err
+        assert body is not None
         device_id = body.get("device_id", "")
         open_window = bool(body.get("open", True)) and hub._is_direct_loopback(request)
         if sys.platform not in {"darwin", "win32"} or not hub._is_direct_loopback(request):
@@ -71,7 +127,10 @@ def register_fs_routes(app: web.Application, hub: "MacHubServer") -> None:
     async def handle_finder_unmount(request: web.Request) -> web.Response:
         if not hub._is_direct_loopback(request):
             return web.json_response({"error": "forbidden"}, status=403)
-        body = await request.json() if request.can_read_body else {}
+        body, err = await _read_json_dict(request, allow_empty=True)
+        if err is not None:
+            return err
+        assert body is not None
         device_id = body.get("device_id", "")
         if device_id:
             await hub.unmount_peer_from_finder(device_id)
@@ -84,14 +143,15 @@ def register_fs_routes(app: web.Application, hub: "MacHubServer") -> None:
         principal = request.get(PRINCIPAL_KEY) or {}
         if principal.get("role") != "mac_admin":
             return web.json_response({"error": "forbidden"}, status=403)
-        body = await request.json() if request.can_read_body else {}
-        if not isinstance(body, dict):
-            body = {}
+        body, err = await _read_json_dict(request, allow_empty=True)
+        if err is not None:
+            return err
+        assert body is not None
         if "auto_mount_finder" in body:
             hub.config.auto_mount_finder = bool(body["auto_mount_finder"])
             if hub.config.auto_mount_finder and hub.bound_webdav_port and sys.platform in {"darwin", "win32"}:
                 for pid in list(hub.connected_peers.keys()):
-                    asyncio.create_task(hub._auto_mount_peer_task(pid))
+                    hub._spawn_bg_task(hub._auto_mount_peer_task(pid))
         if "allow_permanent_delete" in body:
             hub.config.allow_permanent_delete = bool(body["allow_permanent_delete"])
             hub._save_hub_settings()
@@ -99,7 +159,7 @@ def register_fs_routes(app: web.Application, hub: "MacHubServer") -> None:
             "auto_mount_finder": hub.config.auto_mount_finder,
             "allow_permanent_delete": bool(hub.config.allow_permanent_delete),
         }
-        await hub._broadcast_browser_event("settings.changed", settings_payload)
+        await hub._broadcast_browser_event("settings.changed", settings_payload, admin_only=True)
         return web.json_response(settings_payload)
 
     async def handle_media_token_mint(request: web.Request) -> web.Response:
@@ -156,10 +216,15 @@ def register_fs_routes(app: web.Application, hub: "MacHubServer") -> None:
         return web.json_response({"roots": roots})
 
     async def handle_mac_roots_update(request: web.Request) -> web.Response:
-        if not hub._is_direct_loopback(request):
+        principal = request.get(PRINCIPAL_KEY) or {}
+        if principal.get("role") != "mac_admin" or not hub._is_direct_loopback(request):
             return web.json_response({"error": "forbidden"}, status=403)
-        body = await request.json() if request.can_read_body else {}
+        body, err = await _read_json_dict(request, allow_empty=True)
+        if err is not None:
+            return err
+        assert body is not None
         action = str(body.get("action", "add")).lower()
+        changed = False
         if action == "add":
             raw_path = str(body.get("path", "")).strip()
             if not raw_path:
@@ -179,6 +244,7 @@ def register_fs_routes(app: web.Application, hub: "MacHubServer") -> None:
                     idx += 1
                 hub.config.roots.append(RootSpec(id=rid, name=name, path=target))
                 hub.storage.set_roots(hub.config.roots)
+                changed = True
         elif action == "remove":
             rid = str(body.get("id", "")).strip()
             if not rid:
@@ -187,11 +253,15 @@ def register_fs_routes(app: web.Application, hub: "MacHubServer") -> None:
                 return web.json_response({"error": "bad_request", "message": "At least one shared folder must remain"}, status=400)
             hub.config.roots = [r for r in hub.config.roots if r.id != rid]
             hub.storage.set_roots(hub.config.roots)
+            changed = True
         else:
             return web.json_response({"error": "bad_request", "message": "Invalid action"}, status=400)
 
+        if changed:
+            hub._save_hub_settings()
+
         roots = await asyncio.to_thread(hub.storage.list_roots_entries)
-        await hub._broadcast_browser_event("roots.changed", {"roots": roots})
+        await hub._broadcast_browser_event("roots.changed", {"roots": roots}, admin_only=True)
         return web.json_response({"roots": roots})
 
     async def handle_mac_list(request: web.Request) -> web.Response:
@@ -218,10 +288,14 @@ def register_fs_routes(app: web.Application, hub: "MacHubServer") -> None:
         vpath = request.query.get("path", "")
         store = hub._storage_for_request(request)
         res = await asyncio.to_thread(store.resolve, vpath)
-        if not res.real_path.exists() or res.real_path.is_dir():
-            return web.json_response({"error": "not_found"}, status=404)
+        def _stat_download():
+            if not res.real_path.exists() or res.real_path.is_dir():
+                return None
+            return res.real_path.stat().st_size
 
-        total = res.real_path.stat().st_size
+        total = await asyncio.to_thread(_stat_download)
+        if total is None:
+            return web.json_response({"error": "not_found"}, status=404)
         mime, _ = mimetypes.guess_type(res.real_path.name)
         mime = mime or "application/octet-stream"
         base_mime = mime.split(";", 1)[0].strip().lower()
@@ -288,10 +362,6 @@ def register_fs_routes(app: web.Application, hub: "MacHubServer") -> None:
         mtok = request.query.get("media_token")
         if mtok:
             q_params["media_token"] = mtok
-        else:
-            tok = request.query.get("token")
-            if tok:
-                q_params["token"] = tok
         query_suffix = "?" + urllib.parse.urlencode(q_params)
 
         if asset == "playlist.m3u8":
@@ -332,9 +402,14 @@ def register_fs_routes(app: web.Application, hub: "MacHubServer") -> None:
         vpath = request.query.get("path", "")
         store = hub._storage_for_request(request)
         res = await asyncio.to_thread(store.resolve, vpath)
-        if not res.real_path.exists() or res.real_path.is_dir():
+        def _stat_hls():
+            if not res.real_path.exists() or res.real_path.is_dir():
+                return None
+            return res.real_path.stat()
+
+        st = await asyncio.to_thread(_stat_hls)
+        if st is None:
             return web.json_response({"error": "not_found"}, status=404)
-        st = res.real_path.stat()
         total = int(st.st_size)
 
         async def _read_local(start: int, length: int) -> bytes:
@@ -414,12 +489,15 @@ def register_fs_routes(app: web.Application, hub: "MacHubServer") -> None:
         return web.json_response({"path": vpath, "text": raw.decode("utf-8", errors="replace")})
 
     async def handle_mac_write_text(request: web.Request) -> web.Response:
-        body = await request.json()
+        body, err = await _read_json_dict(request, required=("path", "text"))
+        if err is not None:
+            return err
+        assert body is not None
         store = hub._storage_for_request(request)
         meta = await asyncio.to_thread(
             store.write_bytes_atomic,
-            body["path"],
-            body["text"].encode("utf-8"),
+            str(body["path"]),
+            str(body["text"]).encode("utf-8"),
         )
         return web.json_response(meta)
 
@@ -441,13 +519,18 @@ def register_fs_routes(app: web.Application, hub: "MacHubServer") -> None:
         store = hub._storage_for_request(request)
         res = await asyncio.to_thread(store.resolve, dest_vpath, require_writable=True)
         part_path = hub._resumable_part_path(res.real_path, res.vpath, total_size)
-        offset = 0
-        if part_path.is_file():
+
+        def _check_part_offset() -> int:
+            if not part_path.is_file():
+                return 0
             sz = part_path.stat().st_size
             if 0 < sz <= total_size:
-                offset = sz
-            elif sz > total_size:
+                return sz
+            if sz > total_size:
                 part_path.unlink(missing_ok=True)
+            return 0
+
+        offset = await asyncio.to_thread(_check_part_offset)
         return web.json_response({"offset": offset, "total_size": total_size})
 
     async def handle_mac_upload(request: web.Request) -> web.Response:
@@ -473,34 +556,46 @@ def register_fs_routes(app: web.Application, hub: "MacHubServer") -> None:
             res = await asyncio.to_thread(store.resolve, dest_vpath, require_writable=True)
             if not res.rel_parts:
                 return web.json_response({"error": "bad_request", "message": "Cannot overwrite a root directory"}, status=400)
-            if res.real_path.exists() and res.real_path.is_dir():
+
+            def _prepare_target() -> bool:
+                if res.real_path.exists() and res.real_path.is_dir():
+                    return False
+                res.real_path.parent.mkdir(parents=True, exist_ok=True)
+                _prune_stale_part_files(res.real_path.parent)
+                return True
+
+            if not await asyncio.to_thread(_prepare_target):
                 return web.json_response({"error": "conflict", "message": "Target path is a directory"}, status=409)
-            await asyncio.to_thread(res.real_path.parent.mkdir, parents=True, exist_ok=True)
             use_resumable_part = resumable and expected_total >= 0 and part_idx == 1
             use_atomic_tmp = (offset == 0) and not use_resumable_part
             if use_resumable_part:
                 write_path = hub._resumable_part_path(res.real_path, res.vpath, expected_total)
                 if offset == 0:
                     mode = "wb"
-                elif write_path.exists():
-                    cur_sz = write_path.stat().st_size
+                else:
+                    def _stat_resumable() -> int | None:
+                        if not write_path.exists():
+                            return None
+                        return write_path.stat().st_size
+
+                    cur_sz = await asyncio.to_thread(_stat_resumable)
+                    if cur_sz is None:
+                        return web.json_response(
+                            {"error": "part_missing", "message": "Upload staging file missing", "offset": 0},
+                            status=409,
+                        )
                     if offset > cur_sz:
                         return web.json_response(
                             {"error": "range_mismatch", "message": f"Expected offset <= {cur_sz}", "offset": cur_sz},
                             status=409,
                         )
                     mode = "r+b"
-                else:
-                    return web.json_response(
-                        {"error": "part_missing", "message": "Upload staging file missing", "offset": 0},
-                        status=409,
-                    )
             elif use_atomic_tmp:
                 write_path = res.real_path.parent / f".{res.real_path.name}.noborders.part.{uuid.uuid4().hex[:8]}"
                 mode = "wb"
             else:
                 write_path = res.real_path
-                mode = "wb" if not write_path.exists() else "r+b"
+                mode = "wb" if not await asyncio.to_thread(write_path.exists) else "r+b"
 
             fh = await asyncio.to_thread(write_path.open, mode)
             completed = False
@@ -519,9 +614,17 @@ def register_fs_routes(app: web.Application, hub: "MacHubServer") -> None:
                 fh = None
                 if use_resumable_part:
                     if expected_total >= 0 and written_end < expected_total:
-                        raise ConnectionError(f"Incomplete upload ({written_end}/{expected_total})")
+                        return web.json_response(
+                            {
+                                "error": "incomplete_upload",
+                                "message": f"Incomplete upload ({written_end}/{expected_total})",
+                                "saved_offset": written_end,
+                                "expected_total": expected_total,
+                            },
+                            status=409,
+                        )
                     if expected_total >= 0 and written_end > expected_total:
-                        write_path.unlink(missing_ok=True)
+                        await asyncio.to_thread(write_path.unlink, missing_ok=True)
                         return web.json_response(
                             {"error": "size_mismatch", "message": "Uploaded bytes exceeded expected size"},
                             status=400,
@@ -534,67 +637,85 @@ def register_fs_routes(app: web.Application, hub: "MacHubServer") -> None:
                 if fh is not None:
                     await asyncio.to_thread(fh.close)
                 if use_atomic_tmp and not completed:
-                    write_path.unlink(missing_ok=True)
+                    await asyncio.to_thread(write_path.unlink, missing_ok=True)
             meta = await asyncio.to_thread(store.stat, res.vpath)
             uploaded.append(meta)
         return web.json_response({"uploaded": uploaded})
 
     async def handle_mac_mkdir(request: web.Request) -> web.Response:
-        body = await request.json()
+        body, err = await _read_json_dict(request, required=("path",))
+        if err is not None:
+            return err
+        assert body is not None
         store = hub._storage_for_request(request)
         meta = await asyncio.to_thread(
             store.mkdir,
-            body["path"],
+            str(body["path"]),
             bool(body.get("exist_ok", False)),
         )
         return web.json_response(meta)
 
     async def handle_mac_rename(request: web.Request) -> web.Response:
-        body = await request.json()
+        body, err = await _read_json_dict(request, required=("path", "new_name"))
+        if err is not None:
+            return err
+        assert body is not None
         store = hub._storage_for_request(request)
         meta = await asyncio.to_thread(
             store.rename,
-            body["path"],
-            body["new_name"],
+            str(body["path"]),
+            str(body["new_name"]),
             bool(body.get("overwrite", False)),
         )
         return web.json_response(meta)
 
     async def handle_mac_move(request: web.Request) -> web.Response:
-        body = await request.json()
+        body, err = await _read_json_dict(request, required=("src", "dst"))
+        if err is not None:
+            return err
+        assert body is not None
         store = hub._storage_for_request(request)
         meta = await asyncio.to_thread(
             store.move,
-            body["src"],
-            body["dst"],
+            str(body["src"]),
+            str(body["dst"]),
             bool(body.get("overwrite", False)),
         )
         return web.json_response(meta)
 
     async def handle_mac_copy(request: web.Request) -> web.Response:
-        body = await request.json()
+        body, err = await _read_json_dict(request, required=("src", "dst"))
+        if err is not None:
+            return err
+        assert body is not None
         store = hub._storage_for_request(request)
         meta = await asyncio.to_thread(
             store.copy,
-            body["src"],
-            body["dst"],
+            str(body["src"]),
+            str(body["dst"]),
             bool(body.get("overwrite", False)),
         )
         return web.json_response(meta)
 
     async def handle_mac_delete(request: web.Request) -> web.Response:
-        body = await request.json()
+        body, err = await _read_json_dict(request, required=("path",))
+        if err is not None:
+            return err
+        assert body is not None
         to_trash = bool(body.get("to_trash", True))
         if not to_trash and not hub.config.allow_permanent_delete:
             to_trash = True
         store = hub._storage_for_request(request)
-        res = await asyncio.to_thread(store.delete, body["path"], to_trash)
+        res = await asyncio.to_thread(store.delete, str(body["path"]), to_trash)
         return web.json_response(res)
 
     async def handle_mac_zip(request: web.Request) -> web.StreamResponse:
-        body = await request.json()
+        body, err = await _read_json_dict(request)
+        if err is not None:
+            return err
+        assert body is not None
         paths = body.get("paths") or []
-        if not paths:
+        if not paths or not isinstance(paths, list):
             return web.json_response({"error": "bad_request", "message": "No paths selected"}, status=400)
         store = hub._storage_for_request(request)
         tmp_path = await asyncio.to_thread(store.build_zip_tempfile, paths)
@@ -608,7 +729,7 @@ def register_fs_routes(app: web.Application, hub: "MacHubServer") -> None:
         prepared = False
         it = None
         try:
-            resp.content_length = tmp_path.stat().st_size
+            resp.content_length = await asyncio.to_thread(lambda: tmp_path.stat().st_size)
             await resp.prepare(request)
             prepared = True
             it = hub.storage.iter_temp_file_chunks(tmp_path)
@@ -624,7 +745,7 @@ def register_fs_routes(app: web.Application, hub: "MacHubServer") -> None:
         finally:
             if it is not None:
                 it.close()
-            tmp_path.unlink(missing_ok=True)
+            await asyncio.to_thread(tmp_path.unlink, missing_ok=True)
         return resp
 
     async def handle_peer_stream_upload(request: web.Request) -> web.Response:
@@ -778,7 +899,9 @@ def register_fs_routes(app: web.Application, hub: "MacHubServer") -> None:
             {"path": request.query.get("path", ""), "max_size": 360},
         )
         raw = base64.b64decode(res["data_b64"].encode("ascii"))
-        return web.Response(body=raw, content_type=res.get("mime", "image/jpeg"))
+        raw_mime = str(res.get("mime") or "image/jpeg").split(";", 1)[0].strip().lower()
+        safe_mime = raw_mime if raw_mime in _ALLOWED_THUMB_MIMES else "image/jpeg"
+        return web.Response(body=raw, content_type=safe_mime)
 
     async def handle_peer_fs_text(request: web.Request) -> web.Response:
         peer = hub._require_connected_peer(request.match_info["peer_id"])
@@ -787,7 +910,10 @@ def register_fs_routes(app: web.Application, hub: "MacHubServer") -> None:
 
     async def handle_peer_fs_write_text(request: web.Request) -> web.Response:
         peer = hub._require_connected_peer(request.match_info["peer_id"])
-        body = await request.json()
+        body, err = await _read_json_dict(request, required=("path", "text"))
+        if err is not None:
+            return err
+        assert body is not None
         data = await peer.rpc.call("fs.write_text", {"path": body["path"], "text": body["text"]})
         return web.json_response(data)
 
@@ -811,31 +937,46 @@ def register_fs_routes(app: web.Application, hub: "MacHubServer") -> None:
 
     async def handle_peer_fs_mkdir(request: web.Request) -> web.Response:
         peer = hub._require_connected_peer(request.match_info["peer_id"])
-        body = await request.json()
+        body, err = await _read_json_dict(request, required=("path",))
+        if err is not None:
+            return err
+        assert body is not None
         data = await peer.rpc.call("fs.mkdir", body)
         return web.json_response(data)
 
     async def handle_peer_fs_rename(request: web.Request) -> web.Response:
         peer = hub._require_connected_peer(request.match_info["peer_id"])
-        body = await request.json()
+        body, err = await _read_json_dict(request, required=("path", "new_name"))
+        if err is not None:
+            return err
+        assert body is not None
         data = await peer.rpc.call("fs.rename", body)
         return web.json_response(data)
 
     async def handle_peer_fs_move(request: web.Request) -> web.Response:
         peer = hub._require_connected_peer(request.match_info["peer_id"])
-        body = await request.json()
+        body, err = await _read_json_dict(request, required=("src", "dst"))
+        if err is not None:
+            return err
+        assert body is not None
         data = await peer.rpc.call("fs.move", body)
         return web.json_response(data)
 
     async def handle_peer_fs_copy(request: web.Request) -> web.Response:
         peer = hub._require_connected_peer(request.match_info["peer_id"])
-        body = await request.json()
+        body, err = await _read_json_dict(request, required=("src", "dst"))
+        if err is not None:
+            return err
+        assert body is not None
         data = await peer.rpc.call("fs.copy", body)
         return web.json_response(data)
 
     async def handle_peer_fs_delete(request: web.Request) -> web.Response:
         peer = hub._require_connected_peer(request.match_info["peer_id"])
-        body = await request.json()
+        body, err = await _read_json_dict(request, required=("path",))
+        if err is not None:
+            return err
+        assert body is not None
         to_trash = bool(body.get("to_trash", True))
         if not to_trash and not hub.config.allow_permanent_delete:
             to_trash = True
@@ -845,11 +986,14 @@ def register_fs_routes(app: web.Application, hub: "MacHubServer") -> None:
     async def handle_transfer(request: web.Request) -> web.Response:
         principal = request.get(PRINCIPAL_KEY) or {}
         mac_storage = hub._storage_for_request(request)
-        body = await request.json()
-        src_device = body["src_device"]
+        body, err = await _read_json_dict(request, required=("src_device", "dst_device", "dst_dir"))
+        if err is not None:
+            return err
+        assert body is not None
+        src_device = str(body["src_device"])
         src_paths = body.get("src_paths") or ([body["src_path"]] if body.get("src_path") else [])
-        dst_device = body["dst_device"]
-        dst_dir = normalize_vpath(body["dst_dir"])
+        dst_device = str(body["dst_device"])
+        dst_dir = normalize_vpath(str(body["dst_dir"]))
         move_mode = bool(body.get("move", False))
 
         if principal.get("role") == "peer":
@@ -883,7 +1027,7 @@ def register_fs_routes(app: web.Application, hub: "MacHubServer") -> None:
         )
 
     async def handle_download_apk(request: web.Request) -> web.StreamResponse:
-        apk = hub._apk_path()
+        apk = await asyncio.to_thread(hub._apk_path)
         if apk is None:
             return web.json_response(
                 {"error": "apk_not_built", "message": "NoBorders.apk has not been built yet."},
@@ -897,29 +1041,33 @@ def register_fs_routes(app: web.Application, hub: "MacHubServer") -> None:
             },
         )
 
-    async def handle_setup_tarball(request: web.Request) -> web.Response:
+    def _build_setup_tarball_bytes() -> bytes:
         buf = io.BytesIO()
         with tarfile.open(fileobj=buf, mode="w:gz") as tf:
             pyproject = PROJECT_ROOT / "pyproject.toml"
-            if pyproject.exists():
+            if pyproject.is_file() and not pyproject.is_symlink():
                 tf.add(pyproject, arcname="pyproject.toml")
-            pkg_dir = PROJECT_ROOT / "noborders"
-            for item in sorted(pkg_dir.rglob("*")):
-                if item.is_dir():
+            pkg_init = PROJECT_ROOT / "noborders" / "__init__.py"
+            if pkg_init.is_file() and not pkg_init.is_symlink():
+                tf.add(pkg_init, arcname="noborders/__init__.py")
+            for subdir in ("core", "phone"):
+                sub_root = PROJECT_ROOT / "noborders" / subdir
+                if not sub_root.is_dir():
                     continue
-                rel = item.relative_to(PROJECT_ROOT)
-                parts = rel.parts
-                if "__pycache__" in parts or item.suffix in {".pyc", ".apk"}:
-                    continue
-                rel_pos = rel.as_posix()
-                if (
-                    rel_pos.startswith("noborders/mac/app/")
-                    or rel_pos.startswith("noborders/windows/")
-                ):
-                    continue
-                tf.add(item, arcname=rel_pos)
+                for item in sorted(sub_root.rglob("*")):
+                    if not item.is_file() or item.is_symlink():
+                        continue
+                    rel = item.relative_to(PROJECT_ROOT)
+                    parts = rel.parts
+                    if "__pycache__" in parts or item.suffix == ".pyc" or any(p.startswith(".") for p in parts):
+                        continue
+                    tf.add(item, arcname=rel.as_posix())
+        return buf.getvalue()
+
+    async def handle_setup_tarball(request: web.Request) -> web.Response:
+        tar_bytes = await asyncio.to_thread(_build_setup_tarball_bytes)
         return web.Response(
-            body=buf.getvalue(),
+            body=tar_bytes,
             content_type="application/gzip",
             headers={"Content-Disposition": 'attachment; filename="noborders.tar.gz"'},
         )

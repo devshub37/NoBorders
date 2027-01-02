@@ -66,18 +66,43 @@ def _resolve_logger_name(safe_name: str, logger_name: Optional[str] = None) -> s
     return f"noborders.{safe_name}"
 
 
-def close_logging(name: str = "hub", *, logger_name: Optional[str] = None) -> None:
-    """Detach and close handlers previously configured for `name` by `configure_logging`."""
+_HANDLER_REFS: dict[tuple[str, str, Path], int] = {}
+
+
+def close_logging(
+    name: str = "hub",
+    *,
+    logger_name: Optional[str] = None,
+    state_dir: Optional[Path] = None,
+) -> None:
+    """Release one reference to handlers configured for `name`, closing only when refcount hits 0."""
     safe_name = _sanitize_name(name)
     target_logger_name = _resolve_logger_name(safe_name, logger_name)
     logger = logging.getLogger(target_logger_name)
+    target_path = (
+        get_log_path(safe_name, state_dir=state_dir).expanduser().resolve()
+        if state_dir is not None
+        else None
+    )
     for handler in list(logger.handlers):
-        if getattr(handler, "_noborders_log_name", None) == safe_name:
-            logger.removeHandler(handler)
-            try:
-                handler.close()
-            except Exception:
-                pass
+        tag = getattr(handler, "_noborders_log_name", None)
+        if tag not in {safe_name, f"{safe_name}:stderr"}:
+            continue
+        h_path: Optional[Path] = getattr(handler, "_noborders_log_path", None)
+        if target_path is not None and h_path is not None and h_path != target_path:
+            continue
+        if tag == safe_name and h_path is not None:
+            key = (target_logger_name, safe_name, h_path)
+            rem = _HANDLER_REFS.get(key, 1) - 1
+            if rem > 0:
+                _HANDLER_REFS[key] = rem
+                return
+            _HANDLER_REFS.pop(key, None)
+        logger.removeHandler(handler)
+        try:
+            handler.close()
+        except Exception:
+            pass
 
 
 def configure_logging(
@@ -92,7 +117,7 @@ def configure_logging(
 ) -> logging.Logger:
     """Configure a rotating file logger (5 MB x 5 backups) under `<state_dir>/logs/<name>.log`."""
     safe_name = _sanitize_name(name)
-    log_path = get_log_path(safe_name, state_dir=state_dir)
+    log_path = get_log_path(safe_name, state_dir=state_dir).expanduser().resolve()
     log_path.parent.mkdir(parents=True, exist_ok=True)
 
     target_logger_name = _resolve_logger_name(safe_name, logger_name)
@@ -105,25 +130,38 @@ def configure_logging(
         datefmt="%Y-%m-%dT%H:%M:%S",
     )
 
+    key = (target_logger_name, safe_name, log_path)
+    existing_same = None
     for handler in list(logger.handlers):
         tag = getattr(handler, "_noborders_log_name", None)
         if tag == safe_name:
-            logger.removeHandler(handler)
-            try:
-                handler.close()
-            except Exception:
-                pass
+            h_path = getattr(handler, "_noborders_log_path", None)
+            if h_path == log_path and getattr(handler, "stream", None) is not None:
+                existing_same = handler
+            else:
+                if h_path is not None:
+                    _HANDLER_REFS.pop((target_logger_name, safe_name, h_path), None)
+                logger.removeHandler(handler)
+                try:
+                    handler.close()
+                except Exception:
+                    pass
 
-    file_handler = logging.handlers.RotatingFileHandler(
-        log_path,
-        maxBytes=max_bytes,
-        backupCount=backup_count,
-        encoding="utf-8",
-    )
-    file_handler.setLevel(level)
-    file_handler.setFormatter(formatter)
-    setattr(file_handler, "_noborders_log_name", safe_name)
-    logger.addHandler(file_handler)
+    if existing_same is not None:
+        _HANDLER_REFS[key] = _HANDLER_REFS.get(key, 1) + 1
+    else:
+        file_handler = logging.handlers.RotatingFileHandler(
+            log_path,
+            maxBytes=max_bytes,
+            backupCount=backup_count,
+            encoding="utf-8",
+        )
+        file_handler.setLevel(level)
+        file_handler.setFormatter(formatter)
+        setattr(file_handler, "_noborders_log_name", safe_name)
+        setattr(file_handler, "_noborders_log_path", log_path)
+        logger.addHandler(file_handler)
+        _HANDLER_REFS[key] = 1
 
     if also_stderr:
         stderr_tag = f"{safe_name}:stderr"
@@ -138,6 +176,7 @@ def configure_logging(
         stream_handler.setLevel(level)
         stream_handler.setFormatter(formatter)
         setattr(stream_handler, "_noborders_log_name", stderr_tag)
+        setattr(stream_handler, "_noborders_log_path", log_path)
         logger.addHandler(stream_handler)
 
     return logger

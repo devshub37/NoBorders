@@ -187,6 +187,11 @@ internal class StreamTransfer(
         mediaStreamManager.clearAll()
     }
 
+    fun shutdown() {
+        mediaProxyServer.shutdown()
+        clearCaches()
+    }
+
     /**
      * Mints a short-lived scoped media token via POST /api/media/token for any URL-only consumer
      * so full Bearer auth tokens are never embedded in query strings.

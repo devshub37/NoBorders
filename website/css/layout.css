@@ -229,16 +229,37 @@ button:focus-visible {
 }
 
 .nav-link {
+  position: relative;
   font-size: 13.5px;
   font-weight: 600;
   white-space: nowrap;
-  opacity: 0.92;
-  transition: opacity 0.15s ease, transform 0.15s ease;
+  opacity: 0.9;
+  padding-block: 4px;
+  transition: opacity 0.16s ease;
 }
 
-.nav-link:hover {
+.nav-link::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1.5px;
+  background: currentColor;
+  border-radius: 999px;
+  transform: scaleX(0);
+  transform-origin: center;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nav-link:hover,
+.nav-link:focus-visible {
   opacity: 1;
-  transform: translateY(-1px);
+}
+
+.nav-link:hover::after,
+.nav-link:focus-visible::after {
+  transform: scaleX(1);
 }
 
 .nav-actions {

@@ -1,4 +1,5 @@
 import AVFoundation
+import Darwin
 import Foundation
 import UniformTypeIdentifiers
 import UIKit
@@ -136,13 +137,22 @@ final class StorageRpcHandler {
 
     private let bookmarksKey = "noborders.ios.folder_bookmarks"
     private let accessPrefix = "noborders.ios.access_policy."
-    private(set) var sharedFolders: [SharedFolderBookmark] = []
-    private var activeSecurityURLs: [String: URL] = [:]
-    private var activeHostId: String? = nil
+    private let stateLock = NSRecursiveLock()
+    private var _sharedFolders: [SharedFolderBookmark] = []
+    private var _activeSecurityURLs: [String: URL] = [:]
+    private var _activeHostId: String? = nil
+
+    var sharedFolders: [SharedFolderBookmark] {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return _sharedFolders
+    }
 
     func setActiveHost(macId: String?) {
         let trimmed = macId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        activeHostId = trimmed.isEmpty ? nil : trimmed
+        stateLock.lock()
+        _activeHostId = trimmed.isEmpty ? nil : trimmed
+        stateLock.unlock()
     }
 
     func getDefaultPolicy() -> IOSAccessPolicy {
@@ -174,7 +184,10 @@ final class StorageRpcHandler {
     }
 
     private func currentPolicy() -> IOSAccessPolicy {
-        if let id = activeHostId { return getHostPolicy(macId: id) }
+        stateLock.lock()
+        let id = _activeHostId
+        stateLock.unlock()
+        if let id = id { return getHostPolicy(macId: id) }
         return getDefaultPolicy()
     }
 
@@ -196,56 +209,95 @@ final class StorageRpcHandler {
         loadBookmarks()
     }
 
+    deinit {
+        stateLock.lock()
+        let urls = Array(_activeSecurityURLs.values)
+        _activeSecurityURLs.removeAll()
+        stateLock.unlock()
+        for url in urls {
+            url.stopAccessingSecurityScopedResource()
+        }
+    }
+
     private func documentsRoot() -> URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
     }
 
     private func loadBookmarks() {
         guard let data = UserDefaults.standard.data(forKey: bookmarksKey),
-              let items = try? JSONDecoder().decode([SharedFolderBookmark].self, from: data) else {
+              var items = try? JSONDecoder().decode([SharedFolderBookmark].self, from: data) else {
             return
         }
-        sharedFolders = items
-        for item in items {
+        var refreshedAny = false
+        var newSecurityURLs: [String: URL] = [:]
+        for idx in items.indices {
             var stale = false
-            if let url = try? URL(resolvingBookmarkData: item.bookmarkData, options: [], relativeTo: nil, bookmarkDataIsStale: &stale) {
+            if let url = try? URL(resolvingBookmarkData: items[idx].bookmarkData, options: [], relativeTo: nil, bookmarkDataIsStale: &stale) {
                 if url.startAccessingSecurityScopedResource() {
-                    activeSecurityURLs[item.id] = url
+                    newSecurityURLs[items[idx].id] = url
+                    if stale,
+                       let updatedBookmark = try? url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil) {
+                        items[idx] = SharedFolderBookmark(id: items[idx].id, name: items[idx].name, bookmarkData: updatedBookmark)
+                        refreshedAny = true
+                    }
                 }
             }
         }
+        stateLock.lock()
+        _sharedFolders = items
+        _activeSecurityURLs = newSecurityURLs
+        if refreshedAny, let encoded = try? JSONEncoder().encode(_sharedFolders) {
+            UserDefaults.standard.set(encoded, forKey: bookmarksKey)
+        }
+        stateLock.unlock()
     }
 
     func addSharedFolder(url: URL) throws {
         let didAccess = url.startAccessingSecurityScopedResource()
-        let bookmark = try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
+        let bookmark: Data
+        do {
+            bookmark = try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
+        } catch {
+            if didAccess {
+                url.stopAccessingSecurityScopedResource()
+            }
+            throw error
+        }
         let id = "folder_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8)
         let entry = SharedFolderBookmark(id: String(id), name: url.lastPathComponent, bookmarkData: bookmark)
-        sharedFolders.append(entry)
+        stateLock.lock()
+        _sharedFolders.append(entry)
         if didAccess {
-            activeSecurityURLs[entry.id] = url
+            _activeSecurityURLs[entry.id] = url
         }
-        if let encoded = try? JSONEncoder().encode(sharedFolders) {
+        if let encoded = try? JSONEncoder().encode(_sharedFolders) {
             UserDefaults.standard.set(encoded, forKey: bookmarksKey)
         }
+        stateLock.unlock()
     }
 
     func removeSharedFolder(id: String) {
-        if let url = activeSecurityURLs.removeValue(forKey: id) {
-            url.stopAccessingSecurityScopedResource()
-        }
-        sharedFolders.removeAll { $0.id == id }
-        if let encoded = try? JSONEncoder().encode(sharedFolders) {
+        stateLock.lock()
+        let removedUrl = _activeSecurityURLs.removeValue(forKey: id)
+        _sharedFolders.removeAll { $0.id == id }
+        if let encoded = try? JSONEncoder().encode(_sharedFolders) {
             UserDefaults.standard.set(encoded, forKey: bookmarksKey)
         }
+        stateLock.unlock()
+        removedUrl?.stopAccessingSecurityScopedResource()
     }
 
     private func roots() -> [(id: String, name: String, url: URL)] {
+        stateLock.lock()
+        let foldersSnapshot = _sharedFolders
+        let urlsSnapshot = _activeSecurityURLs
+        stateLock.unlock()
+
         var list: [(String, String, URL)] = [
             ("iphone_docs", "iPhone NoBorders Folder", documentsRoot())
         ]
-        for folder in sharedFolders {
-            if let url = activeSecurityURLs[folder.id] {
+        for folder in foldersSnapshot {
+            if let url = urlsSnapshot[folder.id] {
                 list.append((folder.id, folder.name, url))
             }
         }
@@ -266,7 +318,73 @@ final class StorageRpcHandler {
         return out.joined(separator: "/")
     }
 
+    private func isSymlink(_ path: String) -> Bool {
+        var st = Darwin.stat()
+        guard Darwin.lstat(path, &st) == 0 else { return false }
+        return (st.st_mode & S_IFMT) == S_IFLNK
+    }
+
+    private func existsOrSymlink(_ path: String) -> Bool {
+        var st = Darwin.stat()
+        return Darwin.lstat(path, &st) == 0
+    }
+
+    private func isWithinRoot(_ candidateRealPath: String, rootRealPath: String) -> Bool {
+        candidateRealPath == rootRealPath || candidateRealPath.hasPrefix(rootRealPath + "/")
+    }
+
+    private func verifyNoSymlinkEscape(target: URL, rootUrl: URL) throws {
+        let rootReal = rootUrl.resolvingSymlinksInPath().standardizedFileURL.path
+        let rootStd = rootUrl.standardizedFileURL.path
+        let targetStd = target.standardizedFileURL.path
+        guard isWithinRoot(targetStd, rootRealPath: rootStd) else {
+            throw NSError(domain: "NoBordersStorage", code: 403, userInfo: [NSLocalizedDescriptionKey: "Escapes root"])
+        }
+
+        // Check every existing path prefix from root down to target for symlinks escaping root
+        let rel = targetStd == rootStd ? "" : String(targetStd.dropFirst(rootStd.count + 1))
+        var cursor = rootUrl.standardizedFileURL
+        if !rel.isEmpty {
+            for comp in rel.split(separator: "/") {
+                cursor = cursor.appendingPathComponent(String(comp))
+                if existsOrSymlink(cursor.path) {
+                    let resolved = cursor.resolvingSymlinksInPath().standardizedFileURL.path
+                    if !isWithinRoot(resolved, rootRealPath: rootReal) {
+                        throw NSError(domain: "NoBordersStorage", code: 403, userInfo: [NSLocalizedDescriptionKey: "Symlink escapes root"])
+                    }
+                    if isSymlink(cursor.path) && !FileManager.default.fileExists(atPath: cursor.path) {
+                        // Dangling symlink: also check readlink target
+                        var buf = [CChar](repeating: 0, count: Int(PATH_MAX))
+                        let len = Darwin.readlink(cursor.path, &buf, buf.count - 1)
+                        if len > 0 {
+                            let linkDest = String(cString: buf)
+                            let destUrl = linkDest.hasPrefix("/")
+                                ? URL(fileURLWithPath: linkDest)
+                                : cursor.deletingLastPathComponent().appendingPathComponent(linkDest)
+                            let destReal = destUrl.resolvingSymlinksInPath().standardizedFileURL.path
+                            if !isWithinRoot(destReal, rootRealPath: rootReal) {
+                                throw NSError(domain: "NoBordersStorage", code: 403, userInfo: [NSLocalizedDescriptionKey: "Symlink escapes root"])
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if existsOrSymlink(target.path) {
+            let targetReal = target.resolvingSymlinksInPath().standardizedFileURL.path
+            if !isWithinRoot(targetReal, rootRealPath: rootReal) {
+                throw NSError(domain: "NoBordersStorage", code: 403, userInfo: [NSLocalizedDescriptionKey: "Symlink escapes root"])
+            }
+        }
+    }
+
     private func resolve(_ vpath: String) throws -> (norm: String, url: URL) {
+        let (norm, url, _) = try resolveWithRoot(vpath)
+        return (norm, url)
+    }
+
+    private func resolveWithRoot(_ vpath: String) throws -> (norm: String, url: URL, rootUrl: URL) {
         let norm = try normalizeVPath(vpath)
         guard !norm.isEmpty else {
             throw NSError(domain: "NoBordersStorage", code: 400, userInfo: [NSLocalizedDescriptionKey: "Empty path"])
@@ -277,10 +395,8 @@ final class StorageRpcHandler {
         }
         let rootStd = root.url.standardizedFileURL
         let target = parts.count > 1 ? rootStd.appendingPathComponent(parts[1]).standardizedFileURL : rootStd
-        if target.path != rootStd.path && !target.path.hasPrefix(rootStd.path + "/") {
-            throw NSError(domain: "NoBordersStorage", code: 403, userInfo: [NSLocalizedDescriptionKey: "Escapes root"])
-        }
-        return (norm, target)
+        try verifyNoSymlinkEscape(target: target, rootUrl: rootStd)
+        return (norm, target, rootStd)
     }
 
     private func guessMime(_ url: URL, isDir: Bool) -> String {
@@ -324,13 +440,16 @@ final class StorageRpcHandler {
         if norm.isEmpty {
             return roots().map { ($0.name, $0.id, true) }
         }
-        guard let (_, dir) = try? resolve(norm),
+        guard let (_, dir, rootUrl) = try? resolveWithRoot(norm),
               let contents = try? FileManager.default.contentsOfDirectory(
                   at: dir,
-                  includingPropertiesForKeys: [.isDirectoryKey],
+                  includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
                   options: [.skipsHiddenFiles]
               ) else { return [] }
-        return contents.map { item in
+        let rootReal = rootUrl.resolvingSymlinksInPath().standardizedFileURL.path
+        return contents.compactMap { item -> (name: String, path: String, isDir: Bool)? in
+            let itemReal = item.resolvingSymlinksInPath().standardizedFileURL.path
+            guard isWithinRoot(itemReal, rootRealPath: rootReal) else { return nil }
             let isDir = (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
             return (item.lastPathComponent, "\(norm)/\(item.lastPathComponent)", isDir)
         }.sorted { a, b in
@@ -369,6 +488,7 @@ final class StorageRpcHandler {
         let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey]
 
         for (baseVPath, baseUrl) in scanTargets {
+            let baseReal = baseUrl.resolvingSymlinksInPath().standardizedFileURL.path
             guard let enumerator = fm.enumerator(
                 at: baseUrl,
                 includingPropertiesForKeys: keys,
@@ -378,8 +498,13 @@ final class StorageRpcHandler {
             let basePath = baseUrl.standardizedFileURL.path
             for case let fileURL as URL in enumerator {
                 let vals = try? fileURL.resourceValues(forKeys: Set(keys))
-                if vals?.isSymbolicLink == true {
+                if vals?.isSymbolicLink == true || isSymlink(fileURL.path) {
                     enumerator.skipDescendants()
+                    continue
+                }
+                let realPath = fileURL.resolvingSymlinksInPath().standardizedFileURL.path
+                if !isWithinRoot(realPath, rootRealPath: baseReal) {
+                    if vals?.isDirectory == true { enumerator.skipDescendants() }
                     continue
                 }
                 let name = fileURL.lastPathComponent
@@ -495,13 +620,18 @@ final class StorageRpcHandler {
                 return ["path": "", "name": "iPhone Storage", "entries": listRootsEntries()]
             }
             try ensureAllowed(path)
-            let (norm, dir) = try resolve(path)
+            let (norm, dir, rootUrl) = try resolveWithRoot(path)
+            let rootReal = rootUrl.resolvingSymlinksInPath().standardizedFileURL.path
             let contents = try FileManager.default.contentsOfDirectory(
                 at: dir,
-                includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey],
+                includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey],
                 options: includeHidden ? [] : [.skipsHiddenFiles]
             )
-            let entries = contents.filter { pol.isPathAllowed("\(norm)/\($0.lastPathComponent)") }.map { item -> [String: Any] in
+            let entries = contents.filter { item in
+                let real = item.resolvingSymlinksInPath().standardizedFileURL.path
+                guard isWithinRoot(real, rootRealPath: rootReal) else { return false }
+                return pol.isPathAllowed("\(norm)/\(item.lastPathComponent)")
+            }.map { item -> [String: Any] in
                 entryDict(url: item, vpath: "\(norm)/\(item.lastPathComponent)")
             }.sorted { a, b in
                 let ad = (a["is_dir"] as? Bool) ?? false
@@ -526,10 +656,32 @@ final class StorageRpcHandler {
         case "fs.read_chunk":
             let (norm, url) = try resolve(params["path"] as? String ?? "")
             try ensureAllowed(norm)
-            let offset = (params["offset"] as? NSNumber)?.uint64Value ?? 0
-            let length = min((params["length"] as? Int) ?? 262_144, 2 * 1024 * 1024)
+            let rawOffset = (params["offset"] as? NSNumber)?.int64Value ?? 0
+            guard rawOffset >= 0 else {
+                throw NSError(domain: "NoBordersStorage", code: 400, userInfo: [NSLocalizedDescriptionKey: "Negative offset not allowed"])
+            }
+            let rawLength = (params["length"] as? Int) ?? 262_144
+            guard rawLength > 0 else {
+                throw NSError(domain: "NoBordersStorage", code: 400, userInfo: [NSLocalizedDescriptionKey: "Chunk length must be positive"])
+            }
+            let offset = UInt64(rawOffset)
+            let length = min(rawLength, 2 * 1024 * 1024)
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else {
+                throw NSError(domain: "NoBordersStorage", code: isDir.boolValue ? 400 : 404, userInfo: [NSLocalizedDescriptionKey: isDir.boolValue ? "Cannot read directory" : "Not found"])
+            }
             let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
             let total = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+            if offset >= total {
+                return [
+                    "path": norm,
+                    "offset": offset,
+                    "length": 0,
+                    "total_size": total,
+                    "eof": true,
+                    "data_b64": ""
+                ]
+            }
             let fh = try FileHandle(forReadingFrom: url)
             defer { try? fh.close() }
             try fh.seek(toOffset: offset)
@@ -546,10 +698,23 @@ final class StorageRpcHandler {
         case "fs.write_chunk":
             let (norm, url) = try resolve(params["path"] as? String ?? "")
             try ensureWritable(norm)
-            let offset = (params["offset"] as? NSNumber)?.uint64Value ?? 0
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue {
+                throw NSError(domain: "NoBordersStorage", code: 400, userInfo: [NSLocalizedDescriptionKey: "Path is a directory"])
+            }
+            let rawOffset = (params["offset"] as? NSNumber)?.int64Value ?? 0
+            guard rawOffset >= 0 else {
+                throw NSError(domain: "NoBordersStorage", code: 400, userInfo: [NSLocalizedDescriptionKey: "Negative offset not allowed"])
+            }
+            let offset = UInt64(rawOffset)
             let truncate = (params["truncate"] as? Bool) ?? false
             let b64 = params["data_b64"] as? String ?? ""
-            let data = Data(base64Encoded: b64) ?? Data()
+            guard let data = Data(base64Encoded: b64) else {
+                throw NSError(domain: "NoBordersStorage", code: 400, userInfo: [NSLocalizedDescriptionKey: "Invalid base64 chunk"])
+            }
+            guard data.count <= 4 * 1024 * 1024 else {
+                throw NSError(domain: "NoBordersStorage", code: 413, userInfo: [NSLocalizedDescriptionKey: "Chunk too large"])
+            }
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             if truncate || !FileManager.default.fileExists(atPath: url.path) {
                 FileManager.default.createFile(atPath: url.path, contents: nil)
@@ -563,6 +728,15 @@ final class StorageRpcHandler {
         case "fs.read_text":
             let (norm, url) = try resolve(params["path"] as? String ?? "")
             try ensureAllowed(norm)
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else {
+                throw NSError(domain: "NoBordersStorage", code: isDir.boolValue ? 400 : 404, userInfo: [NSLocalizedDescriptionKey: isDir.boolValue ? "Cannot read directory" : "Not found"])
+            }
+            let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+            let fileSize = (attrs[.size] as? NSNumber)?.intValue ?? 0
+            guard fileSize <= NoBordersLimits.maxReadTextBytes else {
+                throw NSError(domain: "NoBordersStorage", code: 413, userInfo: [NSLocalizedDescriptionKey: "File exceeds 5 MiB text read limit"])
+            }
             let text = try String(contentsOf: url, encoding: .utf8)
             return ["path": norm, "text": text]
 
@@ -589,7 +763,7 @@ final class StorageRpcHandler {
             return entryDict(url: url, vpath: norm)
 
         case "fs.rename":
-            let (srcNorm, srcUrl) = try resolve(params["path"] as? String ?? "")
+            let (srcNorm, srcUrl, rootUrl) = try resolveWithRoot(params["path"] as? String ?? "")
             try ensureWritable(srcNorm)
             let newName = (params["new_name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !newName.isEmpty,
@@ -601,6 +775,10 @@ final class StorageRpcHandler {
             }
             let overwrite = (params["overwrite"] as? Bool) ?? false
             let dstUrl = srcUrl.deletingLastPathComponent().appendingPathComponent(newName)
+            try verifyNoSymlinkEscape(target: dstUrl, rootUrl: rootUrl)
+            let parent = (srcNorm as NSString).deletingLastPathComponent
+            let dstNorm = parent.isEmpty ? newName : "\(parent)/\(newName)"
+            try ensureWritable(dstNorm)
             if FileManager.default.fileExists(atPath: dstUrl.path) {
                 if !overwrite {
                     throw NSError(domain: "NoBordersStorage", code: 409, userInfo: [NSLocalizedDescriptionKey: "Destination already exists"])
@@ -608,8 +786,6 @@ final class StorageRpcHandler {
                 try FileManager.default.removeItem(at: dstUrl)
             }
             try FileManager.default.moveItem(at: srcUrl, to: dstUrl)
-            let parent = (srcNorm as NSString).deletingLastPathComponent
-            let dstNorm = parent.isEmpty ? newName : "\(parent)/\(newName)"
             return entryDict(url: dstUrl, vpath: dstNorm)
 
         case "fs.move":
@@ -617,8 +793,8 @@ final class StorageRpcHandler {
             let (dstNorm, dstUrl) = try resolve(params["dst"] as? String ?? "")
             try ensureWritable(srcNorm)
             try ensureWritable(dstNorm)
-            let srcStd = srcUrl.standardizedFileURL.path
-            let dstStd = dstUrl.standardizedFileURL.path
+            let srcStd = srcUrl.resolvingSymlinksInPath().standardizedFileURL.path
+            let dstStd = dstUrl.resolvingSymlinksInPath().standardizedFileURL.path
             if dstStd == srcStd || dstStd.hasPrefix(srcStd + "/") {
                 throw NSError(domain: "NoBordersStorage", code: 400, userInfo: [NSLocalizedDescriptionKey: "Cannot move folder into itself"])
             }
@@ -638,6 +814,9 @@ final class StorageRpcHandler {
             let (dstNorm, dstUrl) = try resolve(params["dst"] as? String ?? "")
             try ensureAllowed(srcNorm)
             try ensureWritable(dstNorm)
+            guard !isSymlink(srcUrl.path) else {
+                throw NSError(domain: "NoBordersStorage", code: 403, userInfo: [NSLocalizedDescriptionKey: "Cannot copy symlink directly"])
+            }
             let overwrite = (params["overwrite"] as? Bool) ?? false
             try FileManager.default.createDirectory(at: dstUrl.deletingLastPathComponent(), withIntermediateDirectories: true)
             if FileManager.default.fileExists(atPath: dstUrl.path) {
@@ -655,11 +834,11 @@ final class StorageRpcHandler {
             guard norm.contains("/") else {
                 throw NSError(domain: "NoBordersStorage", code: 403, userInfo: [NSLocalizedDescriptionKey: "Cannot delete a top-level storage root"])
             }
-            guard FileManager.default.fileExists(atPath: url.path) else {
+            guard existsOrSymlink(url.path) else {
                 throw NSError(domain: "NoBordersStorage", code: 404, userInfo: [NSLocalizedDescriptionKey: "Not found"])
             }
             let toTrash = (params["to_trash"] as? Bool) ?? true
-            if toTrash {
+            if toTrash && !isSymlink(url.path) {
                 if (try? FileManager.default.trashItem(at: url, resultingItemURL: nil)) != nil {
                     return ["deleted": norm, "trashed_to": "Trash"]
                 }
@@ -688,14 +867,17 @@ final class StorageRpcHandler {
         case "fs.search":
             let query = params["query"] as? String ?? ""
             let root = params["root"] as? String ?? ""
-            let limit = min((params["limit"] as? Int) ?? 100, 200)
+            let rawLimit = (params["limit"] as? Int) ?? 100
+            let limit = max(1, min(rawLimit, 200))
             let entries = try searchFiles(query: query, rootVPath: root, limit: limit)
             return ["entries": entries]
 
         case "fs.thumbnail":
             let (norm, url) = try resolve(params["path"] as? String ?? "")
             try ensureAllowed(norm)
-            let maxSize = CGFloat((params["max_size"] as? Int) ?? 320)
+            let rawMaxSize = (params["max_size"] as? Int) ?? 320
+            let clampedSize = max(NoBordersLimits.minThumbnailMaxSize, min(rawMaxSize, NoBordersLimits.maxThumbnailMaxSize))
+            let maxSize = CGFloat(clampedSize)
             let jpeg = try thumbnailData(url: url, maxSize: maxSize)
             return ["data_b64": jpeg.base64EncodedString(), "mime": "image/jpeg"]
 

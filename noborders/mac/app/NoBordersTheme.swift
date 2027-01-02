@@ -48,6 +48,7 @@ struct NBCard<Content: View>: View {
                 RoundedRectangle(cornerRadius: NBTheme.cardCornerRadius, style: .continuous)
                     .stroke(NBTheme.border, lineWidth: 1)
             )
+            .shadow(color: Color(red: 17 / 255, green: 15 / 255, blue: 13 / 255, opacity: 0.04), radius: 10, y: 3)
     }
 }
 

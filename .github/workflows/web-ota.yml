@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: web-ota-${{ github.ref }}
@@ -20,17 +20,25 @@ jobs:
   publish-web-ota:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
       - name: Install dependencies
         run: pip install --prefer-binary -e . pytest pytest-asyncio pyflakes
       - name: Verify web & packaging contracts
+        env:
+          NOBORDERS_REQUIRE_BROWSER_TEST: "1"
         run: |
-          python -m pyflakes noborders/core/updater.py scripts/build_web_bundle.py
-          pytest -q tests/test_api_contract.py
+          python -m pyflakes noborders tests scripts/*.py
+          for f in noborders/web/app.js noborders/web/player.js noborders/web/js/*.js noborders/web/js/player/*.js website/app.js website/launch-init.js website/api/download.mjs; do node --check "$f"; done
+          pytest -q tests/test_api_contract.py tests/test_updater.py tests/test_web_and_tls.py tests/test_cross_env_web.py
       - name: Build OTA web bundle
         run: |
           SHORT_SHA="${GITHUB_SHA::7}"
@@ -45,7 +53,7 @@ jobs:
             --out-zip dist/noborders-web-bundle.zip \
             --out-manifest dist/noborders-web-manifest.json
       - name: Publish to moving web-ota release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3
         with:
           tag_name: web-ota
           name: NoBorders Web OTA Bundle

@@ -154,8 +154,6 @@ export function openSettingsModal(triggerEl) {
     } catch (_) {}
     state.panes.mac.includeHidden = e.target.checked;
     state.panes.phone.includeHidden = e.target.checked;
-    if ($('hiddenMac')) $('hiddenMac').checked = e.target.checked;
-    if ($('hiddenPhone')) $('hiddenPhone').checked = e.target.checked;
     recordRecentOption('Show Hidden Files');
     if (state.role === 'peer') loadPane('mac', state.panes.mac.path);
     if (state.role !== 'peer' && state.selectedPeerId) loadPane('phone', state.panes.phone.path);
@@ -280,7 +278,11 @@ export function openSettingsModal(triggerEl) {
   if ($('btnCheckWebOta')) {
     $('btnCheckWebOta').onclick = async () => {
       try {
-        const res = await apiFetch('/api/web-ota/check', { method: 'POST', body: JSON.stringify({}) });
+        const res = await apiFetch('/api/web-ota/check', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        });
         if (res.update_available && res.available) {
           if ($('settingsWebOtaSummary')) $('settingsWebOtaSummary').textContent = `Update ready: ${res.available.version}`;
           if ($('btnApplyWebOta')) $('btnApplyWebOta').classList.remove('hidden');
@@ -304,7 +306,11 @@ export function openSettingsModal(triggerEl) {
   if ($('btnApplyWebOta')) {
     $('btnApplyWebOta').onclick = async () => {
       try {
-        const res = await apiFetch('/api/web-ota/apply', { method: 'POST', body: JSON.stringify({}) });
+        const res = await apiFetch('/api/web-ota/apply', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        });
         const ver = res.active?.version || 'latest';
         toast(`Applied Web UI ${ver} — reloading…`);
         setTimeout(() => location.reload(), 600);
@@ -316,7 +322,11 @@ export function openSettingsModal(triggerEl) {
   if ($('btnResetWebOta')) {
     $('btnResetWebOta').onclick = async () => {
       try {
-        await apiFetch('/api/web-ota/reset', { method: 'POST', body: JSON.stringify({}) });
+        await apiFetch('/api/web-ota/reset', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        });
         toast('Reverted to bundled Web UI — reloading…');
         setTimeout(() => location.reload(), 600);
       } catch (err) {

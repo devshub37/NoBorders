@@ -193,24 +193,21 @@ class VlcPlayerActivity : ComponentActivity() {
     }
 
     private fun canUsePip(): Boolean =
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+        packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
 
     private fun enterPip() {
         if (!canUsePip() || controller.isAudioMode) return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val w = controller.videoWidth
-            val h = controller.videoHeight
-            val ratio = if (w > 0 && h > 0) {
-                val r = w.toFloat() / h.toFloat()
-                val clamped = r.coerceIn(0.45f, 2.35f)
-                Rational((clamped * 1000).toInt(), 1000)
-            } else {
-                Rational(16, 9)
-            }
-            runCatching {
-                enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(ratio).build())
-            }
+        val w = controller.videoWidth
+        val h = controller.videoHeight
+        val ratio = if (w > 0 && h > 0) {
+            val r = w.toFloat() / h.toFloat()
+            val clamped = r.coerceIn(0.45f, 2.35f)
+            Rational((clamped * 1000).toInt(), 1000)
+        } else {
+            Rational(16, 9)
+        }
+        runCatching {
+            enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(ratio).build())
         }
     }
 

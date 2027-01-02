@@ -6,9 +6,9 @@ preserving all public symbols required by `scripts/windows_entry.py` and tests.
 
 from __future__ import annotations
 
-import ctypes
 import importlib
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -35,6 +35,7 @@ from .theme import (
     build_qr_pil_image,
     build_qr_target_url,
     compute_dpi_layout,
+    enable_windows_dpi_awareness,
     make_scaler,
     pulse_confirm_button,
     resolve_fonts,
@@ -42,7 +43,7 @@ from .theme import (
     styled_button,
     windows_startup_command,
 )
-from .views import ClipboardView, PairingView, PeersView, build_media_player_button
+from .views import ClipboardView, PairingView, PeersView, build_media_player_button, open_media_player
 from .views.splash import LaunchSplashOverlay
 
 __all__ = [
@@ -64,6 +65,9 @@ __all__ = [
 ]
 
 
+_MAX_WINDOWS_LOG_BYTES = 2 * 1024 * 1024
+
+
 def _redirect_headless_stdio() -> None:
     """Prevent crashes when pythonw / --windowed launches with None stdout/stderr."""
     if sys.stdout is not None and sys.stderr is not None:
@@ -71,7 +75,23 @@ def _redirect_headless_stdio() -> None:
     try:
         log_dir = default_state_dir()
         log_dir.mkdir(parents=True, exist_ok=True)
-        fh = (log_dir / "noborders-windows.log").open("a", encoding="utf-8", buffering=1)
+        log_path = log_dir / "noborders-windows.log"
+        try:
+            if log_path.exists() and log_path.stat().st_size > _MAX_WINDOWS_LOG_BYTES:
+                backup = log_dir / "noborders-windows.log.1"
+                os.replace(log_path, backup)
+                try:
+                    os.chmod(backup, 0o600)
+                except OSError:
+                    pass
+        except OSError:
+            pass
+        fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            os.chmod(log_path, 0o600)
+        except OSError:
+            pass
+        fh = os.fdopen(fd, "a", encoding="utf-8", buffering=1)
         if sys.stdout is None:
             sys.stdout = fh  # type: ignore[assignment]
         if sys.stderr is None:
@@ -125,11 +145,7 @@ def run_smoke_test(out_path: Optional[Path] = None) -> dict[str, Any]:
 def launch_gui() -> None:
     """Start the DPI-aware Tkinter Windows Desktop Hub UI."""
     _redirect_headless_stdio()
-    if sys.platform == "win32":
-        try:
-            ctypes.windll.shcore.SetProcessDpiAwareness(1)  # type: ignore[attr-defined]
-        except Exception:
-            pass
+    enable_windows_dpi_awareness()
 
     import tkinter as tk
     from tkinter import messagebox
@@ -173,6 +189,10 @@ def launch_gui() -> None:
         "snapshot": {},
         "toast_after": None,
         "toast_anim_after": None,
+        "tick_after": None,
+        "update_poll_after": None,
+        "startup_update_after": None,
+        "closing": False,
         "startup_update_triggered": False,
         "ui_freq": {},
     }
@@ -191,8 +211,10 @@ def launch_gui() -> None:
         font=(font_family, 9, "bold"),
         fg=THEME["white"],
         bg=THEME["obsidian"],
-        padx=s(14),
-        pady=s(7),
+        highlightbackground="#C69A72",
+        highlightthickness=1,
+        padx=s(16),
+        pady=s(8),
     )
 
     def show_toast(msg: str) -> None:
@@ -231,6 +253,15 @@ def launch_gui() -> None:
         show_toast(label)
 
     def quit_app() -> None:
+        state["closing"] = True
+        for key in ("tick_after", "update_poll_after", "startup_update_after", "toast_after", "toast_anim_after"):
+            aid = state.get(key)
+            state[key] = None
+            if aid is not None:
+                try:
+                    root.after_cancel(aid)
+                except Exception:
+                    pass
         ic = tray_icon_ref.get("icon")
         if ic is not None:
             try:
@@ -637,7 +668,10 @@ def launch_gui() -> None:
         online = bool(snap.get("online"))
         if online and not state["startup_update_triggered"]:
             state["startup_update_triggered"] = True
-            root.after(1200, lambda: trigger_update_check(force=False))
+            try:
+                state["startup_update_after"] = root.after(1200, lambda: trigger_update_check(force=False))
+            except Exception:
+                pass
         upd_snap = snap.get("update") or {}
         upd_sig = json.dumps(
             [
@@ -707,10 +741,15 @@ def launch_gui() -> None:
             refresh_inflight["busy"] = False
 
     def tick() -> None:
+        if state.get("closing"):
+            return
         if not refresh_inflight["busy"]:
             refresh_inflight["busy"] = True
             threading.Thread(target=_poll_snapshot_worker, name="noborders-ui-poll", daemon=True).start()
-        root.after(700, tick)
+        try:
+            state["tick_after"] = root.after(700, tick)
+        except Exception:
+            state["tick_after"] = None
 
     def restore_window() -> None:
         root.deiconify()
@@ -730,6 +769,11 @@ def launch_gui() -> None:
 
         menu = pystray.Menu(
             pystray.MenuItem("Open NoBorders", lambda _i, _m: root.after(0, restore_window), default=True),
+            pystray.MenuItem("Open Web UI", lambda _i, _m: root.after(0, _open_web_ui)),
+            pystray.MenuItem(
+                "Open Media Player",
+                lambda _i, _m: root.after(0, lambda: open_media_player(state, browse=True)),
+            ),
             pystray.MenuItem(
                 f"Check for Updates (v{__version__})",
                 lambda _i, _m: root.after(0, lambda: (restore_window(), _open_updates(parent=root, auto_check=True))),
@@ -744,13 +788,15 @@ def launch_gui() -> None:
     setup_tray()
 
     def periodic_update_poll() -> None:
+        if state.get("closing"):
+            return
         controller.check_updates_if_stale(
             on_done=lambda _info, _err: _schedule_update_ui_refresh(notify_user=True),
         )
         try:
-            root.after(int(controller.update_poll_interval_sec * 1000), periodic_update_poll)
+            state["update_poll_after"] = root.after(int(controller.update_poll_interval_sec * 1000), periodic_update_poll)
         except Exception:
-            pass
+            state["update_poll_after"] = None
 
     def on_close() -> None:
         if controller.settings.minimize_to_tray and tray_icon_ref.get("icon") is not None:
@@ -761,8 +807,8 @@ def launch_gui() -> None:
     root.protocol("WM_DELETE_WINDOW", on_close)
     LaunchSplashOverlay(root, scale=scale)
     refresh_ui_now()
-    root.after(700, tick)
-    root.after(int(controller.update_poll_interval_sec * 1000), periodic_update_poll)
+    state["tick_after"] = root.after(700, tick)
+    state["update_poll_after"] = root.after(int(controller.update_poll_interval_sec * 1000), periodic_update_poll)
     root.mainloop()
 
 

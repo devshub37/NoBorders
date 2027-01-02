@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
@@ -18,6 +19,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeout
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -249,8 +251,16 @@ class MediaStreamBlockSession(
         }
     }
 
-    fun ensureSizeBlocking(): Long = runBlocking {
-        ensureSize()
+    fun ensureSizeBlocking(): Long = try {
+        runBlocking {
+            withTimeout(30_000L) {
+                ensureSize()
+            }
+        }
+    } catch (te: TimeoutCancellationException) {
+        throw IOException("Media stat timed out", te)
+    } catch (ce: CancellationException) {
+        throw InterruptedIOException("Media stat cancelled").apply { initCause(ce) }
     }
 
     private fun expectedBlockLength(blockIndex: Int, size: Long): Int {
@@ -332,11 +342,15 @@ class MediaStreamBlockSession(
     fun readBlocking(position: Long, dest: ByteArray, destOffset: Int, length: Int): Int {
         return try {
             runBlocking {
-                readAt(position, dest, destOffset, length)
+                withTimeout(35_000L) {
+                    readAt(position, dest, destOffset, length)
+                }
             }
         } catch (ie: InterruptedException) {
             Thread.currentThread().interrupt()
             throw InterruptedIOException("Media read interrupted").apply { initCause(ie) }
+        } catch (te: TimeoutCancellationException) {
+            throw IOException("Media read timed out", te)
         } catch (ce: CancellationException) {
             throw InterruptedIOException("Media read cancelled").apply { initCause(ce) }
         } catch (ioe: IOException) {

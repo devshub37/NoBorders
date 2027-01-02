@@ -7,9 +7,11 @@ cd "$ROOT_DIR"
 STANDALONE=0
 NO_INSTALL=0
 SKIP_SMOKE_TEST=0
+DEV_IN_PLACE=0
 [[ "${NOBORDERS_STANDALONE:-0}" == "1" ]] && STANDALONE=1
 [[ "${NOBORDERS_NO_INSTALL:-0}" == "1" ]] && NO_INSTALL=1
 [[ "${NOBORDERS_SKIP_SMOKE_TEST:-0}" == "1" ]] && SKIP_SMOKE_TEST=1
+[[ "${NOBORDERS_DEV_IN_PLACE:-0}" == "1" ]] && DEV_IN_PLACE=1
 
 for arg in "$@"; do
   case "$arg" in
@@ -22,8 +24,11 @@ for arg in "$@"; do
     --skip-smoke-test)
       SKIP_SMOKE_TEST=1
       ;;
+    --dev-in-place)
+      DEV_IN_PLACE=1
+      ;;
     -h|--help)
-      echo "Usage: $0 [--standalone] [--no-install] [--skip-smoke-test]"
+      echo "Usage: $0 [--standalone] [--no-install] [--skip-smoke-test] [--dev-in-place]"
       exit 0
       ;;
     *)
@@ -40,7 +45,12 @@ elif ! .venv/bin/python -c "import noborders" >/dev/null 2>&1; then
   .venv/bin/pip install --prefer-binary -e .
 fi
 
-APP_BUNDLE="$ROOT_DIR/NoBorders.app"
+if [[ "$STANDALONE" == "1" || "$DEV_IN_PLACE" == "1" ]]; then
+  APP_BUNDLE="$ROOT_DIR/NoBorders.app"
+else
+  mkdir -p "$ROOT_DIR/build"
+  APP_BUNDLE="$ROOT_DIR/build/NoBorders-dev.app"
+fi
 CONTENTS="$APP_BUNDLE/Contents"
 MACOS_DIR="$CONTENTS/MacOS"
 RESOURCES_DIR="$CONTENTS/Resources"
@@ -48,7 +58,7 @@ RESOURCES_DIR="$CONTENTS/Resources"
 rm -rf "$APP_BUNDLE"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 
-echo "Generating NoBorders.app icon..."
+echo "Generating $(basename "$APP_BUNDLE") icon..."
 .venv/bin/python "$ROOT_DIR/noborders/mac/app/make_icon.py" "$RESOURCES_DIR/AppIcon.icns"
 
 echo "Compiling NoBorders native macOS app..."
@@ -223,13 +233,17 @@ EOF
 
 if [[ "$STANDALONE" == "1" ]]; then
   echo "Bundling standalone Python Hub via PyInstaller..."
+  if [[ ! -f "$ROOT_DIR/scripts/hub_entry.py" ]]; then
+    echo "ERROR: Missing standalone entrypoint $ROOT_DIR/scripts/hub_entry.py" >&2
+    exit 1
+  fi
   if ! .venv/bin/python -m PyInstaller --version >/dev/null 2>&1; then
-    if python3 -m PyInstaller --version >/dev/null 2>&1; then
-      echo "Installing PyInstaller into .venv to match project dependencies..."
-    else
-      echo "Installing PyInstaller into .venv..."
-    fi
+    echo "Installing PyInstaller into .venv..."
     .venv/bin/pip install --prefer-binary pyinstaller
+  fi
+  if ! .venv/bin/python -m PyInstaller --version >/dev/null 2>&1; then
+    echo "ERROR: PyInstaller is missing or broken in .venv" >&2
+    exit 1
   fi
 
   PYI_WORK="$ROOT_DIR/build/pyinstaller-work"
@@ -286,9 +300,12 @@ PY
   fi
 fi
 
-if command -v codesign >/dev/null 2>&1; then
-  codesign --force --deep --sign - "$APP_BUNDLE" >/dev/null 2>&1 || true
+if ! command -v codesign >/dev/null 2>&1; then
+  echo "ERROR: codesign tool not found; cannot sign $APP_BUNDLE" >&2
+  exit 1
 fi
+codesign --force --deep --sign - "$APP_BUNDLE"
+codesign --verify --deep --strict "$APP_BUNDLE"
 
 if [[ "$STANDALONE" == "1" && "$SKIP_SMOKE_TEST" != "1" ]]; then
   echo "Smoke-testing standalone NoBordersHub..."

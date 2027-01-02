@@ -1,8 +1,11 @@
 package com.noborders.app.ui.tabs
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.Build
+import android.os.PersistableBundle
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
@@ -27,6 +30,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -39,6 +44,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -78,6 +85,7 @@ fun SettingsTab(
     val scope = rememberCoroutineScope()
     val recentItems = remember(recentTick) { manager.getRecentOptions() }
     var nameDraft by remember { mutableStateOf(manager.getDeviceName()) }
+    var autoClipboardSync by remember { mutableStateOf(manager.isAutoClipboardSyncEnabled()) }
     val defaultPol = remember(recentTick) { manager.getDefaultAccessPolicy() }
     var copyingDebug by remember { mutableStateOf(false) }
     var debugCopied by remember { mutableStateOf(false) }
@@ -195,6 +203,40 @@ fun SettingsTab(
         }
 
         SettingsCard {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text("Auto-Sync Clipboard", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = NbInk)
+                    Text(
+                        "Automatically share copied text with your active device and apply incoming clipboard text.",
+                        fontSize = 12.sp,
+                        color = NbMuted
+                    )
+                }
+                Switch(
+                    checked = autoClipboardSync,
+                    onCheckedChange = { enabled ->
+                        autoClipboardSync = enabled
+                        manager.setAutoClipboardSyncEnabled(enabled)
+                        onBumpRecentTick()
+                    },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = NbWhite,
+                        checkedTrackColor = NbBrown,
+                        uncheckedThumbColor = NbMuted,
+                        uncheckedTrackColor = NbBorder
+                    ),
+                    modifier = Modifier.semantics {
+                        contentDescription = "Auto-Sync Clipboard"
+                    }
+                )
+            }
+        }
+
+        SettingsCard {
             val latestVer = updateState.latestVersion?.takeIf { it.isNotBlank() }
             Text("App Updates · v${updateState.currentVersion}", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = NbInk)
             updateState.errorMessage?.takeIf { it.isNotBlank() }?.let {
@@ -251,7 +293,16 @@ fun SettingsTab(
                                 cameraOk = cameraOk
                             )
                             val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            cm?.setPrimaryClip(ClipData.newPlainText("NoBorders Debug Info", bundle))
+                            val clip = ClipData.newPlainText("NoBorders Debug Info", bundle)
+                            val sensitiveKey = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                ClipDescription.EXTRA_IS_SENSITIVE
+                            } else {
+                                "android.content.extra.IS_SENSITIVE"
+                            }
+                            clip.description.extras = PersistableBundle().apply {
+                                putBoolean(sensitiveKey, true)
+                            }
+                            cm?.setPrimaryClip(clip)
                             debugCopiedSeq++
                         } catch (_: Exception) {
                             Toast.makeText(ctx, "Could not copy debug info", Toast.LENGTH_SHORT).show()

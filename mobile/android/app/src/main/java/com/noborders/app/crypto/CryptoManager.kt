@@ -36,7 +36,7 @@ object CryptoManager {
         Base64.getMimeDecoder().decode(encoded.trim())
 
     fun loadOrCreateKeyPair(context: Context): KeyPair {
-        val prefs = context.getSharedPreferences("noborders_identity", Context.MODE_PRIVATE)
+        val prefs = SecurePrefs.open(context, "noborders_identity")
         val privB64 = prefs.getString("ecdh_priv", null)
         val pubB64 = prefs.getString("ecdh_pub", null)
         val kf = KeyFactory.getInstance("EC")
@@ -46,10 +46,8 @@ object CryptoManager {
             return KeyPair(pub, priv)
         }
         val kp = generateEphemeralKeyPair()
-        prefs.edit()
-            .putString("ecdh_priv", b64Encode(kp.private.encoded))
-            .putString("ecdh_pub", b64Encode(kp.public.encoded))
-            .apply()
+        prefs.putString("ecdh_priv", b64Encode(kp.private.encoded))
+        prefs.putString("ecdh_pub", b64Encode(kp.public.encoded))
         return kp
     }
 

@@ -28,7 +28,8 @@ enum CryptoManager {
         return data
     }
 
-    static func keychainSet(account: String, data: Data) {
+    @discardableResult
+    static func keychainSet(account: String, data: Data) -> Bool {
         let baseQuery: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: keychainService,
@@ -38,24 +39,39 @@ enum CryptoManager {
         var addQuery = baseQuery
         addQuery[kSecValueData as String] = data
         addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(addQuery as CFDictionary, nil)
+        return SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess
+    }
+
+    static func keychainDelete(account: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: account
+        ]
+        SecItemDelete(query as CFDictionary)
     }
 
     static func loadOrCreatePrivateKey() -> P256.KeyAgreement.PrivateKey {
         let account = "noborders.ecdh.priv.x963"
+        let defaults = UserDefaults.standard
         if let kcData = keychainGet(account: account),
            let loaded = try? P256.KeyAgreement.PrivateKey(x963Representation: kcData) {
+            if defaults.object(forKey: account) != nil {
+                defaults.removeObject(forKey: account)
+            }
             return loaded
         }
-        if let data = UserDefaults.standard.data(forKey: account),
+        if let data = defaults.data(forKey: account),
            let loaded = try? P256.KeyAgreement.PrivateKey(x963Representation: data) {
-            keychainSet(account: account, data: data)
+            if keychainSet(account: account, data: data) {
+                defaults.removeObject(forKey: account)
+            }
             return loaded
         }
         let fresh = P256.KeyAgreement.PrivateKey()
         let rep = fresh.x963Representation
         keychainSet(account: account, data: rep)
-        UserDefaults.standard.set(rep, forKey: account)
+        defaults.removeObject(forKey: account)
         return fresh
     }
 

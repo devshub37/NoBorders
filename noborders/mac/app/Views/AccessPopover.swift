@@ -110,6 +110,7 @@ struct AccessControlTree: View {
                                 }
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel(vm.expandedPaths.contains(node.path) ? "Collapse \(node.name)" : "Expand \(node.name)")
                         } else {
                             Spacer().frame(width: 18)
                         }
@@ -131,6 +132,7 @@ struct AccessControlTree: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("\(node.name) access: \(partial ? "Partial" : (checked ? "Allowed" : "Denied"))")
 
                         Image(systemName: node.isRoot ? "externaldrive.fill" : (node.isDir ? "folder.fill" : "doc"))
                             .font(.system(size: 11.5))

@@ -41,16 +41,17 @@ Bounded sliding-window limiters return `HTTP 429` with a `Retry-After` integer h
 - `GET /api/health` — Host health, version, `device_id`, `tls_port`, `tls_cert_sha256`, `relay_connected`, `apk_available`
 - `GET /api/local/bootstrap` — Loopback-only host admin token bootstrap (`403` over LAN/Relay)
 - `POST /api/pair/complete` — Complete PIN or QR `pair_token` pairing (rate limited)
-- `GET /api/pair/qr.svg` — Pairing QR SVG (requires auth or direct loopback)
 - `GET /download/NoBorders.apk` — Android APK download (when built; `Content-Disposition: attachment`)
 - `GET /setup/termux.sh` — Pre-configured Termux bootstrap script (validated `pin`/`host`, shell-quoted)
-- `GET /setup/noborders.tar.gz` — Source tarball for `noborders.phone.agent`
+- `GET /setup/noborders.tar.gz` — Source tarball for `noborders.phone.agent` (strict runtime allowlist; excludes `.env`, certs, keys, logs, desktop UIs, and `.apk` binaries)
 - `GET /ws/peer` — Peer WebSocket endpoint (authenticates in-band via `peer_auth` frame; rate limited)
 
 ### Authenticated Endpoints (mac_admin or peer unless noted)
+- `GET /api/pair/qr.svg` — Pairing QR SVG; restricted to **`mac_admin`** OR direct loopback connections (`403 {"error": "forbidden"}` for authenticated `peer` principals over LAN/Relay; `401` if unauthenticated non-loopback).
+- `GET /api/network/status` — Host network & storage status. For non-`mac_admin` (`peer`) principals, `pairing`, `default_access_policy`, `finder_drives_dir`, and `interfaces` are omitted and `webdav_base` is `null`; `roots` is scoped via the peer's `access_policy`.
 - `GET /api/diagnostics` — Redacted diagnostic bundle (`mac_admin` full summary/log tail; `peer` own session summary). See Section 9.
 - `POST /api/media/token` — Mint short-lived scoped media/HLS token. See Section 8.
-- `GET /api/network/status`, `/api/peers`, `/api/access/*`, `/api/finder/*`, `/api/host/settings`, `/api/app/update/*` (mac_admin/loopback rules apply).
+- `GET /api/peers`, `/api/access/*`, `/api/finder/*`, `/api/host/settings`, `/api/app/update/*` (`mac_admin`/loopback rules apply).
 
 ---
 
@@ -84,12 +85,12 @@ All newly paired devices and default policies start in **View Only** mode (`read
 
 ### Permanent Delete Opt-In (`allow_permanent_delete`)
 - **Default is `false`** (`MacConfig.allow_permanent_delete: bool = False`).
-- Persisted in `<state_dir>/hub_settings.json` (`{"allow_permanent_delete": bool}`) and exposed in:
+- Persisted in `<state_dir>/hub_settings.json` (`{"allow_permanent_delete": bool, "roots": [{"id": str, "name": str, "path": str}]}`) and exposed in:
   - `GET /api/network/status` (`allow_permanent_delete`)
   - `/ws/client` `init` and `settings.changed` events
   - `GET /api/diagnostics`
 - **Host toggle**: `POST /api/finder/settings` and `POST /api/host/settings` accept `{"allow_permanent_delete": bool}` (and `auto_mount_finder`); requires direct loopback + `mac_admin` (`403` otherwise). Broadcasts `settings.changed`.
-- **Enforcement**: REST delete routes (`/api/mac/fs/delete`, `/api/peers/{peer_id}/fs/delete`) and RPC `fs.delete` force `to_trash=true` when `allow_permanent_delete == false`, even if the caller requests `to_trash=false`.
+- **Enforcement**: REST delete routes (`/api/mac/fs/delete`, `/api/peers/{peer_id}/fs/delete`) and RPC `fs.delete` force `to_trash=true` when `allow_permanent_delete == false`, even if the caller requests `to_trash=false`. If `to_trash=true` fails (for example, cross-device move or Trash/Recycle Bin error), `LocalStorageProvider.delete` fails loudly (`500` `trash_failed`) and never falls back to permanent deletion.
 
 ---
 
@@ -295,11 +296,12 @@ Returns `{"peers": [...]}` where each item augments `PairedPeer.public_dict()` w
      }
    }
    ```
-2. **E2EE enforcement**:
+2. **E2EE enforcement (fail-closed)**:
    - **LAN (`/ws/peer`)**:
-     - If `peer.shared_key() is not None` (peer paired with ECDH key): `e2ee` must not be false (`e2ee` defaults to `true` if omitted; must be exactly `true`). Otherwise reply `{"type": "peer_auth_error", "error": "e2ee_required"}` and close `4003`.
-     - If `peer.shared_key() is None`: plaintext is allowed **only** on non-TLS (`not request.secure`) web / browser-bridge sessions (`client_type == "web"` or `device_info.browser_bridge is True`). All other sessions get `peer_auth_error` `e2ee_required` + close `4003`.
-   - **Relay**: always requires `shared_key() is not None` and `e2ee` exactly `true`; otherwise `e2ee_required` (or unauthorized) and session closes.
+     - If `peer.shared_key() is not None` (peer paired with ECDH key): `e2ee` must be `true` (`e2ee` defaults to `true` if omitted; `e2ee: false` is rejected). Otherwise reply `{"type": "peer_auth_error", "error": "e2ee_required"}` and close `4003`.
+     - If `peer.shared_key() is None`: plaintext is allowed **only** on non-TLS (`not request.secure`) web / browser-bridge sessions (`client_type == "web"` or `device_info.browser_bridge is True`, and never for `"native"` or `"agent"` clients). All other sessions get `peer_auth_error` `e2ee_required` + close `4003`.
+   - **Relay**: always requires `shared_key() is not None` and `e2ee` strictly `true`; missing `shared_key` or `e2ee: false` fails closed (`4003` / disconnect).
+   - **Clients (Android / iOS / `noborders.phone.agent`)**: when `sharedKey` exists (and always on Relay), clients fail closed on `e2ee: false`, refuse plaintext or E2EE v1 downgrade when E2EE v2 was negotiated, and never allow a Relay `peer_auth_ok` response to overwrite an already-pinned non-empty LAN `tls_cert_sha256` on saved hosts.
 3. **E2EE v2 key negotiation (when `ephemeral_pub_b64` present and `e2ee` active)**:
    - Hub generates a fresh ephemeral P-256 keypair `(eph_priv_h, eph_pub_h_b64)`.
    - `eph_secret = ECDH(eph_priv_h, peer_ephemeral_pub)` (32-byte raw X9.63 shared secret).
@@ -355,17 +357,19 @@ Multiplexed JSON RPC messages (`type`: `"req"`, `"res"`, `"notify"`) are sent in
 - **`clipboard.changed`** (Bidirectional): Hub -> Peer sends `{"entry": {...}}`; Peer -> Hub sends `{"kind": "text"|"image", "text": "...", "image_b64"?: "..."}`.
 
 ### 6.2 `/ws/client` (Dashboard / Desktop UI Event Stream)
-Authenticated via Bearer token (`Authorization` header or `?token=` query param). Server pushes JSON frames `{"event": "<name>", "data": {...}}`:
+Authenticated via Bearer token (`Authorization` header or `?token=` query param). Each connected socket tracks its authenticated `principal` (`role` and `id`). Server pushes JSON frames `{"event": "<name>", "data": {...}}`:
 
-| Event | Payload `data` |
-|---|---|
-| `init` | `{"peers": [...], "clipboard": {"auto_sync": bool, "latest": ..., "history": [...]}, "relay_connected": bool, "auto_mount_finder": bool, "allow_permanent_delete": bool, "roots": [...], "default_access_policy": {...}}` |
-| `peers.changed` | `{"peers": [...]}` |
-| `clipboard.changed` | `{"entry": {...}, "history": [...]}` |
-| `settings.changed` | `{"auto_mount_finder": bool, "allow_permanent_delete": bool}` or `{"default_access_policy": {...}}` |
-| `roots.changed` | `{"roots": [...]}` |
-| `relay.status` | `{"connected": bool}` |
-| `transfer.progress` | `{"transfer_id": str, "src": str, "dst": str, "bytes": int, "total": int, "done": bool}` |
+| Event | Audience / Scoping | Payload `data` |
+|---|---|---|
+| `init` | All (`peer` receives self-only `peers`, scoped `roots`, and omits `default_access_policy` & `auto_mount_finder`) | `{"peers": [...], "clipboard": {"auto_sync": bool, "latest": ..., "history": [...]}, "relay_connected": bool, "auto_mount_finder"?: bool, "allow_permanent_delete": bool, "roots": [...], "default_access_policy"?: {...}}` |
+| `peers.changed` | `mac_admin` gets all peers; `peer` receives only `[p for p in peers if p["peer_id"] == self_id]` | `{"peers": [...]}` |
+| `clipboard.changed` | All authenticated clients | `{"entry": {...}, "history": [...]}` |
+| `settings.changed` | `mac_admin` only | `{"auto_mount_finder": bool, "allow_permanent_delete": bool}` or `{"default_access_policy": {...}}` |
+| `roots.changed` | `mac_admin` only | `{"roots": [...]}` |
+| `web_ota.updated` | `mac_admin` only | Web OTA update metadata |
+| `peer.files_changed` | `mac_admin` only | `{"peer_id": str, ...}` |
+| `relay.status` | All authenticated clients | `{"connected": bool}` |
+| `transfer.progress` | `mac_admin` or matching `peer_id == self_id` only | `{"transfer_id": str, "peer_id"?: str, "src": str, "dst": str, "bytes": int, "total": int, "done": bool}` |
 
 ---
 
@@ -499,11 +503,11 @@ Authenticated via `mac_admin` or `peer` bearer token.
 ### Relay Endpoints
 - `GET /` — Relay landing page (native CSP with hashed inline script).
 - `GET /api/relay/health` — `{"ok": true, "service": "noborders-relay", "connected_macs": int}`.
-- `GET /api/relay/mac/{mac_id}/online` — `{"online": bool, "mac_id": ..., "mac_name": ...}`.
+- `GET /api/relay/mac/{mac_id}/online` — `{"online": bool, "mac_id": ...}` (`mac_name` is omitted / `null` so unauthenticated callers cannot enumerate host display names).
 - `POST /api/relay/pair` — Forwards pairing request (`pin`/`pair_token`, `ecdh_public_b64`, `pop_sig_b64`, `pop_ts`, etc.) to connected Mac via `pair_lookup`; rate limited 20/60s per-IP + 100/60s global (`429` + `Retry-After`). Errors: `404 mac_offline`, `403 invalid_pairing`, `504 timeout`.
-- `GET /ws/relay` — Mac tunnel WebSocket (E2EE peer frames + HTTP tunnel).
+- `GET /ws/relay` — Mac tunnel WebSocket (E2EE peer frames + HTTP tunnel). Peer JSON/frame errors are isolated per peer without tearing down the Hub↔Relay tunnel; `_open_browser_ws` restricts target paths to `/ws/client`; `_proxy_http_request` validates relative `/` paths and strips spoofed `X-Forwarded-*` headers; `pinned_hosts.json` is written atomically (`0o600`) with bounded capacity/TTL.
 - `GET /ws/peer/{mac_id}` — Peer WebSocket bridged to Mac; rate limited 30/60s per-IP + 200/60s global (`429` + `Retry-After`).
-- `/r/{mac_id}` → `302` redirect to `/r/{mac_id}/`; `/r/{mac_id}/...` tunnels HTTP to the Mac unchanged (including Hub security headers).
+- `/r/{mac_id}` → `302` redirect to `/r/{mac_id}/`; `/r/{mac_id}/...` tunnels HTTP to the Mac unchanged (rate limited; preserves Hub security headers).
 
 ### `relay_auth_token` (Optional Shared Secret)
 - Configured via `RelayConfig.auth_token` (`--auth-token` / `NOBORDERS_RELAY_AUTH_TOKEN`) and `MacConfig.relay_auth_token` (`--relay-auth-token` / `NOBORDERS_RELAY_AUTH_TOKEN`).
@@ -538,9 +542,9 @@ Bytes 2+req_id_len ..: raw payload bytes
 
 - Exposes connected phone peers (and Mac roots under device ID `mac`) at `/webdav/{device_id}/{path}` with Class-2 WebDAV (`OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, MKCOL, COPY, MOVE, LOCK, UNLOCK`).
 - **DNS-rebinding / cross-origin protection**:
-  - Binds loopback only; rejects any request carrying an `Origin` header (`403`).
+  - Binds loopback only; rejects any request carrying `Origin`, `Sec-Fetch-Site: cross-site`, non-loopback `Referer`, or `X-Forwarded-*` headers (`403`).
   - Requires a loopback `Host` header (hostname parsed via `urlsplit(f"//{host}")` must be `127.0.0.1`, `localhost`, or `::1`; `127.0.0.1:<port>` and `[::1]:<port>` allowed); missing/non-loopback `Host` → `403`.
-- **Auth**: `WebDAVBridge.auth_token` is `None` by default (so Finder/Explorer mounts work without Bearer tokens); if configured, requires `Authorization: Bearer <token>` (`401` otherwise).
+- **Auth & Limits**: `WebDAVBridge.auth_token` is `None` by default (so Finder/Explorer mounts work without Bearer tokens); if configured, requires `Authorization: Bearer <token>` (`401` otherwise). AppleDouble metadata `PUT` bodies are bounded to `16 MiB` (`413` if exceeded).
 - Storage calls run via `asyncio.to_thread`; locks and AppleDouble metadata files are bounded/evicted (`_locks` TTL 3600s max 1024; `_meta_files` max 512).
 
 ---
@@ -560,9 +564,14 @@ Bytes 2+req_id_len ..: raw payload bytes
 - `request.host` must match `^(?:\[[0-9a-fA-F:]+\]|[A-Za-z0-9.-]+)(?::\d{1,5})?$` else `400`.
 - All interpolated values (`base_url`, `relay_url`, `device_id`, `pin`) are safely shell-quoted (`shlex.quote`).
 
-### Clipboard API
+### Clipboard API & RPC Caps
 - `POST /api/clipboard/settings`: `mac_admin` only (`403` for peers).
 - `POST /api/clipboard`: ignores caller-supplied `source_id` / `source_name` (always uses authenticated principal); rejects bodies over `2_500_000` bytes (`413`), text over `2_000_000` chars (`413`), decoded image over `1_500_000` bytes (`413`).
+- WebSocket RPC `clipboard.set` and `clipboard.changed` enforce the same size caps (`MAX_CLIPBOARD_TEXT_CHARS = 2_000_000`, `MAX_CLIPBOARD_IMAGE_BYTES = 1_500_000`) and strict base64 validation.
+
+### Peer Thumbnails & Resumable Uploads
+- `GET /api/peers/{peer_id}/fs/thumbnail`: validates base64 `data_b64` and restricts response `Content-Type` to `{"image/jpeg", "image/png", "image/webp"}` (defaulting to `"image/jpeg"`).
+- `POST /api/mac/fs/upload?resumable=1`: incomplete uploads (`written_end < expected_total`) return `HTTP 409` JSON (`{"error": "incomplete_upload", "saved_offset": <written_end>, "expected_total": <expected_total>, ...}`) rather than `500`.
 
 ### Updater & Update Download
 - `POST /api/app/update/download` (`mac_admin` + direct loopback):

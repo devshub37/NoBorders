@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import secrets
@@ -20,6 +21,8 @@ from typing import Any, Callable, Optional
 import aiohttp
 
 from .. import __version__
+
+logger = logging.getLogger(__name__)
 
 GITHUB_REPO = "devshub37/NoBorders"
 DEFAULT_MANIFEST_URL = (
@@ -347,8 +350,8 @@ async def fetch_latest_release(
                     payload = await resp.json(content_type=None)
                     if isinstance(payload, dict):
                         return _parse_manifest_payload(payload)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Release manifest fetch failed (%s); falling back to GitHub API", exc)
 
         async with sess.get(
             a_url,
@@ -452,28 +455,53 @@ async def download_verified_asset(
             await sess.close()
 
 
-def safe_extract_zip(zip_path: Path, dest_dir: Path) -> Path:
+def safe_extract_zip(
+    zip_path: Path,
+    dest_dir: Path,
+    *,
+    max_total_bytes: int = 1024 * 1024 * 1024,
+    max_files: int = 10_000,
+) -> Path:
     dest_root = dest_dir.expanduser().resolve()
     if dest_root.exists():
         shutil.rmtree(dest_root)
     dest_root.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(zip_path, "r") as zf:
-        for info in zf.infolist():
-            name = info.filename.replace("\\", "/")
-            if not name or name.startswith("/"):
-                raise ValueError(f"Unsafe archive entry: {info.filename!r}")
-            # Reject symlinks stored inside zip archives
-            if (info.external_attr >> 16) & 0o170000 == 0o120000:
-                raise ValueError(f"Symlink entries are not permitted in update archive: {info.filename!r}")
-            target = (dest_root / name).resolve()
-            if target != dest_root and dest_root not in target.parents:
-                raise ValueError(f"Archive path traversal rejected: {info.filename!r}")
-            if info.is_dir():
-                target.mkdir(parents=True, exist_ok=True)
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with zf.open(info, "r") as src, target.open("wb") as dst:
-                shutil.copyfileobj(src, dst, length=262_144)
+    total_extracted = 0
+    file_count = 0
+    try:
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            infos = zf.infolist()
+            if len(infos) > max_files:
+                raise ValueError(f"Update archive exceeds maximum file count ({len(infos)} > {max_files})")
+            for info in infos:
+                name = info.filename.replace("\\", "/")
+                if not name or name.startswith("/"):
+                    raise ValueError(f"Unsafe archive entry: {info.filename!r}")
+                # Reject symlinks stored inside zip archives
+                if (info.external_attr >> 16) & 0o170000 == 0o120000:
+                    raise ValueError(f"Symlink entries are not permitted in update archive: {info.filename!r}")
+                target = (dest_root / name).resolve()
+                if target != dest_root and dest_root not in target.parents:
+                    raise ValueError(f"Archive path traversal rejected: {info.filename!r}")
+                if info.is_dir():
+                    target.mkdir(parents=True, exist_ok=True)
+                    continue
+                file_count += 1
+                if file_count > max_files:
+                    raise ValueError(f"Update archive exceeds maximum file count ({max_files})")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(info, "r") as src, target.open("wb") as dst:
+                    while True:
+                        chunk = src.read(262_144)
+                        if not chunk:
+                            break
+                        total_extracted += len(chunk)
+                        if total_extracted > max_total_bytes:
+                            raise ValueError("Update archive exceeds maximum uncompressed size")
+                        dst.write(chunk)
+    except Exception:
+        shutil.rmtree(dest_root, ignore_errors=True)
+        raise
     return dest_root
 
 

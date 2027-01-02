@@ -34,15 +34,32 @@ struct RemoteEntryTarget: Identifiable {
     let name: String
 }
 
+private struct PickedMediaFile: Transferable {
+    let url: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(contentType: .data) { item in
+            SentTransferredFile(item.url)
+        } importing: { received in
+            let ext = received.file.pathExtension
+            let dest = FileManager.default.temporaryDirectory
+                .appendingPathComponent("nb-pick-\(UUID().uuidString)\(ext.isEmpty ? "" : ".\(ext)")")
+            try FileManager.default.copyItem(at: received.file, to: dest)
+            return Self(url: dest)
+        }
+    }
+}
+
 struct FilesTab: View {
     @EnvironmentObject var manager: HybridConnectionManager
     @Binding var actionError: String?
 
     @State private var macPath = ""
-    @State private var macEntries: [[String: Any]] = []
+    @State private var macEntries: [RemoteFileEntry] = []
     @State private var searchQuery = ""
-    @State private var searchResults: [[String: Any]] = []
+    @State private var searchResults: [RemoteFileEntry] = []
     @State private var isSearching = false
+    @State private var loadError: String? = nil
 
     @State private var previewItem: PreviewFileItem? = nil
     @State private var videoItem: VideoPlayerItem? = nil
@@ -61,7 +78,7 @@ struct FilesTab: View {
     @State private var renameDraft = ""
     @State private var deleteTarget: RemoteEntryTarget? = nil
 
-    private var displayedEntries: [[String: Any]] {
+    private var displayedEntries: [RemoteFileEntry] {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         return q.isEmpty ? macEntries : searchResults
     }
@@ -89,9 +106,11 @@ struct FilesTab: View {
                     List {
                         Section {
                             HStack(spacing: 8) {
-                                Circle()
-                                    .fill(manager.isConnected ? Color.nbGreen : Color.nbBrown)
-                                    .frame(width: 8, height: 8)
+                                LivePulseDot(
+                                    color: manager.isConnected ? Color.nbGreen : Color.nbBrown,
+                                    isPulsing: manager.isConnected,
+                                    size: 8
+                                )
                                 Text(manager.isConnected ? "\(manager.macName) · \(manager.transportMode.uppercased())" : manager.statusText)
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(Color.nbInk)
@@ -106,6 +125,25 @@ struct FilesTab: View {
                             }
                         }
                         .listRowBackground(Color.nbLinen)
+
+                        if let err = loadError {
+                            Section {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "exclamationmark.triangle.fill")
+                                        .foregroundStyle(Color.nbDanger)
+                                    Text(err)
+                                        .font(.caption)
+                                        .foregroundStyle(Color.nbDanger)
+                                    Spacer()
+                                    Button("Retry") {
+                                        Task { await reloadMac() }
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Color.nbBrown)
+                                }
+                            }
+                            .listRowBackground(Color.nbDangerBg)
+                        }
 
                         if !macPath.isEmpty && searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             Button {
@@ -124,46 +162,38 @@ struct FilesTab: View {
                                 Spacer()
                             }
                         } else {
-                            ForEach(Array(displayedEntries.enumerated()), id: \.offset) { _, entry in
-                                let name = (entry["name"] as? String) ?? ""
-                                let isDir = (entry["is_dir"] as? Bool) ?? false
-                                let path = (entry["path"] as? String) ?? ""
-                                let mime = (entry["mime"] as? String) ?? ""
-                                let hasThumb = (entry["has_thumb"] as? Bool) ?? false
-                                let editable = (entry["editable"] as? Bool) ?? false
-                                let size = (entry["size"] as? NSNumber)?.intValue ?? 0
-
+                            ForEach(displayedEntries) { entry in
                                 Button {
-                                    if isDir {
+                                    if entry.isDir {
                                         searchQuery = ""
-                                        macPath = path
+                                        macPath = entry.path
                                         Task { await reloadMac() }
                                     } else {
-                                        Task { await openRemoteEntry(path: path, name: name, mime: mime, editable: editable) }
+                                        Task { await openRemoteEntry(path: entry.path, name: entry.name, mime: entry.mime, editable: entry.editable) }
                                     }
                                 } label: {
                                     HStack(spacing: 12) {
-                                        if hasThumb {
-                                            RemoteThumbnailView(vpath: path, manager: manager)
+                                        if entry.hasThumb {
+                                            RemoteThumbnailView(vpath: entry.path, manager: manager)
                                         } else {
-                                            Image(systemName: iconForEntry(isDir: isDir, mime: mime, name: name))
+                                            Image(systemName: iconForEntry(isDir: entry.isDir, mime: entry.mime, name: entry.name))
                                                 .font(.title3)
-                                                .foregroundStyle(isDir ? Color.nbBrown : Color.nbInk)
+                                                .foregroundStyle(entry.isDir ? Color.nbBrown : Color.nbInk)
                                                 .frame(width: 36, height: 36)
                                         }
 
                                         VStack(alignment: .leading, spacing: 2) {
-                                            Text(name)
+                                            Text(entry.name)
                                                 .foregroundStyle(Color.nbInk)
                                                 .lineLimit(1)
-                                            if !isDir {
-                                                Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
+                                            if !entry.isDir {
+                                                Text(ByteCountFormatter.string(fromByteCount: entry.size, countStyle: .file))
                                                     .font(.caption)
                                                     .foregroundStyle(Color.nbMuted)
                                             }
                                         }
                                         Spacer()
-                                        if isDir {
+                                        if entry.isDir {
                                             Image(systemName: "chevron.right")
                                                 .font(.caption.weight(.semibold))
                                                 .foregroundStyle(Color.nbMuted)
@@ -171,36 +201,35 @@ struct FilesTab: View {
                                     }
                                 }
                                 .contextMenu {
-                                    let entryReadOnly = (entry["readonly"] as? Bool) ?? false
-                                    let canWriteEntry = !manager.isReadOnly && !entryReadOnly
-                                    if !isDir {
+                                    let canWriteEntry = !manager.isReadOnly && !entry.readonly
+                                    if !entry.isDir {
                                         Button {
-                                            Task { await openRemoteEntry(path: path, name: name, mime: mime, editable: editable) }
+                                            Task { await openRemoteEntry(path: entry.path, name: entry.name, mime: entry.mime, editable: entry.editable) }
                                         } label: {
                                             Label("Open / Preview", systemImage: "eye")
                                         }
                                         Button {
-                                            Task { await downloadAndShareEntry(path: path, name: name) }
+                                            Task { await downloadAndShareEntry(path: entry.path, name: entry.name) }
                                         } label: {
                                             Label("Share / Save", systemImage: "square.and.arrow.up")
                                         }
-                                        if editable && canWriteEntry {
+                                        if entry.editable && canWriteEntry {
                                             Button {
-                                                Task { await openTextEditor(path: path, name: name) }
+                                                Task { await openTextEditor(path: entry.path, name: entry.name) }
                                             } label: {
                                                 Label("Edit Text", systemImage: "pencil")
                                             }
                                         }
                                     }
-                                    if canWriteEntry && !(entry["is_root"] as? Bool ?? false) {
+                                    if canWriteEntry && !entry.isRoot {
                                         Button {
-                                            renameDraft = name
-                                            renameTarget = RemoteEntryTarget(path: path, name: name)
+                                            renameDraft = entry.name
+                                            renameTarget = RemoteEntryTarget(path: entry.path, name: entry.name)
                                         } label: {
                                             Label("Rename", systemImage: "pencil.line")
                                         }
                                         Button(role: .destructive) {
-                                            deleteTarget = RemoteEntryTarget(path: path, name: name)
+                                            deleteTarget = RemoteEntryTarget(path: entry.path, name: entry.name)
                                         } label: {
                                             Label("Delete", systemImage: "trash")
                                         }
@@ -211,6 +240,14 @@ struct FilesTab: View {
                     }
                     .scrollContentBackground(.hidden)
                     .background(Color.nbIvory)
+                    .refreshable {
+                        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if q.isEmpty {
+                            await reloadMac()
+                        } else {
+                            await runSearch(query: q)
+                        }
+                    }
                     .searchable(text: $searchQuery, prompt: "Search device files…")
                     .task(id: searchQuery) {
                         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -279,6 +316,7 @@ struct FilesTab: View {
                                 Image(systemName: "plus.circle.fill")
                                     .foregroundStyle(Color.nbBrown)
                             }
+                            .accessibilityLabel("Upload or create folder")
                         }
                         Button {
                             Task { await reloadMac() }
@@ -286,6 +324,7 @@ struct FilesTab: View {
                             Image(systemName: "arrow.clockwise")
                                 .foregroundStyle(Color.nbBrown)
                         }
+                        .accessibilityLabel("Refresh folder")
                     }
                 }
             }
@@ -411,18 +450,26 @@ struct FilesTab: View {
 
     private func reloadMac() async {
         guard manager.isConnected else { return }
-        if let res = try? await manager.callMac(method: "fs.list", params: ["path": macPath]),
-           let list = res["entries"] as? [[String: Any]] {
-            macEntries = list
+        do {
+            let res = try await manager.callMac(method: "fs.list", params: ["path": macPath])
+            let raw = (res["entries"] as? [[String: Any]]) ?? []
+            macEntries = raw.compactMap { RemoteFileEntry(dict: $0) }
+            loadError = nil
+        } catch {
+            loadError = error.localizedDescription
         }
     }
 
     private func runSearch(query: String) async {
         isSearching = true
         defer { isSearching = false }
-        if let res = try? await manager.callMac(method: "fs.search", params: ["query": query, "root": macPath, "limit": 80]),
-           let list = res["entries"] as? [[String: Any]] {
-            searchResults = list
+        do {
+            let res = try await manager.callMac(method: "fs.search", params: ["query": query, "root": macPath, "limit": 80])
+            let raw = (res["entries"] as? [[String: Any]]) ?? []
+            searchResults = raw.compactMap { RemoteFileEntry(dict: $0) }
+            loadError = nil
+        } catch {
+            loadError = error.localizedDescription
         }
     }
 
@@ -435,21 +482,17 @@ struct FilesTab: View {
                 var playlist: [NBiOSMediaEntry] = []
                 var startIdx = 0
                 for entry in displayedEntries {
-                    let eIsDir = (entry["is_dir"] as? Bool) ?? false
-                    let eName = (entry["name"] as? String) ?? ""
-                    let ePath = (entry["path"] as? String) ?? ""
-                    let eMime = (entry["mime"] as? String) ?? ""
-                    if eIsDir || !NBiOSMediaCore.isMediaFile(eName, mime: eMime) { continue }
-                    guard let eUrl = manager.lanFileDownloadURL(vpath: ePath, download: false) else { continue }
-                    if ePath == path { startIdx = playlist.count }
-                    let eExt = (eName as NSString).pathExtension.lowercased()
+                    if entry.isDir || !NBiOSMediaCore.isMediaFile(entry.name, mime: entry.mime) { continue }
+                    guard let eUrl = manager.lanFileDownloadURL(vpath: entry.path, download: false) else { continue }
+                    if entry.path == path { startIdx = playlist.count }
+                    let eExt = (entry.name as NSString).pathExtension.lowercased()
                     playlist.append(NBiOSMediaEntry(
                         url: eUrl,
-                        title: eName,
+                        title: entry.name,
                         fileExtension: eExt,
-                        isAudio: NBiOSMediaCore.isAudioFile(eName, mime: eMime),
+                        isAudio: NBiOSMediaCore.isAudioFile(entry.name, mime: entry.mime),
                         tlsCertSha256: sha,
-                        vpath: ePath
+                        vpath: entry.path
                     ))
                 }
                 if playlist.isEmpty {
@@ -534,10 +577,18 @@ struct FilesTab: View {
         for (idx, item) in items.enumerated() {
             busyLabel = "Uploading \(idx + 1)/\(items.count)…"
             do {
-                guard let data = try await item.loadTransferable(type: Data.self) else { continue }
-                let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
-                let fname = "iPhone_\(stamp)_\(idx + 1).\(ext)"
-                try await manager.uploadDataToMac(data: data, destDirVpath: macPath, fileName: fname)
+                if let picked = try await item.loadTransferable(type: PickedMediaFile.self) {
+                    defer { try? FileManager.default.removeItem(at: picked.url) }
+                    let ext = picked.url.pathExtension.isEmpty
+                        ? (item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg")
+                        : picked.url.pathExtension
+                    let fname = "iPhone_\(stamp)_\(idx + 1).\(ext)"
+                    try await manager.uploadFileToMac(localURL: picked.url, destDirVpath: macPath, fileName: fname)
+                } else if let data = try await item.loadTransferable(type: Data.self) {
+                    let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
+                    let fname = "iPhone_\(stamp)_\(idx + 1).\(ext)"
+                    try await manager.uploadDataToMac(data: data, destDirVpath: macPath, fileName: fname)
+                }
             } catch {
                 actionError = error.localizedDescription
                 break

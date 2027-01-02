@@ -33,6 +33,20 @@ class WebDAVMountManager:
         self.last_mount_errors: dict[str, str] = {}
         self.finder_mount_lock = asyncio.Lock()
         self.mount_status_cache: tuple[float, dict[str, str]] = (0.0, {})
+        self._mount_refresh_task: Optional[asyncio.Task[dict[str, str]]] = None
+
+    async def stop(self) -> None:
+        for task in list(self.finder_unmount_tasks.values()):
+            task.cancel()
+        self.finder_unmount_tasks.clear()
+        refresh_task = self._mount_refresh_task
+        self._mount_refresh_task = None
+        if refresh_task is not None and not refresh_task.done():
+            refresh_task.cancel()
+            try:
+                await refresh_task
+            except (asyncio.CancelledError, Exception):
+                pass
 
     @staticmethod
     def win32_creation_flags() -> int:
@@ -308,10 +322,57 @@ class WebDAVMountManager:
         )
         return f"{clean} ({device_id[:4]})" if dup else clean
 
+    async def _do_refresh_webdav_mounts(self) -> dict[str, str]:
+        try:
+            fresh = await asyncio.to_thread(self._hub._parse_webdav_mounts)
+            self.mount_status_cache = (time.monotonic(), fresh)
+            return fresh
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("Async WebDAV mount refresh failed: %s", exc)
+            return self.mount_status_cache[1]
+
+    def _ensure_mount_refresh_task(self, loop: asyncio.AbstractEventLoop) -> asyncio.Task[dict[str, str]]:
+        task = self._mount_refresh_task
+        if task is not None and not task.done():
+            return task
+        task = loop.create_task(self._do_refresh_webdav_mounts())
+        self._mount_refresh_task = task
+
+        def _clear(t: asyncio.Task[dict[str, str]]) -> None:
+            if self._mount_refresh_task is t:
+                self._mount_refresh_task = None
+
+        task.add_done_callback(_clear)
+        return task
+
+    async def refresh_webdav_mounts_async(self, *, force: bool = False) -> dict[str, str]:
+        if sys.platform not in {"darwin", "win32"}:
+            return {}
+        now = time.monotonic()
+        ts, mounts = self.mount_status_cache
+        if not force and (now - ts < 2.0):
+            return mounts
+        if force:
+            return await self._do_refresh_webdav_mounts()
+        loop = asyncio.get_running_loop()
+        task = self._ensure_mount_refresh_task(loop)
+        return await asyncio.shield(task)
+
     def cached_webdav_mounts(self) -> dict[str, str]:
+        if sys.platform not in {"darwin", "win32"}:
+            return {}
         now = time.monotonic()
         ts, mounts = self.mount_status_cache
         if now - ts < 2.0:
+            return mounts
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        if loop is not None:
+            self._ensure_mount_refresh_task(loop)
             return mounts
         mounts = self._hub._parse_webdav_mounts()
         self.mount_status_cache = (now, mounts)
@@ -338,6 +399,7 @@ class WebDAVMountManager:
         if mount_point is None:
             return
         await asyncio.to_thread(self._hub._unmount_path_sync, mount_point)
+        await self.refresh_webdav_mounts_async(force=True)
 
     async def mount_peer_in_finder(self, device_id: str, *, open_window: bool = True) -> dict[str, Any]:
         hub = self._hub
@@ -367,6 +429,7 @@ class WebDAVMountManager:
                     self.mounted_finder_paths[device_id] = mount_point
                     self.last_mount_errors.pop(device_id, None)
                     mounted_path = str(mount_point)
+                    await self.refresh_webdav_mounts_async(force=True)
                     if open_window:
                         await asyncio.to_thread(
                             subprocess.run,
@@ -387,14 +450,18 @@ class WebDAVMountManager:
                     self.mounted_finder_paths[device_id] = mount_point
                     self.last_mount_errors.pop(device_id, None)
                     mounted_path = str(mount_point)
+                    await self.refresh_webdav_mounts_async(force=True)
                     if open_window:
-                        explorer_bin = shutil.which("explorer.exe") or os.path.join(
-                            os.environ.get("SystemRoot", r"C:\Windows"), "explorer.exe"
-                        )
-                        subprocess.Popen(
-                            [explorer_bin, str(mount_point)],
-                            creationflags=hub._win32_creation_flags(),
-                        )
+                        def _open_win_explorer() -> None:
+                            explorer_bin = shutil.which("explorer.exe") or os.path.join(
+                                os.environ.get("SystemRoot", r"C:\Windows"), "explorer.exe"
+                            )
+                            subprocess.Popen(
+                                [explorer_bin, str(mount_point)],
+                                creationflags=hub._win32_creation_flags(),
+                            )
+
+                        await asyncio.to_thread(_open_win_explorer)
                 elif mount_error:
                     self.last_mount_errors[device_id] = mount_error
 

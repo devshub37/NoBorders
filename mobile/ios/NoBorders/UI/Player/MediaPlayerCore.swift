@@ -1,4 +1,5 @@
 import AVFoundation
+import CryptoKit
 import Foundation
 
 // MARK: - Shared Pure Player Logic (aligned with Android VlcPlayerCore.kt)
@@ -105,6 +106,20 @@ enum NBiOSMediaCore {
         if savedMs < resumeMinMs { return false }
         if durationMs > 0 && savedMs >= durationMs - resumeEndMarginMs { return false }
         return true
+    }
+
+    static func resumeKey(for entry: NBiOSMediaEntry) -> String {
+        let keySource: String
+        if let vp = entry.vpath, !vp.isEmpty {
+            keySource = vp
+        } else if !entry.title.isEmpty {
+            keySource = entry.title
+        } else {
+            keySource = entry.url.absoluteString
+        }
+        let digest = SHA256.hash(data: Data(keySource.utf8))
+        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        return "nb.ios.resume.\(hex)"
     }
 
     static func parseJumpToTimeMs(hours: String, minutes: String, seconds: String) -> Int64? {

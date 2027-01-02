@@ -25,6 +25,11 @@
   justify-content: center;
 }
 
+.nbp-root :is(button, a, input, select, [tabindex="0"]):focus-visible {
+  outline: 2.5px solid var(--nbp-brown-light);
+  outline-offset: 2px;
+}
+
 .nbp-root.nbp-standalone {
   position: fixed;
   inset: 0;
@@ -81,6 +86,11 @@
   border: 2px solid rgba(198, 154, 114, 0.55);
   box-shadow: 0 0 42px rgba(125, 78, 45, 0.25);
   color: var(--nbp-brown-light);
+  animation: nbpDiscBreathe 3.8s ease-in-out infinite;
+}
+@keyframes nbpDiscBreathe {
+  0%, 100% { transform: scale(1); box-shadow: 0 0 42px rgba(125, 78, 45, 0.24); }
+  50% { transform: scale(1.035); box-shadow: 0 0 58px rgba(198, 154, 114, 0.34); }
 }
 
 .nbp-audio-title {
@@ -688,7 +698,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .nbp-buffering { animation: none; }
+  .nbp-buffering, .nbp-audio-disc { animation: none; }
   .nbp-hud, .nbp-subtitle-overlay { transition: none; }
   #nbpLaunchOverlay {
     display: none !important;
@@ -706,14 +716,14 @@
   background: radial-gradient(circle at 50% 45%, #221409 0%, var(--nbp-obsidian) 72%);
   color: #F8F5F0;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  animation: nbpLaunchReveal 480ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: nbpLaunchReveal 1700ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 .nbp-launch-inner {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 12px;
-  animation: nbpLaunchMark 480ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: nbpLaunchMark 1700ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 .nbp-launch-emblem {
   position: relative;
@@ -732,7 +742,7 @@
   inset: -8px;
   border-radius: 50%;
   border: 1.5px solid rgba(198, 154, 114, 0.5);
-  animation: nbpLaunchPulse 480ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: nbpLaunchPulse 1600ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 .nbp-launch-wordmark {
   font-size: 15px;
@@ -742,7 +752,7 @@
 }
 @keyframes nbpLaunchReveal {
   0% { opacity: 1; }
-  70% { opacity: 1; }
+  76% { opacity: 1; }
   100% { opacity: 0; }
 }
 @keyframes nbpLaunchMark {

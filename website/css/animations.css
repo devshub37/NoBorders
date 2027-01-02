@@ -198,7 +198,12 @@ body.site-fast-nav .faq-toggle,
 body.site-fast-nav .faq-a,
 body.site-fast-nav .observe-reveal.is-in > .feature-card,
 body.site-fast-nav .observe-reveal.is-in > .dl-card,
-body.site-fast-nav .observe-reveal.is-in > .faq-item {
+body.site-fast-nav .observe-reveal.is-in > .faq-item,
+.install-guide-box.is-fast-nav .install-panel.is-active,
+.faq-list.is-fast-nav .faq-item,
+.faq-list.is-fast-nav .faq-toggle,
+.faq-list.is-fast-nav .faq-a,
+.faq-list.is-fast-nav.observe-reveal.is-in > .faq-item {
   animation-duration: 0.01ms !important;
   animation-delay: 0ms !important;
   transition-duration: 0.01ms !important;
@@ -567,4 +572,18 @@ body.site-fast-nav .observe-reveal.is-in > .faq-item {
   gap: 14px;
   margin-bottom: -10px;
   animation: heroFloatA 4.6s ease-in-out infinite;
+}
+
+/* UI IMPRO #14: quiet arrow glide on pill CTA buttons */
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .pill-btn > span:last-child {
+    display: inline-block;
+    transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .pill-btn:hover > span:last-child {
+    transform: translateX(2.5px);
+  }
+  .nav-dl-btn:hover > span:last-child {
+    transform: translateY(2px);
+  }
 }

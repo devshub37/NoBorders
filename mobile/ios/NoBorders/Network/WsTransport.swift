@@ -10,15 +10,26 @@ final class WsTransport {
         let nextSeq: Int
     }
 
+    private struct PendingRpcEntry {
+        let cont: CheckedContinuation<[String: Any], Error>
+        let timeoutTask: Task<Void, Never>
+    }
+
     private(set) var wsTask: URLSessionWebSocketTask?
     private var pingTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
-    private var pendingRpc: [String: CheckedContinuation<[String: Any], Error>] = [:]
+    private var pendingRpc: [String: PendingRpcEntry] = [:]
     private var activeSessionKey: SymmetricKey? = nil
     private var activeE2eeVersion: Int = 0
+    private var activeTransportMode: String = ""
+    private var activeSharedKey: SymmetricKey? = nil
     private var outboundSeq: Int = 0
     private var inboundSeq: Int = 0
     private var sendChainTask: Task<Void, Error>? = nil
+    private var latestSendId: UUID? = nil
+    private var activeRpcTasks: [UUID: Task<Void, Never>] = [:]
+    private static let maxConcurrentInboundRpc = 24
+    nonisolated static let defaultRpcTimeoutSeconds: TimeInterval = 60
 
     func cancelLoopAndSocket(status: String) {
         reconnectTask?.cancel()
@@ -34,9 +45,17 @@ final class WsTransport {
     private func resetSessionCrypto() {
         activeSessionKey = nil
         activeE2eeVersion = 0
+        activeTransportMode = ""
+        activeSharedKey = nil
         outboundSeq = 0
         inboundSeq = 0
+        sendChainTask?.cancel()
         sendChainTask = nil
+        latestSendId = nil
+        for t in activeRpcTasks.values {
+            t.cancel()
+        }
+        activeRpcTasks.removeAll()
     }
 
     func reconnectNow() {
@@ -111,8 +130,9 @@ final class WsTransport {
         let pending = pendingRpc
         pendingRpc.removeAll()
         let err = NSError(domain: "NoBorders", code: 503, userInfo: [NSLocalizedDescriptionKey: reason])
-        for (_, cont) in pending {
-            cont.resume(throwing: err)
+        for (_, entry) in pending {
+            entry.timeoutTask.cancel()
+            entry.cont.resume(throwing: err)
         }
     }
 
@@ -120,40 +140,79 @@ final class WsTransport {
         guard let ws = wsTask else {
             throw NSError(domain: "NoBorders", code: 503, userInfo: [NSLocalizedDescriptionKey: "Not connected"])
         }
+        let effectiveStaticKey = sharedKey ?? activeSharedKey
         let wire: [String: Any]
         if let sk = activeSessionKey {
             if activeE2eeVersion == 2 {
                 outboundSeq += 1
                 wire = try CryptoManager.encryptEnvelopeV2(key: sk, payload: obj, direction: "p2h", seq: outboundSeq)
-            } else {
+            } else if activeE2eeVersion == 1 {
                 wire = try CryptoManager.encryptEnvelope(key: sk, payload: obj)
+            } else {
+                throw NSError(domain: "NoBorders", code: 503, userInfo: [NSLocalizedDescriptionKey: "Invalid E2EE session version"])
             }
-        } else if let sk = sharedKey {
-            wire = try CryptoManager.encryptEnvelope(key: sk, payload: obj)
+        } else if effectiveStaticKey != nil || activeTransportMode == "relay" {
+            // Fail closed: never fall back to static v1 or plaintext when keys exist or on relay
+            throw NSError(domain: "NoBorders", code: 503, userInfo: [NSLocalizedDescriptionKey: "E2EE session not established"])
         } else {
             wire = obj
         }
         let data = try JSONSerialization.data(withJSONObject: wire)
         guard let s = String(data: data, encoding: .utf8) else { return }
         let prev = sendChainTask
-        let sendTask = Task { @MainActor in
+        let sendId = UUID()
+        latestSendId = sendId
+        let sendTask = Task { @MainActor [weak self] in
             _ = try? await prev?.value
+            try Task.checkCancellation()
+            guard let self, self.wsTask === ws else {
+                throw NSError(domain: "NoBorders", code: 503, userInfo: [NSLocalizedDescriptionKey: "Connection closed"])
+            }
             try await ws.send(.string(s))
         }
         sendChainTask = sendTask
-        try await sendTask.value
+        defer {
+            if latestSendId == sendId {
+                sendChainTask = nil
+            }
+        }
+        try await withTaskCancellationHandler {
+            try await sendTask.value
+        } onCancel: {
+            sendTask.cancel()
+        }
     }
 
-    func callMac(method: String, params: [String: Any], sharedKey: SymmetricKey?) async throws -> [String: Any] {
+    func callMac(
+        method: String,
+        params: [String: Any],
+        sharedKey: SymmetricKey?,
+        timeoutSeconds: TimeInterval = WsTransport.defaultRpcTimeoutSeconds
+    ) async throws -> [String: Any] {
         let id = String(UUID().uuidString.prefix(12))
         let msg: [String: Any] = try await withCheckedThrowingContinuation { cont in
-            pendingRpc[id] = cont
-            Task {
+            let timeoutTask = Task { @MainActor [weak self] in
+                let ns = UInt64(max(1.0, timeoutSeconds) * 1_000_000_000)
+                try? await Task.sleep(nanoseconds: ns)
+                guard !Task.isCancelled, let self else { return }
+                if let entry = self.pendingRpc.removeValue(forKey: id) {
+                    let err = NSError(
+                        domain: "NoBorders",
+                        code: 504,
+                        userInfo: [NSLocalizedDescriptionKey: "RPC '\(method)' timed out after \(Int(timeoutSeconds))s"]
+                    )
+                    entry.cont.resume(throwing: err)
+                }
+            }
+            pendingRpc[id] = PendingRpcEntry(cont: cont, timeoutTask: timeoutTask)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
                 do {
-                    try await sendRpcFrame(["type": "req", "id": id, "method": method, "params": params], sharedKey: sharedKey)
+                    try await self.sendRpcFrame(["type": "req", "id": id, "method": method, "params": params], sharedKey: sharedKey)
                 } catch {
-                    if let c = pendingRpc.removeValue(forKey: id) {
-                        c.resume(throwing: error)
+                    if let entry = self.pendingRpc.removeValue(forKey: id) {
+                        entry.timeoutTask.cancel()
+                        entry.cont.resume(throwing: error)
                     }
                 }
             }
@@ -161,7 +220,7 @@ final class WsTransport {
         if let err = msg["error"] as? [String: Any] {
             throw NSError(
                 domain: "NoBorders",
-                code: 400,
+                code: (err["status"] as? Int) ?? 400,
                 userInfo: [NSLocalizedDescriptionKey: (err["message"] as? String) ?? "RPC error"]
             )
         }
@@ -219,6 +278,9 @@ final class WsTransport {
 
         return await withTaskGroup(of: (Int, String)?.self) { group in
             for (idx, base) in clean.enumerated() {
+                if base.lowercased().hasPrefix("https://") && PinnedTLSDelegate.normalizeSha256(tlsPin).isEmpty {
+                    continue
+                }
                 group.addTask {
                     guard let u = URL(string: base + "/api/health") else { return nil }
                     var req = URLRequest(url: u)
@@ -318,6 +380,90 @@ final class WsTransport {
         let onDisconnected: () -> Void
     }
 
+    static func validateAuthOkAndNegotiate(
+        rawObj: [String: Any],
+        mode: String,
+        sharedKey: SymmetricKey?,
+        ephPriv: P256.KeyAgreement.PrivateKey,
+        targetMacId: String,
+        deviceId: String
+    ) throws -> (sessionKey: SymmetricKey?, e2eeVersion: Int) {
+        if mode == "relay" && sharedKey == nil {
+            throw NSError(domain: "NoBorders", code: 4003, userInfo: [NSLocalizedDescriptionKey: "Relay connection requires E2EE shared key"])
+        }
+        guard let staticKey = sharedKey else {
+            if (rawObj["e2ee"] as? Bool) == true {
+                throw NSError(domain: "NoBorders", code: 4003, userInfo: [NSLocalizedDescriptionKey: "Missing local E2EE key"])
+            }
+            return (nil, 0)
+        }
+
+        if let e2eeFlag = rawObj["e2ee"] as? Bool, !e2eeFlag {
+            throw NSError(domain: "NoBorders", code: 4003, userInfo: [NSLocalizedDescriptionKey: "Server disabled E2EE despite shared key"])
+        }
+
+        let e2eeV: Int
+        if let rawV = rawObj["e2ee_v"] {
+            guard !(rawV is Bool), let parsedV = rawV as? Int, parsedV == 1 || parsedV == 2 else {
+                throw NSError(domain: "NoBorders", code: 4003, userInfo: [NSLocalizedDescriptionKey: "Invalid E2EE version"])
+            }
+            e2eeV = parsedV
+        } else {
+            e2eeV = 1
+        }
+        let peerEphPub = (rawObj["ephemeral_pub_b64"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+        if e2eeV == 2 {
+            guard !peerEphPub.isEmpty else {
+                throw NSError(domain: "NoBorders", code: 4003, userInfo: [NSLocalizedDescriptionKey: "Missing server ephemeral key for E2EE v2"])
+            }
+            let respMacId = (rawObj["mac_id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? targetMacId
+            let respPeerId = (rawObj["peer_id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? deviceId
+            let sessionKey = try CryptoManager.deriveSessionKey(
+                staticSharedKey: staticKey,
+                ephemeralPrivateKey: ephPriv,
+                peerEphemeralPublicB64: peerEphPub,
+                macId: respMacId,
+                peerId: respPeerId
+            )
+            return (sessionKey, 2)
+        } else if e2eeV == 1 && mode != "relay" {
+            return (staticKey, 1)
+        } else {
+            throw NSError(domain: "NoBorders", code: 4003, userInfo: [NSLocalizedDescriptionKey: "Unsupported or downgraded E2EE version"])
+        }
+    }
+
+    static func decryptInboundMessage(
+        rawObj: [String: Any],
+        activeSessionKey: SymmetricKey?,
+        activeE2eeVersion: Int,
+        sharedKey: SymmetricKey?,
+        mode: String,
+        inboundSeq: inout Int
+    ) throws -> [String: Any] {
+        if let sk = activeSessionKey {
+            if activeE2eeVersion == 2 {
+                let decoded = try CryptoManager.decryptEnvelopeV2(
+                    key: sk,
+                    envelope: rawObj,
+                    direction: "h2p",
+                    expectedMinSeq: inboundSeq + 1
+                )
+                inboundSeq = decoded.seq
+                return decoded.payload
+            } else if activeE2eeVersion == 1 {
+                return try CryptoManager.decryptEnvelope(key: sk, envelope: rawObj)
+            } else {
+                throw NSError(domain: "NoBorders", code: 4003, userInfo: [NSLocalizedDescriptionKey: "Invalid E2EE session version"])
+            }
+        }
+        if sharedKey != nil || mode == "relay" {
+            throw NSError(domain: "NoBorders", code: 4003, userInfo: [NSLocalizedDescriptionKey: "Rejected unencrypted frame"])
+        }
+        return rawObj
+    }
+
     func connectOnce(
         host: SavedHost,
         lanHttp: String?,
@@ -335,11 +481,21 @@ final class WsTransport {
         let wsUrlStr: String
         let wsSession: URLSession
         if let lan = lanHttp {
+            if lan.lowercased().hasPrefix("https://") && tlsPin.isEmpty {
+                callbacks.onLanBaseChanged(nil)
+                callbacks.onStatusChanged("Disconnected — missing LAN TLS pin")
+                return
+            }
             mode = "lan"
             callbacks.onLanBaseChanged(lan)
             wsUrlStr = Self.toWs(lan) + "/ws/peer"
             wsSession = wsSessionForLan(lan, tlsPin)
         } else if !relay.isEmpty && !targetMacId.isEmpty {
+            guard sharedKey != nil else {
+                callbacks.onLanBaseChanged(nil)
+                callbacks.onStatusChanged("Disconnected — missing E2EE key for relay")
+                return
+            }
             mode = "relay"
             callbacks.onLanBaseChanged(nil)
             wsUrlStr = Self.toWs(relay) + "/ws/peer/\(targetMacId)"
@@ -352,10 +508,18 @@ final class WsTransport {
 
         guard let url = URL(string: wsUrlStr) else { return }
         resetSessionCrypto()
+        activeTransportMode = mode
+        activeSharedKey = sharedKey
         let task = wsSession.webSocketTask(with: url)
         task.maximumMessageSize = 16 * 1024 * 1024
         wsTask = task
         task.resume()
+        defer {
+            if wsTask == nil || wsTask === task {
+                pingTask?.cancel()
+                pingTask = nil
+            }
+        }
 
         let (ephPriv, ephPubB64) = CryptoManager.generateEphemeralKeyPair()
         let authPayload: [String: Any] = [
@@ -383,29 +547,23 @@ final class WsTransport {
                             task.cancel(with: .goingAway, reason: nil)
                             return
                         }
-                        if let staticKey = sharedKey {
-                            let e2eeV = (!(rawObj["e2ee_v"] is Bool) ? (rawObj["e2ee_v"] as? Int) : nil) ?? 1
-                            let peerEphPub = (rawObj["ephemeral_pub_b64"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                            if e2eeV == 2 && !peerEphPub.isEmpty {
-                                let respMacId = (rawObj["mac_id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? targetMacId
-                                let respPeerId = (rawObj["peer_id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? PairingClient.ensureDeviceId()
-                                activeSessionKey = try CryptoManager.deriveSessionKey(
-                                    staticSharedKey: staticKey,
-                                    ephemeralPrivateKey: ephPriv,
-                                    peerEphemeralPublicB64: peerEphPub,
-                                    macId: respMacId,
-                                    peerId: respPeerId
-                                )
-                                activeE2eeVersion = 2
-                            } else {
-                                activeSessionKey = staticKey
-                                activeE2eeVersion = 1
-                            }
+                        do {
+                            let negotiated = try Self.validateAuthOkAndNegotiate(
+                                rawObj: rawObj,
+                                mode: mode,
+                                sharedKey: sharedKey,
+                                ephPriv: ephPriv,
+                                targetMacId: targetMacId,
+                                deviceId: PairingClient.ensureDeviceId()
+                            )
+                            activeSessionKey = negotiated.sessionKey
+                            activeE2eeVersion = negotiated.e2eeVersion
                             outboundSeq = 0
                             inboundSeq = 0
-                        } else {
-                            activeSessionKey = nil
-                            activeE2eeVersion = 0
+                        } catch {
+                            task.cancel(with: URLSessionWebSocketTask.CloseCode(rawValue: 4003) ?? .normalClosure, reason: nil)
+                            callbacks.onStatusChanged("Disconnected — \(error.localizedDescription)")
+                            break
                         }
                         authenticated = true
                         callbacks.onAuthOk(mode, lanHttp, rawObj)
@@ -438,37 +596,51 @@ final class WsTransport {
                     continue
                 }
 
-                let msg: [String: Any]
-                if let sk = activeSessionKey {
-                    if activeE2eeVersion == 2 {
-                        let decoded = try CryptoManager.decryptEnvelopeV2(
-                            key: sk,
-                            envelope: rawObj,
-                            direction: "h2p",
-                            expectedMinSeq: inboundSeq + 1
-                        )
-                        inboundSeq = decoded.seq
-                        msg = decoded.payload
-                    } else {
-                        msg = try CryptoManager.decryptEnvelope(key: sk, envelope: rawObj)
-                    }
-                } else {
-                    msg = rawObj
-                }
+                let msg = try Self.decryptInboundMessage(
+                    rawObj: rawObj,
+                    activeSessionKey: activeSessionKey,
+                    activeE2eeVersion: activeE2eeVersion,
+                    sharedKey: sharedKey,
+                    mode: mode,
+                    inboundSeq: &inboundSeq
+                )
 
                 let mtype = msg["type"] as? String ?? ""
-                if mtype == "res", let id = msg["id"] as? String, let cont = pendingRpc.removeValue(forKey: id) {
-                    cont.resume(returning: msg)
+                if mtype == "res", let id = msg["id"] as? String, let entry = pendingRpc.removeValue(forKey: id) {
+                    entry.timeoutTask.cancel()
+                    entry.cont.resume(returning: msg)
                 } else if mtype == "req", let id = msg["id"] as? String, let method = msg["method"] as? String {
                     let params = (msg["params"] as? [String: Any]) ?? [:]
-                    let resp: [String: Any]
-                    do {
-                        let res = try await callbacks.onHandleRpcRequest(method, params)
-                        resp = ["type": "res", "id": id, "result": res]
-                    } catch let err as NSError {
-                        resp = ["type": "res", "id": id, "error": ["code": "storage_error", "status": err.code, "message": err.localizedDescription]]
+                    if activeRpcTasks.count >= Self.maxConcurrentInboundRpc {
+                        let busyResp: [String: Any] = [
+                            "type": "res",
+                            "id": id,
+                            "error": ["code": "busy", "status": 429, "message": "Too many concurrent RPC requests"]
+                        ]
+                        Task { @MainActor [weak self] in
+                            guard let self, self.wsTask === task else { return }
+                            try? await self.sendRpcFrame(busyResp, sharedKey: sharedKey)
+                        }
+                        continue
                     }
-                    try? await sendRpcFrame(resp, sharedKey: sharedKey)
+                    let taskId = UUID()
+                    let reqTask = Task { @MainActor [weak self] in
+                        defer {
+                            self?.activeRpcTasks.removeValue(forKey: taskId)
+                        }
+                        let resp: [String: Any]
+                        do {
+                            let res = try await callbacks.onHandleRpcRequest(method, params)
+                            resp = ["type": "res", "id": id, "result": res]
+                        } catch is CancellationError {
+                            return
+                        } catch let err as NSError {
+                            resp = ["type": "res", "id": id, "error": ["code": "storage_error", "status": err.code, "message": err.localizedDescription]]
+                        }
+                        guard let self, !Task.isCancelled, self.wsTask === task else { return }
+                        try? await self.sendRpcFrame(resp, sharedKey: sharedKey)
+                    }
+                    activeRpcTasks[taskId] = reqTask
                 } else if mtype == "notify" {
                     let method = msg["method"] as? String ?? ""
                     if method == "clipboard.changed" {

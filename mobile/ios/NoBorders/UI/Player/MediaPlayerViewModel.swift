@@ -1,6 +1,5 @@
 import AVFoundation
 import CoreMedia
-import MediaPlayer
 import UIKit
 
 @MainActor
@@ -61,11 +60,11 @@ final class NBiOSMediaPlayerViewModel: ObservableObject {
     private var subtitleSelectionTask: Task<Void, Never>? = nil
     private var lastSavedSec: Int64 = -1
     private var isScrubbing = false
+    private var loadGeneration: Int = 0
     private var tokenRefreshAttempted = false
     private var pendingResumeAfterRefreshMs: Int64? = nil
     private var audioSelectionGroup: AVMediaSelectionGroup? = nil
     private var legibleSelectionGroup: AVMediaSelectionGroup? = nil
-    private let volumeView = MPVolumeView(frame: .zero)
 
     var currentEntry: NBiOSMediaEntry {
         queue[max(0, min(currentIndex, queue.count - 1))]
@@ -85,7 +84,12 @@ final class NBiOSMediaPlayerViewModel: ObservableObject {
         loadCurrent()
     }
 
+    deinit {
+        assetLoader?.invalidate()
+    }
+
     func teardown() {
+        loadGeneration += 1
         saveResume(force: true)
         loadTask?.cancel()
         loadTask = nil
@@ -119,6 +123,8 @@ final class NBiOSMediaPlayerViewModel: ObservableObject {
     }
 
     func loadCurrent(isTokenRefresh: Bool = false) {
+        loadGeneration += 1
+        let expectedGen = loadGeneration
         let entry = currentEntry
         let expectedIndex = currentIndex
         if !isTokenRefresh {
@@ -171,10 +177,10 @@ final class NBiOSMediaPlayerViewModel: ObservableObject {
                 guard let self else { return }
                 do {
                     let resolvedUrl = try await resolver(entry)
-                    guard !Task.isCancelled, self.currentIndex == expectedIndex else { return }
-                    self.startPlayback(entry: entry, playbackUrl: resolvedUrl)
+                    guard !Task.isCancelled, self.loadGeneration == expectedGen, self.currentIndex == expectedIndex else { return }
+                    self.startPlayback(entry: entry, playbackUrl: resolvedUrl, generation: expectedGen)
                 } catch {
-                    guard !Task.isCancelled, self.currentIndex == expectedIndex else { return }
+                    guard !Task.isCancelled, self.loadGeneration == expectedGen, self.currentIndex == expectedIndex else { return }
                     self.isBuffering = false
                     self.isPlaying = false
                     self.errorText = error.localizedDescription
@@ -182,11 +188,12 @@ final class NBiOSMediaPlayerViewModel: ObservableObject {
                 }
             }
         } else {
-            startPlayback(entry: entry, playbackUrl: entry.url)
+            startPlayback(entry: entry, playbackUrl: entry.url, generation: expectedGen)
         }
     }
 
-    private func startPlayback(entry: NBiOSMediaEntry, playbackUrl: URL) {
+    private func startPlayback(entry: NBiOSMediaEntry, playbackUrl: URL, generation: Int) {
+        guard generation == loadGeneration else { return }
         let effectiveSha = playbackUrl.isFileURL ? "" : entry.tlsCertSha256
         let built = HybridConnectionManager.makeAVPlayer(
             for: playbackUrl,
@@ -200,7 +207,7 @@ final class NBiOSMediaPlayerViewModel: ObservableObject {
             item.audioTimePitchAlgorithm = .timeDomain
             statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] avItem, _ in
                 Task { @MainActor in
-                    guard let self else { return }
+                    guard let self, self.loadGeneration == generation, self.player === p else { return }
                     switch avItem.status {
                     case .readyToPlay:
                         self.isBuffering = false
@@ -220,7 +227,7 @@ final class NBiOSMediaPlayerViewModel: ObservableObject {
                         self.scheduleHudHide()
                         self.metadataTask?.cancel()
                         self.metadataTask = Task { @MainActor [weak self] in
-                            await self?.loadMetadata(asset: avItem.asset)
+                            await self?.loadMetadata(asset: avItem.asset, generation: generation)
                         }
                     case .failed:
                         if self.resolveMediaURL != nil,
@@ -246,7 +253,10 @@ final class NBiOSMediaPlayerViewModel: ObservableObject {
                 object: item,
                 queue: .main
             ) { [weak self] _ in
-                Task { @MainActor in self?.handleEnded() }
+                Task { @MainActor in
+                    guard let self, self.loadGeneration == generation else { return }
+                    self.handleEnded()
+                }
             }
         }
 
@@ -256,7 +266,7 @@ final class NBiOSMediaPlayerViewModel: ObservableObject {
             queue: .main
         ) { [weak self] time in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.loadGeneration == generation, self.player === p else { return }
                 if !self.isScrubbing && time.seconds.isFinite {
                     self.positionMs = max(0, Int64(time.seconds * 1000))
                 }
@@ -397,36 +407,30 @@ final class NBiOSMediaPlayerViewModel: ObservableObject {
         }
     }
 
+    private func activeWindowScreen() -> UIScreen? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        return (scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first)?.screen
+    }
+
     func currentBrightness() -> CGFloat {
-        let screen = UIApplication.shared.connectedScenes
-            .compactMap { ($0 as? UIWindowScene)?.screen }
-            .first ?? UIScreen.main
-        return screen.brightness
+        activeWindowScreen()?.brightness ?? 0.5
     }
 
     func setBrightness(_ value: CGFloat) {
-        let screen = UIApplication.shared.connectedScenes
-            .compactMap { ($0 as? UIWindowScene)?.screen }
-            .first ?? UIScreen.main
         let next = max(0.02, min(1.0, value))
-        screen.brightness = next
+        if let screen = activeWindowScreen() {
+            screen.brightness = next
+        }
         gestureText = "Brightness \(Int((next * 100).rounded()))%"
     }
 
     func currentVolume() -> Float {
-        if let slider = volumeView.subviews.first(where: { $0 is UISlider }) as? UISlider {
-            return slider.value
-        }
-        return player?.volume ?? 1.0
+        player?.volume ?? 1.0
     }
 
     func setVolume(_ value: Float) {
         let next = max(0, min(1, value))
-        if let slider = volumeView.subviews.first(where: { $0 is UISlider }) as? UISlider {
-            slider.value = next
-        } else if let p = player {
-            p.volume = next
-        }
+        player?.volume = next
         gestureText = "Volume \(Int((next * 100).rounded()))%"
     }
 
@@ -590,7 +594,7 @@ final class NBiOSMediaPlayerViewModel: ObservableObject {
     }
 
     private func resumeKey(for entry: NBiOSMediaEntry) -> String {
-        "nb.ios.resume.\(entry.title.hashValue)"
+        NBiOSMediaCore.resumeKey(for: entry)
     }
 
     private func applyResumeIfAvailable(for entry: NBiOSMediaEntry) {
@@ -624,52 +628,52 @@ final class NBiOSMediaPlayerViewModel: ObservableObject {
         return String(bytes: bytes, encoding: .ascii)?.trimmingCharacters(in: .whitespaces) ?? "—"
     }
 
-    private func isCurrentAsset(_ asset: AVAsset) -> Bool {
-        !Task.isCancelled && player?.currentItem?.asset === asset
+    private func isCurrentAsset(_ asset: AVAsset, generation: Int) -> Bool {
+        !Task.isCancelled && loadGeneration == generation && player?.currentItem?.asset === asset
     }
 
-    private func loadMetadata(asset: AVAsset) async {
-        guard isCurrentAsset(asset) else { return }
+    private func loadMetadata(asset: AVAsset, generation: Int) async {
+        guard isCurrentAsset(asset, generation: generation) else { return }
         if let vTrack = (try? await asset.loadTracks(withMediaType: .video))?.first {
-            guard isCurrentAsset(asset) else { return }
+            guard isCurrentAsset(asset, generation: generation) else { return }
             if let sz = try? await vTrack.load(.naturalSize),
                let tx = try? await vTrack.load(.preferredTransform) {
-                guard isCurrentAsset(asset) else { return }
+                guard isCurrentAsset(asset, generation: generation) else { return }
                 let rect = CGRect(origin: .zero, size: sz).applying(tx)
                 statsResolution = "\(Int(abs(rect.width))) × \(Int(abs(rect.height)))"
             }
-            guard isCurrentAsset(asset) else { return }
+            guard isCurrentAsset(asset, generation: generation) else { return }
             if let fps = try? await vTrack.load(.nominalFrameRate), fps > 0 {
-                guard isCurrentAsset(asset) else { return }
+                guard isCurrentAsset(asset, generation: generation) else { return }
                 statsFps = String(format: "%.2f fps", fps)
             }
-            guard isCurrentAsset(asset) else { return }
+            guard isCurrentAsset(asset, generation: generation) else { return }
             if let bps = try? await vTrack.load(.estimatedDataRate), bps > 0 {
-                guard isCurrentAsset(asset) else { return }
+                guard isCurrentAsset(asset, generation: generation) else { return }
                 statsBitrate = NBiOSMediaCore.formatBitrate(bps: Double(bps))
             }
-            guard isCurrentAsset(asset) else { return }
+            guard isCurrentAsset(asset, generation: generation) else { return }
             if let descs = try? await vTrack.load(.formatDescriptions), let first = descs.first {
-                guard isCurrentAsset(asset) else { return }
+                guard isCurrentAsset(asset, generation: generation) else { return }
                 statsVideoCodec = fourCC(CMFormatDescriptionGetMediaSubType(first))
             }
         }
-        guard isCurrentAsset(asset) else { return }
+        guard isCurrentAsset(asset, generation: generation) else { return }
         if let aTrack = (try? await asset.loadTracks(withMediaType: .audio))?.first {
-            guard isCurrentAsset(asset) else { return }
+            guard isCurrentAsset(asset, generation: generation) else { return }
             if let descs = try? await aTrack.load(.formatDescriptions), let first = descs.first {
-                guard isCurrentAsset(asset) else { return }
+                guard isCurrentAsset(asset, generation: generation) else { return }
                 statsAudioCodec = fourCC(CMFormatDescriptionGetMediaSubType(first))
             }
-            guard isCurrentAsset(asset) else { return }
+            guard isCurrentAsset(asset, generation: generation) else { return }
             if statsBitrate == "—", let bps = try? await aTrack.load(.estimatedDataRate), bps > 0 {
-                guard isCurrentAsset(asset) else { return }
+                guard isCurrentAsset(asset, generation: generation) else { return }
                 statsBitrate = NBiOSMediaCore.formatBitrate(bps: Double(bps))
             }
         }
-        guard isCurrentAsset(asset) else { return }
+        guard isCurrentAsset(asset, generation: generation) else { return }
         if let audible = try? await asset.loadMediaSelectionGroup(for: .audible) {
-            guard isCurrentAsset(asset) else { return }
+            guard isCurrentAsset(asset, generation: generation) else { return }
             audioSelectionGroup = audible
             audioTracks = audible.options.enumerated().map { idx, opt in
                 NBiOSTrackItem(id: "a_\(idx)", title: opt.displayName, option: opt)
@@ -678,9 +682,9 @@ final class NBiOSMediaPlayerViewModel: ObservableObject {
                 selectedAudioId = m.id
             }
         }
-        guard isCurrentAsset(asset) else { return }
+        guard isCurrentAsset(asset, generation: generation) else { return }
         if let legible = try? await asset.loadMediaSelectionGroup(for: .legible) {
-            guard isCurrentAsset(asset) else { return }
+            guard isCurrentAsset(asset, generation: generation) else { return }
             legibleSelectionGroup = legible
             var list: [NBiOSTrackItem] = [NBiOSTrackItem(id: "off", title: "Off", option: nil)]
             for (idx, opt) in legible.options.enumerated() {
@@ -688,15 +692,15 @@ final class NBiOSMediaPlayerViewModel: ObservableObject {
             }
             subtitleTracks = list
         }
-        guard isCurrentAsset(asset) else { return }
+        guard isCurrentAsset(asset, generation: generation) else { return }
         if let locales = try? await asset.load(.availableChapterLocales), let loc = locales.first,
            let groups = try? await asset.loadChapterMetadataGroups(withTitleLocale: loc, containingItemsWithCommonKeys: [.commonKeyTitle]) {
-            guard isCurrentAsset(asset) else { return }
+            guard isCurrentAsset(asset, generation: generation) else { return }
             var chs: [NBiOSChapterItem] = []
             for (idx, grp) in groups.enumerated() {
                 let titleItem = AVMetadataItem.metadataItems(from: grp.items, withKey: AVMetadataKey.commonKeyTitle, keySpace: .common).first
                 let title = (try? await titleItem?.load(.stringValue)) ?? "Chapter \(idx + 1)"
-                guard isCurrentAsset(asset) else { return }
+                guard isCurrentAsset(asset, generation: generation) else { return }
                 chs.append(NBiOSChapterItem(id: idx, title: title, startMs: Int64(max(0, grp.timeRange.start.seconds) * 1000)))
             }
             chapters = chs

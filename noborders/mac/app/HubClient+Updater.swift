@@ -213,6 +213,9 @@ extension NoBordersHubClient {
         let expectedSha = latestMacAssetSha256?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
         do {
+            guard let expectedSha, HubApiClient.isValidSha256Hex(expectedSha) else {
+                throw HubApiClient.updaterError("Missing or invalid SHA-256 checksum for macOS update")
+            }
             let assetURL = try HubApiClient.validateUpdateURL(assetUrlStr)
             let fm = FileManager.default
             try fm.createDirectory(at: updatesDir, withIntermediateDirectories: true)
@@ -223,15 +226,13 @@ extension NoBordersHubClient {
                 }
             }
 
-            if let expectedSha, !expectedSha.isEmpty {
-                updateStatusText = "Verifying SHA-256…"
-                let actualSha = try await Task.detached(priority: .userInitiated) {
-                    try HubApiClient.sha256Hex(of: zipPartURL)
-                }.value
-                guard actualSha == expectedSha else {
-                    try? fm.removeItem(at: zipPartURL)
-                    throw HubApiClient.updaterError("SHA-256 mismatch (expected \(expectedSha.prefix(12))…, got \(actualSha.prefix(12))…)")
-                }
+            updateStatusText = "Verifying SHA-256…"
+            let actualSha = try await Task.detached(priority: .userInitiated) {
+                try HubApiClient.sha256Hex(of: zipPartURL)
+            }.value
+            guard actualSha == expectedSha else {
+                try? fm.removeItem(at: zipPartURL)
+                throw HubApiClient.updaterError("SHA-256 mismatch (expected \(expectedSha.prefix(12))…, got \(actualSha.prefix(12))…)")
             }
 
             if fm.fileExists(atPath: zipURL.path) {
@@ -259,6 +260,10 @@ extension NoBordersHubClient {
                       localFm.isExecutableFile(atPath: execURL.path) else {
                     throw HubApiClient.updaterError("Missing executable in staged NoBorders.app")
                 }
+                try HubApiClient.runSyncProcess(
+                    executable: "/usr/bin/codesign",
+                    arguments: ["--verify", "--deep", "--strict", foundApp.path]
+                )
                 return foundApp
             }.value
 
@@ -277,7 +282,8 @@ extension NoBordersHubClient {
                 zipURL: zipURL,
                 targetAppURL: targetAppURL,
                 launchedAppURL: bundleURL,
-                parentPid: ProcessInfo.processInfo.processIdentifier
+                parentPid: ProcessInfo.processInfo.processIdentifier,
+                expectedZipSha256: expectedSha
             )
 
             refreshLaunchAgentIfNeeded(targetAppURL: targetAppURL)

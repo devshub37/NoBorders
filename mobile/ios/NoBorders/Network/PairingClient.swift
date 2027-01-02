@@ -8,6 +8,12 @@ import UIKit
 enum PairingClient {
     static let savedHostsKey = "nb.saved_hosts"
     static let activeMacIdKey = "nb.active_mac_id"
+    private static let hostSecretAccountPrefix = "nb.host.secrets."
+
+    private struct HostSecretRecord: Codable {
+        let authToken: String
+        let sharedKeyData: Data?
+    }
 
     struct QrPairingTarget {
         let pin: String?
@@ -20,19 +26,24 @@ enum PairingClient {
 
     static func ensureDeviceId() -> String {
         let account = "nb.device_id"
+        let d = UserDefaults.standard
         if let data = CryptoManager.keychainGet(account: account),
            let existing = String(data: data, encoding: .utf8),
            !existing.isEmpty {
+            if d.object(forKey: account) != nil {
+                d.removeObject(forKey: account)
+            }
             return existing
         }
-        let d = UserDefaults.standard
         if let existing = d.string(forKey: account), !existing.isEmpty {
-            CryptoManager.keychainSet(account: account, data: Data(existing.utf8))
+            if CryptoManager.keychainSet(account: account, data: Data(existing.utf8)) {
+                d.removeObject(forKey: account)
+            }
             return existing
         }
         let fresh = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16))
         CryptoManager.keychainSet(account: account, data: Data(fresh.utf8))
-        d.set(fresh, forKey: account)
+        d.removeObject(forKey: account)
         return fresh
     }
 
@@ -77,6 +88,8 @@ enum PairingClient {
                 if PinnedTLSDelegate.normalizeSha256(merged.tlsCertSha256).isEmpty { merged.tlsCertSha256 = out[idx].tlsCertSha256 }
                 if merged.relayUrl.isEmpty { merged.relayUrl = out[idx].relayUrl }
                 if merged.sharedKeyData == nil { merged.sharedKeyData = out[idx].sharedKeyData }
+                if merged.authToken.isEmpty { merged.authToken = out[idx].authToken }
+                merged.readonly = merged.readonly || out[idx].readonly
                 out[idx] = merged
             } else {
                 out.append(h)
@@ -85,11 +98,102 @@ enum PairingClient {
         return out
     }
 
-    static func persistSavedHosts(_ hosts: [SavedHost]) -> [SavedHost] {
-        let merged = mergeDuplicateHosts(hosts)
-        if let encoded = try? JSONEncoder().encode(merged) {
-            UserDefaults.standard.set(encoded, forKey: savedHostsKey)
+    static func reconcileActiveMacId(
+        currentActiveId: String?,
+        previousHosts: [SavedHost],
+        mergedHosts: [SavedHost],
+        fallbackTlsSha256: String? = nil
+    ) -> String? {
+        guard !mergedHosts.isEmpty else { return nil }
+        let cleanActive = currentActiveId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !cleanActive.isEmpty, mergedHosts.contains(where: { $0.macId == cleanActive }) {
+            return cleanActive
         }
+        if !cleanActive.isEmpty,
+           let prevHost = previousHosts.first(where: { $0.macId == cleanActive }) {
+            let prevSha = PinnedTLSDelegate.normalizeSha256(prevHost.tlsCertSha256)
+            if !prevSha.isEmpty,
+               let match = mergedHosts.first(where: { PinnedTLSDelegate.normalizeSha256($0.tlsCertSha256) == prevSha }) {
+                return match.macId
+            }
+            if !prevHost.authToken.isEmpty,
+               let match = mergedHosts.first(where: { $0.authToken == prevHost.authToken }) {
+                return match.macId
+            }
+        }
+        let legacySha = PinnedTLSDelegate.normalizeSha256(fallbackTlsSha256)
+        if !legacySha.isEmpty,
+           let match = mergedHosts.first(where: { PinnedTLSDelegate.normalizeSha256($0.tlsCertSha256) == legacySha }) {
+            return match.macId
+        }
+        return mergedHosts.first?.macId
+    }
+
+    static func resolvedTlsShaForAuthMetadata(
+        existing: String?,
+        incoming: String?,
+        transportMode: String
+    ) -> String? {
+        guard transportMode == "lan" else { return nil }
+        let existingNorm = PinnedTLSDelegate.normalizeSha256(existing)
+        guard existingNorm.isEmpty else { return nil }
+        let incomingNorm = PinnedTLSDelegate.normalizeSha256(incoming)
+        return incomingNorm.isEmpty ? nil : incomingNorm
+    }
+
+    private static func saveHostSecrets(_ host: SavedHost) {
+        let account = hostSecretAccountPrefix + host.macId
+        if host.authToken.isEmpty && (host.sharedKeyData?.isEmpty ?? true) {
+            CryptoManager.keychainDelete(account: account)
+            return
+        }
+        let rec = HostSecretRecord(authToken: host.authToken, sharedKeyData: host.sharedKeyData)
+        if let encoded = try? JSONEncoder().encode(rec) {
+            CryptoManager.keychainSet(account: account, data: encoded)
+        }
+    }
+
+    private static func loadHostSecrets(macId: String) -> HostSecretRecord? {
+        guard let data = CryptoManager.keychainGet(account: hostSecretAccountPrefix + macId),
+              let rec = try? JSONDecoder().decode(HostSecretRecord.self, from: data) else {
+            return nil
+        }
+        return rec
+    }
+
+    static func persistSavedHosts(_ hosts: [SavedHost]) -> [SavedHost] {
+        let d = UserDefaults.standard
+        let merged = mergeDuplicateHosts(hosts)
+        let activeIds = Set(merged.map(\.macId))
+
+        if let prevData = d.data(forKey: savedHostsKey),
+           let prevDecoded = try? JSONDecoder().decode([SavedHost].self, from: prevData) {
+            for old in prevDecoded where !activeIds.contains(old.macId) {
+                CryptoManager.keychainDelete(account: hostSecretAccountPrefix + old.macId)
+            }
+        }
+
+        for host in merged {
+            saveHostSecrets(host)
+        }
+
+        let sanitized = merged.map { host in
+            SavedHost(
+                macId: host.macId,
+                macName: host.macName,
+                authToken: "",
+                sharedKeyData: nil,
+                tlsCertSha256: host.tlsCertSha256,
+                lanUrls: host.lanUrls,
+                relayUrl: host.relayUrl,
+                readonly: host.readonly
+            )
+        }
+        if let encoded = try? JSONEncoder().encode(sanitized) {
+            d.set(encoded, forKey: savedHostsKey)
+        }
+        d.removeObject(forKey: "nb.auth_token")
+        d.removeObject(forKey: "nb.shared_key")
         return merged
     }
 
@@ -97,7 +201,36 @@ enum PairingClient {
         let d = UserDefaults.standard
         if let data = d.data(forKey: savedHostsKey),
            let decoded = try? JSONDecoder().decode([SavedHost].self, from: data) {
-            return decoded
+            var needsSanitize = d.object(forKey: "nb.auth_token") != nil || d.object(forKey: "nb.shared_key") != nil
+            let legacyMacId = (d.string(forKey: "nb.mac_id") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let legacyTok = d.string(forKey: "nb.auth_token") ?? ""
+            let legacyKey = d.data(forKey: "nb.shared_key")
+
+            let rehydrated: [SavedHost] = decoded.map { item in
+                if !item.authToken.isEmpty || item.sharedKeyData != nil {
+                    needsSanitize = true
+                }
+                let kc = loadHostSecrets(macId: item.macId)
+                let fallbackTok = (item.macId == legacyMacId) ? legacyTok : ""
+                let fallbackKey = (item.macId == legacyMacId) ? legacyKey : nil
+                let resolvedTok = (kc?.authToken.isEmpty == false ? kc?.authToken : nil)
+                    ?? (!item.authToken.isEmpty ? item.authToken : fallbackTok)
+                let resolvedKey = kc?.sharedKeyData ?? item.sharedKeyData ?? fallbackKey
+                return SavedHost(
+                    macId: item.macId,
+                    macName: item.macName,
+                    authToken: resolvedTok,
+                    sharedKeyData: resolvedKey,
+                    tlsCertSha256: item.tlsCertSha256,
+                    lanUrls: item.lanUrls,
+                    relayUrl: item.relayUrl,
+                    readonly: item.readonly
+                )
+            }
+            if needsSanitize {
+                return persistSavedHosts(rehydrated)
+            }
+            return rehydrated
         }
         if let tok = d.string(forKey: "nb.auth_token"), !tok.isEmpty {
             let legacyMacId = (d.string(forKey: "nb.mac_id") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -121,25 +254,22 @@ enum PairingClient {
 
     static func syncLegacyUserDefaults(for host: SavedHost?) {
         let d = UserDefaults.standard
+        // Never duplicate auth tokens or shared E2EE keys into plaintext UserDefaults.
+        d.removeObject(forKey: "nb.auth_token")
+        d.removeObject(forKey: "nb.shared_key")
         if let host = host {
-            d.set(host.authToken, forKey: "nb.auth_token")
             d.set(host.macId, forKey: "nb.mac_id")
             d.set(host.macName, forKey: "nb.mac_name")
             d.set(host.lanUrls, forKey: "nb.lan_urls")
             d.set(host.relayUrl, forKey: "nb.relay_url")
             d.set(host.readonly, forKey: "nb.readonly")
-            if let skData = host.sharedKeyData {
-                d.set(skData, forKey: "nb.shared_key")
-            } else {
-                d.removeObject(forKey: "nb.shared_key")
-            }
             if let sha = host.tlsCertSha256, !sha.isEmpty {
                 d.set(sha, forKey: "nb.tls_cert_sha256")
             } else {
                 d.removeObject(forKey: "nb.tls_cert_sha256")
             }
         } else {
-            for key in ["nb.auth_token", "nb.mac_id", "nb.mac_name", "nb.lan_urls", "nb.relay_url", "nb.shared_key", "nb.tls_cert_sha256", "nb.readonly"] {
+            for key in ["nb.mac_id", "nb.mac_name", "nb.lan_urls", "nb.relay_url", "nb.tls_cert_sha256", "nb.readonly"] {
                 d.removeObject(forKey: key)
             }
         }
@@ -342,13 +472,22 @@ enum PairingClient {
 
         for attempt in attemptEndpoints {
             guard let url = URL(string: attempt.endpoint) else { continue }
+            let isLanHttps = attempt.isLan && url.scheme?.lowercased() == "https"
+            if isLanHttps && normInitialSha.isEmpty {
+                lastError = NSError(
+                    domain: "NoBorders",
+                    code: 495,
+                    userInfo: [NSLocalizedDescriptionKey: "Missing TLS certificate fingerprint for HTTPS LAN pairing"]
+                )
+                continue
+            }
             var req = URLRequest(url: url)
             req.httpMethod = "POST"
             req.timeoutInterval = 8
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try JSONSerialization.data(withJSONObject: attempt.bodyPayload)
 
-            let usePinned = attempt.isLan && url.scheme?.lowercased() == "https" && !normInitialSha.isEmpty
+            let usePinned = isLanHttps && !normInitialSha.isEmpty
             let session: URLSession
             if usePinned {
                 let cfg = URLSessionConfiguration.ephemeral

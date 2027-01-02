@@ -10,8 +10,122 @@ import java.io.BufferedInputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URLDecoder
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.Locale
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.atomic.AtomicInteger
+
+internal data class MediaProxyRequest(
+    val method: String,
+    val vpath: String,
+    val fileName: String,
+    val requestedSize: Long,
+    val mtime: Double,
+    val mime: String
+)
+
+internal sealed class MediaProxyParseResult {
+    data class Valid(val request: MediaProxyRequest) : MediaProxyParseResult()
+    data class Error(val statusCode: Int, val statusText: String) : MediaProxyParseResult()
+}
+
+internal object MediaProxyRequestParser {
+    fun generateSessionToken(): String {
+        val bytes = ByteArray(16)
+        SecureRandom().nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    fun sanitizeVpath(raw: String?): String? {
+        if (raw.isNullOrBlank() || raw.indexOf('\u0000') >= 0) return null
+        val cleaned = raw.replace('\\', '/').trim().trim('/')
+        if (cleaned.isEmpty()) return null
+        val parts = cleaned.split('/')
+        val safe = ArrayList<String>(parts.size)
+        for (p in parts) {
+            when {
+                p.isEmpty() || p == "." -> continue
+                p == ".." -> return null
+                else -> safe.add(p)
+            }
+        }
+        if (safe.isEmpty()) return null
+        return safe.joinToString("/")
+    }
+
+    fun parseAndValidate(methodRaw: String, target: String, expectedToken: String): MediaProxyParseResult {
+        val method = methodRaw.trim().uppercase(Locale.ROOT)
+        if (method != "GET" && method != "HEAD") {
+            return MediaProxyParseResult.Error(405, "Method Not Allowed")
+        }
+        if (target.isBlank() || !target.startsWith("/")) {
+            return MediaProxyParseResult.Error(400, "Bad Request")
+        }
+
+        val qIdx = target.indexOf('?')
+        val pathPart = if (qIdx >= 0) target.substring(0, qIdx) else target
+        val queryPart = if (qIdx >= 0) target.substring(qIdx + 1) else ""
+
+        val params = LinkedHashMap<String, String>()
+        if (queryPart.isNotEmpty()) {
+            for (pair in queryPart.split('&')) {
+                if (pair.isEmpty()) continue
+                val eq = pair.indexOf('=')
+                val k = try {
+                    URLDecoder.decode(if (eq >= 0) pair.substring(0, eq) else pair, "UTF-8")
+                } catch (_: Exception) {
+                    return MediaProxyParseResult.Error(400, "Bad Request")
+                }
+                val v = try {
+                    if (eq >= 0) URLDecoder.decode(pair.substring(eq + 1), "UTF-8") else ""
+                } catch (_: Exception) {
+                    return MediaProxyParseResult.Error(400, "Bad Request")
+                }
+                params[k] = v
+            }
+        }
+
+        val providedToken = params["token"].orEmpty()
+        val tokenOk = expectedToken.isNotBlank() &&
+            providedToken.isNotBlank() &&
+            MessageDigest.isEqual(
+                providedToken.toByteArray(Charsets.UTF_8),
+                expectedToken.toByteArray(Charsets.UTF_8)
+            )
+        if (!tokenOk) {
+            return MediaProxyParseResult.Error(403, "Forbidden")
+        }
+
+        val vpath = sanitizeVpath(params["path"])
+            ?: return MediaProxyParseResult.Error(400, "Bad Request")
+
+        val rawSegment = pathPart.trimEnd('/').substringAfterLast('/', "")
+        val decodedSegment = try {
+            URLDecoder.decode(rawSegment, "UTF-8")
+        } catch (_: Exception) {
+            ""
+        }
+        val fileName = decodedSegment.takeIf { it.isNotBlank() } ?: vpath.substringAfterLast('/', "media.bin")
+        val requestedSize = params["size"]?.toLongOrNull() ?: -1L
+        val mtime = params["mtime"]?.toDoubleOrNull() ?: 0.0
+        val mime = params["mime"]?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
+
+        return MediaProxyParseResult.Valid(
+            MediaProxyRequest(
+                method = method,
+                vpath = vpath,
+                fileName = fileName,
+                requestedSize = requestedSize,
+                mtime = mtime,
+                mime = mime
+            )
+        )
+    }
+}
 
 internal class MediaProxyServer(
     private val context: Context,
@@ -26,10 +140,44 @@ internal class MediaProxyServer(
     ) -> MediaStreamBlockSession,
     private val releaseSessionFn: (MediaStreamBlockSession) -> Unit
 ) {
+    companion object {
+        private const val PROXY_POOL_SIZE = 8
+    }
+
     private var mediaProxyServer: ServerSocket? = null
     private var mediaProxyPort: Int = 0
-    private val mediaProxyExecutor = Executors.newCachedThreadPool()
+    private var mediaProxyExecutor: ExecutorService? = null
     private val mediaProxyLock = Any()
+    private val workerSeq = AtomicInteger(0)
+
+    @Volatile
+    private var sessionToken: String = MediaProxyRequestParser.generateSessionToken()
+
+    private fun ensureExecutorLocked(): ExecutorService {
+        val existing = mediaProxyExecutor
+        if (existing != null && !existing.isShutdown && !existing.isTerminated) {
+            return existing
+        }
+        val factory = ThreadFactory { r ->
+            Thread(r, "noborders-proxy-worker-${workerSeq.incrementAndGet()}").apply {
+                isDaemon = true
+            }
+        }
+        return Executors.newFixedThreadPool(PROXY_POOL_SIZE, factory).also {
+            mediaProxyExecutor = it
+        }
+    }
+
+    fun shutdown() {
+        synchronized(mediaProxyLock) {
+            runCatching { mediaProxyServer?.close() }
+            mediaProxyServer = null
+            mediaProxyPort = 0
+            mediaProxyExecutor?.shutdownNow()
+            mediaProxyExecutor = null
+            sessionToken = MediaProxyRequestParser.generateSessionToken()
+        }
+    }
 
     suspend fun resolveDocumentStreamingUrl(uri: Uri): Pair<String, String>? = withContext(Dispatchers.IO) {
         if (uri.authority != "${context.packageName}.documents") return@withContext null
@@ -37,8 +185,7 @@ internal class MediaProxyServer(
         val sep = docId.indexOf(':')
         if (sep <= 0) return@withContext null
         val macId = docId.substring(0, sep).trim()
-        val vpath = docId.substring(sep + 1).replace('\\', '/').trim().trim('/')
-        if (vpath.isEmpty()) return@withContext null
+        val vpath = MediaProxyRequestParser.sanitizeVpath(docId.substring(sep + 1)) ?: return@withContext null
         val active = pairingClient.activeHost() ?: return@withContext null
         if (macId != active.macId) return@withContext null
         val stat = runCatching { callMacFn("fs.stat", JSONObject().put("path", vpath)) }.getOrNull()
@@ -60,17 +207,22 @@ internal class MediaProxyServer(
         mtime: Double = 0.0
     ): String =
         withContext(Dispatchers.IO) {
+            val cleanVpath = MediaProxyRequestParser.sanitizeVpath(vpath)
+                ?: throw IllegalArgumentException("Invalid media path")
             val port = ensureMediaProxyPort()
             val safeName = Uri.encode(fileName.ifBlank { "media.bin" })
-            "http://127.0.0.1:$port/media/$safeName?path=${Uri.encode(vpath)}&size=$size&mtime=$mtime&mime=${Uri.encode(mime)}"
+            val tok = sessionToken
+            "http://127.0.0.1:$port/media/$safeName?path=${Uri.encode(cleanVpath)}&size=$size&mtime=$mtime&mime=${Uri.encode(mime)}&token=${Uri.encode(tok)}"
         }
 
     private fun ensureMediaProxyPort(): Int {
         synchronized(mediaProxyLock) {
             val existing = mediaProxyServer
             if (existing != null && !existing.isClosed && mediaProxyPort > 0) {
+                ensureExecutorLocked()
                 return mediaProxyPort
             }
+            val exec = ensureExecutorLocked()
             val server = ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"))
             mediaProxyServer = server
             mediaProxyPort = server.localPort
@@ -78,7 +230,7 @@ internal class MediaProxyServer(
                 while (!server.isClosed) {
                     try {
                         val clientSock = server.accept()
-                        mediaProxyExecutor.execute { handleMediaProxyClient(clientSock) }
+                        exec.execute { handleMediaProxyClient(clientSock) }
                     } catch (_: Exception) {
                         if (server.isClosed) break
                     }
@@ -118,19 +270,23 @@ internal class MediaProxyServer(
 
                 val reqParts = lines[0].split(' ')
                 if (reqParts.size < 2) return
-                val method = reqParts[0].uppercase(Locale.ROOT)
-                val target = reqParts[1]
-
-                val parsedUri = Uri.parse("http://127.0.0.1$target")
-                val vpath = parsedUri.getQueryParameter("path")
-                if (vpath.isNullOrBlank()) {
-                    sock.getOutputStream().write("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n".toByteArray())
-                    return
+                val parsed = when (val res = MediaProxyRequestParser.parseAndValidate(reqParts[0], reqParts[1], sessionToken)) {
+                    is MediaProxyParseResult.Error -> {
+                        val extraHdr = if (res.statusCode == 405) "Allow: GET, HEAD\r\n" else ""
+                        sock.getOutputStream().write(
+                            "HTTP/1.1 ${res.statusCode} ${res.statusText}\r\n${extraHdr}Connection: close\r\n\r\n".toByteArray(Charsets.US_ASCII)
+                        )
+                        return
+                    }
+                    is MediaProxyParseResult.Valid -> res.request
                 }
-                val fileName = parsedUri.lastPathSegment ?: vpath.substringAfterLast('/', "media.bin")
-                val requestedSize = parsedUri.getQueryParameter("size")?.toLongOrNull() ?: -1L
-                val mtime = parsedUri.getQueryParameter("mtime")?.toDoubleOrNull() ?: 0.0
-                var mime = parsedUri.getQueryParameter("mime")?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
+
+                val method = parsed.method
+                val vpath = parsed.vpath
+                val fileName = parsed.fileName
+                val requestedSize = parsed.requestedSize
+                val mtime = parsed.mtime
+                var mime = parsed.mime
 
                 session = acquireSessionFn(vpath, fileName, requestedSize, mtime, mime)
                 val totalSize = session.ensureSizeBlocking()

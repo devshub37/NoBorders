@@ -184,8 +184,36 @@ private func testHubApiClientHelpers() throws {
         try expect(!HubApiClient.isNewerVersion(current: "1.0.0", candidate: "1.0"), "equivalent 1.0.0 vs 1.0")
         try expect(!HubApiClient.isNewerVersion(current: "0.6.4", candidate: "0.6.3"), "downgrade")
         try expect(HubApiClient.isNewerVersion(current: "0.7.0-rc1", candidate: "0.7.0"), "release over pre-release")
-        try expect(!HubApiClient.isNewerVersion(current: "0.7.0", candidate: "0.7.0-rc1"), "pre-release over release")
+        try expect(
+            !HubApiClient.isNewerVersion(current: "0.7.0", candidate: "0.7.0-rc1"),
+            "pre-release over release"
+        )
         try expect(HubApiClient.isNewerVersion(current: "0.7.0-alpha", candidate: "0.7.0-beta"), "pre-release ordering")
+    }
+
+    try runTest("HubApiClient.isSafeExternalNotesURL") {
+        let validUrls = [
+            "https://noborders.app/releases/0.6.7",
+            "https://github.com/devshub37/NoBorders/releases/tag/v0.6.7",
+        ]
+        for raw in validUrls {
+            guard let u = URL(string: raw) else {
+                throw TestFailure.assertion("Invalid test URL: \(raw)")
+            }
+            try expect(HubApiClient.isSafeExternalNotesURL(u), "https URL should be allowed: \(raw)")
+        }
+
+        let invalidUrls = [
+            "http://noborders.app/releases/0.6.7",
+            "file:///Applications/NoBorders.app",
+            "javascript:alert(1)",
+            "https://",
+        ]
+        for raw in invalidUrls {
+            if let u = URL(string: raw) {
+                try expect(!HubApiClient.isSafeExternalNotesURL(u), "unsafe notes URL must be rejected: \(raw)")
+            }
+        }
     }
 
     try runTest("HubApiClient.validateUpdateURL") {
@@ -382,6 +410,7 @@ private func testHubApiClientHelpers() throws {
         try fm.createDirectory(at: targetParent, withIntermediateDirectories: true)
         try Data("zip".utf8).write(to: zipURL)
 
+        let zipSha = String(repeating: "a", count: 64)
         let scriptURL = try HubApiClient.writeUpdaterScript(
             updatesDir: updatesDir,
             stagedAppURL: stagedApp,
@@ -389,17 +418,21 @@ private func testHubApiClientHelpers() throws {
             zipURL: zipURL,
             targetAppURL: targetApp,
             launchedAppURL: targetApp,
-            parentPid: 999_999
+            parentPid: 999_999,
+            expectedZipSha256: zipSha
         )
         try expect(fm.fileExists(atPath: scriptURL.path), "updater script must exist")
         let attrs = try fm.attributesOfItem(atPath: scriptURL.path)
         let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue ?? 0
-        try expect((perms & 0o111) == 0o111, "updater script must be executable (perms=\(String(perms, radix: 8)))")
+        try expect((perms & 0o777) == 0o700, "updater script must have 0700 perms (perms=\(String(perms, radix: 8)))")
 
         let scriptText = try String(contentsOf: scriptURL, encoding: .utf8)
         let expectedQuotedTarget = HubApiClient.shellQuote(targetApp.path)
         try expect(scriptText.contains("TARGET_APP=\(expectedQuotedTarget)"), "target path must be safely shell-quoted")
         try expect(scriptText.contains("STAGED_APP=\(HubApiClient.shellQuote(stagedApp.path))"), "staged path must be safely shell-quoted")
+        try expect(scriptText.contains("EXPECTED_ZIP_SHA256=\(HubApiClient.shellQuote(zipSha))"), "expected ZIP sha256 embedded")
+        try expect(scriptText.contains("shasum -a 256"), "updater script must re-verify ZIP sha256")
+        try expect(scriptText.contains("codesign --verify --deep --strict"), "updater script must verify codesign")
         try HubApiClient.runSyncProcess(executable: "/bin/sh", arguments: ["-n", scriptURL.path])
     }
 }
@@ -449,26 +482,59 @@ private func testMediaPlayerCore() throws {
         try expectEqual(NBMediaPlayerCore.rateToSpeedProgress(1.0), 100, "1.0x -> progress 100")
         try expectEqual(NBMediaPlayerCore.rateToSpeedProgress(0.25), 0, "0.25x -> progress 0")
         try expectEqual(NBMediaPlayerCore.rateToSpeedProgress(8.0), 200, "8.0x -> progress 200")
+
+        // Deterministic CryptoKit SHA-256 resumeKey
+        let rk1 = NBMediaPlayerCore.resumeKey(for: "mac:shared/movie.mkv")
+        let rk2 = NBMediaPlayerCore.resumeKey(for: "mac:shared/movie.mkv")
+        let rkOther = NBMediaPlayerCore.resumeKey(for: "mac:shared/other.mkv")
+        try expectEqual(rk1, rk2, "resumeKey must be deterministic across calls")
+        try expect(rk1 != rkOther, "distinct media sources produce distinct resumeKeys")
+        try expect(rk1.hasPrefix("nb.player.resume."), "resumeKey prefix")
+        let hexPart = String(rk1.dropFirst("nb.player.resume.".count))
+        try expectEqual(hexPart.count, 64, "SHA-256 resumeKey hex length")
+        try expect(HubApiClient.isValidSha256Hex(hexPart), "resumeKey suffix must be lowercase 64-hex")
+
+        // computeDelayStepUs across 0 from negative and positive delays
+        let step: Int64 = 50_000
+        try expectEqual(NBMediaPlayerCore.computeDelayStepUs(currentDelayUs: -50_000, deltaUs: step), 0, "-50ms + 50ms -> 0")
+        try expectEqual(NBMediaPlayerCore.computeDelayStepUs(currentDelayUs: 0, deltaUs: step), 50_000, "0 + 50ms -> 50ms")
+        try expectEqual(NBMediaPlayerCore.computeDelayStepUs(currentDelayUs: 50_000, deltaUs: -step), 0, "50ms - 50ms -> 0")
+        try expectEqual(NBMediaPlayerCore.computeDelayStepUs(currentDelayUs: 0, deltaUs: -step), -50_000, "0 - 50ms -> -50ms")
+        try expectEqual(NBMediaPlayerCore.computeDelayStepUs(currentDelayUs: -25_000, deltaUs: step), 0, "-25ms + 50ms snaps to 0")
+        try expectEqual(NBMediaPlayerCore.computeDelayStepUs(currentDelayUs: 25_000, deltaUs: -step), 0, "25ms - 50ms snaps to 0")
+        try expectEqual(NBMediaPlayerCore.computeDelayStepUs(currentDelayUs: 25_000, deltaUs: step), 50_000, "25ms + 50ms snaps to 50ms")
+        try expectEqual(NBMediaPlayerCore.computeDelayStepUs(currentDelayUs: -25_000, deltaUs: -step), -50_000, "-25ms - 50ms snaps to -50ms")
+        try expectEqual(NBMediaPlayerCore.computeDelayStepUs(currentDelayUs: 12_345, deltaUs: 0), 12_345, "zero delta no-op")
+        try expectEqual(
+            NBMediaPlayerCore.computeDelayStepUs(currentDelayUs: Int64.min, deltaUs: -1),
+            Int64.min,
+            "Int64.min with deltaUs=-1 saturates safely without trapping"
+        )
+        try expectEqual(
+            NBMediaPlayerCore.computeDelayStepUs(currentDelayUs: Int64.min, deltaUs: -50_000),
+            Int64.min,
+            "Int64.min with deltaUs=-50_000 saturates safely without trapping"
+        )
     }
 }
 
 private func testLaunchOverlayPolicyAndState() throws {
     try runTest("LaunchOverlayPolicy bounded duration, reduced motion, and smoke bypass") {
         let activePolicy = LaunchOverlayPolicy(
-            durationMs: 620,
+            durationMs: LaunchOverlayPolicy.defaultDurationMs,
             reduceMotion: false,
             isSmokeOrTestEnvironment: false
         )
         try expect(!activePolicy.shouldSkipAnimation, "normal launch should not skip animation")
-        try expectEqual(activePolicy.effectiveDurationMs, 620, "default effectiveDurationMs")
-        try expect(activePolicy.effectiveDurationMs <= LaunchOverlayPolicy.maxDurationMs, "effectiveDurationMs must stay <= 800ms")
+        try expectEqual(activePolicy.effectiveDurationMs, 1900, "default effectiveDurationMs")
+        try expect(activePolicy.effectiveDurationMs <= LaunchOverlayPolicy.maxDurationMs, "effectiveDurationMs must stay <= maxDurationMs")
 
         let clampedPolicy = LaunchOverlayPolicy(
-            durationMs: 2400,
+            durationMs: 4200,
             reduceMotion: false,
             isSmokeOrTestEnvironment: false
         )
-        try expectEqual(clampedPolicy.effectiveDurationMs, 800, "over-budget duration must clamp to 800ms")
+        try expectEqual(clampedPolicy.effectiveDurationMs, 2400, "over-budget duration must clamp to 2400ms")
 
         let zeroPolicy = LaunchOverlayPolicy(
             durationMs: 0,
@@ -521,7 +587,7 @@ private func testLaunchOverlayPolicyAndState() throws {
         try expect(!skippedState.blocksInteraction, "reduced motion never blocks interaction")
         try expect(skippedState.didSkip, "didSkip set on reduced motion")
         try expectEqual(skippedState.dismissReason, .reducedMotion, "dismissReason recorded as reducedMotion")
-        try expectEqual(skippedState.counterText, "100%", "skipped counter starts at 100%")
+        try expectEqual(skippedState.progress, 1.0, "skipped progress starts at 1.0")
 
         let policy = LaunchOverlayPolicy(durationMs: 600, reduceMotion: false, isSmokeOrTestEnvironment: false)
         var state = LaunchOverlayState(policy: policy)
@@ -529,11 +595,11 @@ private func testLaunchOverlayPolicyAndState() throws {
         try expect(state.isPresented, "animating overlay is presented")
         try expect(state.blocksInteraction, "animating overlay intercepts dismiss taps")
         try expect(!state.didSkip, "didSkip false")
-        try expectEqual(state.counterText, "0%", "starts at 0%")
+        try expectEqual(state.progress, 0.0, "starts at 0.0")
 
         state.advance(toElapsedMs: 300, policy: policy)
         try expectEqual(state.phase, .animating, "midpoint stays animating")
-        try expectEqual(state.counterText, "50%", "midpoint counter is 50%")
+        try expectEqual(state.progress, 0.5, "midpoint progress is 0.5")
 
         state.advance(toElapsedMs: 520, policy: policy)
         try expectEqual(state.phase, .dismissing, "late progress enters dismissing fade")
@@ -544,7 +610,7 @@ private func testLaunchOverlayPolicyAndState() throws {
         try expect(!state.isPresented, "completed overlay is removed")
         try expect(!state.blocksInteraction, "completed overlay does not block interaction")
         try expectEqual(state.dismissReason, .completed, "natural finish reason")
-        try expectEqual(state.counterText, "100%", "final counter is 100%")
+        try expectEqual(state.progress, 1.0, "final progress is 1.0")
 
         var clickDismissed = LaunchOverlayState(policy: policy)
         clickDismissed.advance(toElapsedMs: 150, policy: policy)

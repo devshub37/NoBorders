@@ -12,6 +12,7 @@ targets:
       - path: NoBorders
         excludes:
           - "Info.plist"
+          - "GoogleService-Info.plist"
     settings:
       base:
         INFOPLIST_FILE: NoBorders/Info.plist

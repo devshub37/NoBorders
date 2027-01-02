@@ -104,8 +104,11 @@ class PairingView:
                 padx=s(6),
                 pady=s(5),
                 cursor="hand2",
-                highlightthickness=0,
+                takefocus=True,
+                highlightthickness=1,
+                highlightcolor=THEME["brown"],
             )
+            b.bind("<Return>", lambda _e, btn=b: btn.invoke() or "break")
             b.pack(side="left", fill="x", expand=True)
             self.mode_buttons[m_key] = b
 
@@ -122,7 +125,7 @@ class PairingView:
         self.qr_label = tk.Label(qr_frame, bg=THEME["white"], text="Generating QR...")
         self.qr_label.pack()
 
-        url_card = tk.Frame(self.left_card, bg=THEME["ivory"], padx=s(10), pady=s(6))
+        url_card = tk.Frame(self.left_card, bg=THEME["ivory"], padx=s(10), pady=s(5))
         url_card.pack(fill="x", pady=(0, s(10)))
         self.qr_url_label = tk.Label(
             url_card,
@@ -135,10 +138,15 @@ class PairingView:
             anchor="w",
         )
         self.qr_url_label.pack(side="left", fill="x", expand=True)
-        styled_button(
+        self.copy_url_btn: Optional[tk.Button] = None
+        self.copy_url_btn = styled_button(
             url_card,
             text="Copy URL",
-            command=lambda: self.copy_to_clipboard(self.state["last_qr_text"], "Pairing URL copied", None),
+            command=lambda: self.copy_to_clipboard(
+                self.state["last_qr_text"],
+                "Pairing URL copied",
+                self.copy_url_btn,
+            ),
             bg=THEME["white"],
             fg=THEME["brown"],
             hover_bg=THEME["brown_soft"],
@@ -146,7 +154,8 @@ class PairingView:
             padx=8,
             pady=4,
             scale=self.scale,
-        ).pack(side="right", padx=(s(6), 0))
+        )
+        self.copy_url_btn.pack(side="right", padx=(s(6), 0))
 
         iface_row = tk.Frame(self.left_card, bg=THEME["white"])
         iface_row.pack(fill="x", pady=(0, s(12)))
@@ -231,6 +240,12 @@ class PairingView:
             scale=self.scale,
         )
         self.new_pin_btn.pack(side="left", padx=(s(8), 0))
+        self._bind_mousewheel_tree(self.left_card)
+
+    def _bind_mousewheel_tree(self, widget: tk.Misc) -> None:
+        widget.bind("<MouseWheel>", self._on_left_mousewheel, add="+")
+        for child in widget.winfo_children():
+            self._bind_mousewheel_tree(child)
 
     def _sync_left_scroll(self, _event: Any = None) -> None:
         s = self.s
@@ -247,12 +262,14 @@ class PairingView:
 
     def _on_left_mousewheel(self, event: Any) -> None:
         s = self.s
-        if self.left_scroll.winfo_ismapped():
+        try:
+            if not self.left_canvas.winfo_exists() or not self.left_scroll.winfo_ismapped():
+                return
             lo, hi = self.left_canvas.yview()
             delta = -1 if event.delta > 0 else 1
             if (lo <= 0.0 and delta < 0) or (hi >= 1.0 and delta > 0):
                 pad_base = self._rubber_state["base_pad"]
-                nudge = min(pad_base + s(5), pad_base + (5 if delta < 0 else -5))
+                nudge = min(pad_base + s(5), pad_base + (s(5) if delta < 0 else -s(5)))
                 if delta > 0:
                     self.left_card.configure(pady=(max(s(8), pad_base - s(5)), pad_base + s(5)))
                 else:
@@ -260,14 +277,19 @@ class PairingView:
                 if self._rubber_state["after"] is not None:
                     try:
                         self.root.after_cancel(self._rubber_state["after"])
-                    except Exception:
+                    except tk.TclError:
                         pass
-                self._rubber_state["after"] = self.root.after(
-                    95,
-                    lambda: self.left_card.winfo_exists() and self.left_card.configure(pady=pad_base),
-                )
+                try:
+                    self._rubber_state["after"] = self.root.after(
+                        95,
+                        lambda: self.left_card.winfo_exists() and self.left_card.configure(pady=pad_base),
+                    )
+                except tk.TclError:
+                    self._rubber_state["after"] = None
                 return
             self.left_canvas.yview_scroll(delta, "units")
+        except tk.TclError:
+            pass
 
     def _set_qr_mode(self, mode: str) -> None:
         self.state["qr_mode"] = mode
@@ -305,6 +327,7 @@ class PairingView:
             btn.configure(
                 bg=THEME["obsidian"] if active else THEME["linen"],
                 fg=THEME["white"] if active else THEME["ink"],
+                highlightbackground=THEME["obsidian"] if active else THEME["linen"],
             )
 
         lan_urls = select_qr_lan_urls(snap.get("lan_urls") or [])
@@ -321,10 +344,51 @@ class PairingView:
             self.iface_var.set("No Wi-Fi IP detected")
 
         port = snap.get("port") or 8765
+        pairing = snap.get("pairing") or {}
+        if mode == "relay" and not pairing.get("qr_relay_url"):
+            relay_configured = bool(snap.get("relay_url"))
+            empty_msg = (
+                "Connecting to Remote Relay…\nQR code appears once tunnel is online."
+                if relay_configured
+                else "Remote Relay not configured.\nOpen Settings → Remote Relay URL\nto pair across different Wi-Fi networks."
+            )
+            self.state["last_qr_text"] = ""
+            self.state["qr_photo"] = None
+            self.qr_label.configure(
+                image="",
+                text=empty_msg,
+                font=(self.font_family, 9),
+                fg=THEME["muted"],
+                bg=THEME["white"],
+                justify="center",
+                padx=self.s(12),
+                pady=self.s(28),
+                wraplength=max(160, self.qr_size - self.s(12)),
+            )
+            self.qr_url_label.configure(
+                text="Relay tunnel connecting…" if relay_configured else "Relay URL not configured"
+            )
+            if self.copy_url_btn is not None:
+                try:
+                    self.copy_url_btn.configure(state="disabled")
+                except tk.TclError:
+                    pass
+            try:
+                self.root.after_idle(self._sync_left_scroll)
+            except tk.TclError:
+                pass
+            return
+
+        if self.copy_url_btn is not None:
+            try:
+                self.copy_url_btn.configure(state="normal")
+            except tk.TclError:
+                pass
+
         target = build_qr_target_url(
             mode,
             selected_lan_url=selected_url,
-            pairing=snap.get("pairing") or {},
+            pairing=pairing,
             fallback_local_url=f"http://127.0.0.1:{port}",
         )
         self.qr_url_label.configure(text=target)
@@ -333,8 +397,11 @@ class PairingView:
             pil_img = build_qr_pil_image(target, self.qr_size)
             photo = ImageTk.PhotoImage(pil_img)
             self.state["qr_photo"] = photo
-            self.qr_label.configure(image=photo, text="")
-        self.root.after_idle(self._sync_left_scroll)
+            self.qr_label.configure(image=photo, text="", padx=0, pady=0)
+        try:
+            self.root.after_idle(self._sync_left_scroll)
+        except tk.TclError:
+            pass
 
 
 class ClipboardView:
@@ -407,6 +474,7 @@ class ClipboardView:
             wrap="word",
         )
         self.entry.pack(fill="x", pady=(0, s(8)))
+        self.entry.bind("<Control-Return>", self._on_ctrl_enter)
 
         clip_btn_row = tk.Frame(self.card, bg=THEME["white"])
         clip_btn_row.pack(fill="x", pady=(0, s(8)))
@@ -493,6 +561,18 @@ class ClipboardView:
         )
         self.hist_list.pack(fill="both", expand=True)
         self.hist_list.bind("<<ListboxSelect>>", self._on_hist_select)
+        self.hist_list.bind("<Return>", self._on_hist_select)
+
+    def focus_compose(self) -> None:
+        try:
+            if self.entry.winfo_exists():
+                self.entry.focus_set()
+        except tk.TclError:
+            pass
+
+    def _on_ctrl_enter(self, _event: Any = None) -> str:
+        self._send_clipboard_text()
+        return "break"
 
     def _send_text_value(self, text: str, btn: Optional[tk.Button] = None) -> None:
         if not text:

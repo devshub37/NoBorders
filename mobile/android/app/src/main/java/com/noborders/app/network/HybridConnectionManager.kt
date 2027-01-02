@@ -199,6 +199,10 @@ class HybridConnectionManager private constructor(private val context: Context) 
 
     fun getDeviceName(): String = pairingClient.getDeviceName()
     fun setDeviceName(name: String) = pairingClient.setDeviceName(name)
+    fun isAutoClipboardSyncEnabled(): Boolean = pairingClient.isAutoClipboardSyncEnabled()
+    fun setAutoClipboardSyncEnabled(enabled: Boolean) {
+        pairingClient.setAutoClipboardSyncEnabled(enabled)
+    }
     fun getRecentOptions(): List<String> = pairingClient.getRecentOptions()
     fun recordRecentOption(label: String) = pairingClient.recordRecentOption(label)
     fun shouldPromptInitialPermissions(): Boolean = pairingClient.shouldPromptInitialPermissions()
@@ -223,7 +227,10 @@ class HybridConnectionManager private constructor(private val context: Context) 
     fun switchHost(macId: String) = wsTransport.switchHost(macId)
     fun unpair(macId: String? = null) = wsTransport.unpair(macId)
     fun start() = wsTransport.start()
-    fun stop() = wsTransport.stop()
+    fun stop() {
+        wsTransport.stop()
+        streamTransfer.shutdown()
+    }
 
     suspend fun callMac(method: String, params: JSONObject = JSONObject()): JSONObject =
         wsTransport.callMac(method, params)
@@ -431,8 +438,8 @@ class HybridConnectionManager private constructor(private val context: Context) 
         onProgress: (Int, Int, String) -> Unit = { _, _, _ -> }
     ): Result<Int> = streamTransfer.uploadFolderToMac(treeUri, targetMacDir, onProgress)
 
-    fun pushClipboard(text: String) = wsTransport.pushClipboard(text)
-    fun pushClipboardIfNew(text: String) = wsTransport.pushClipboardIfNew(text)
+    fun pushClipboard(text: String): Boolean = wsTransport.pushClipboard(text)
+    fun pushClipboardIfNew(text: String): Boolean = wsTransport.pushClipboardIfNew(text)
     suspend fun pushClipboardImageUri(uri: Uri): Result<Unit> = wsTransport.pushClipboardImageUri(uri)
     fun decodeClipboardBitmap(imageB64: String): Bitmap? = wsTransport.decodeClipboardBitmap(imageB64)
     suspend fun saveClipboardImageToPhone(item: ClipboardItem): Result<File> =

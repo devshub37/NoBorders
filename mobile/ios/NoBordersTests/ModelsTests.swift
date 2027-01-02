@@ -162,4 +162,207 @@ final class ModelsTests: XCTestCase {
         XCTAssertFalse(mediaUrl.absoluteString.contains("&token="))
         XCTAssertFalse(mediaUrl.absoluteString.contains("?token="))
     }
+
+    func testHubDiagnosticsRedactorMasksSensitiveKeysRecursively() throws {
+        let input: [String: Any] = [
+            "mac_name": "Studio Mac",
+            "transport_mode": "lan",
+            "auth_token": "tok-123",
+            "pin": "654321",
+            "nested": [
+                "shared_key_b64": "YWJj",
+                "client_secret": "s3cr3t",
+                "ecdh_priv": "priv-key",
+                "port": 8766
+            ],
+            "peers": [
+                ["peer_id": "p1", "access_token": "secret-tok", "readonly": true]
+            ]
+        ]
+
+        let redacted = try XCTUnwrap(HubDiagnosticsRedactor.redact(input) as? [String: Any])
+        XCTAssertEqual(redacted["mac_name"] as? String, "Studio Mac")
+        XCTAssertEqual(redacted["transport_mode"] as? String, "lan")
+        XCTAssertEqual(redacted["auth_token"] as? String, "<redacted>")
+        XCTAssertEqual(redacted["pin"] as? String, "<redacted>")
+
+        let nested = try XCTUnwrap(redacted["nested"] as? [String: Any])
+        XCTAssertEqual(nested["shared_key_b64"] as? String, "<redacted>")
+        XCTAssertEqual(nested["client_secret"] as? String, "<redacted>")
+        XCTAssertEqual(nested["ecdh_priv"] as? String, "<redacted>")
+        XCTAssertEqual(nested["port"] as? Int, 8766)
+
+        let peers = try XCTUnwrap(redacted["peers"] as? [[String: Any]])
+        XCTAssertEqual(peers.first?["peer_id"] as? String, "p1")
+        XCTAssertEqual(peers.first?["access_token"] as? String, "<redacted>")
+        XCTAssertEqual(peers.first?["readonly"] as? Bool, true)
+    }
+
+    func testReconcileActiveMacIdAfterDuplicateMerge() {
+        let oldHost = SavedHost(
+            macId: "old-id",
+            macName: "Mac",
+            authToken: "tok-a",
+            sharedKeyData: Data([1]),
+            tlsCertSha256: "AA:BB:CC",
+            lanUrls: ["http://10.0.0.2:8765"],
+            relayUrl: "",
+            readonly: true
+        )
+        let newHost = SavedHost(
+            macId: "new-id",
+            macName: "Mac Studio",
+            authToken: "tok-b",
+            sharedKeyData: Data([2]),
+            tlsCertSha256: "aabbcc",
+            lanUrls: ["https://10.0.0.2:8766"],
+            relayUrl: "",
+            readonly: false
+        )
+        let merged = PairingClient.mergeDuplicateHosts([oldHost, newHost])
+        XCTAssertEqual(merged.count, 1)
+        XCTAssertEqual(merged[0].macId, "new-id")
+        XCTAssertTrue(merged[0].readonly)
+
+        let reconciled = PairingClient.reconcileActiveMacId(
+            currentActiveId: "old-id",
+            previousHosts: [oldHost, newHost],
+            mergedHosts: merged
+        )
+        XCTAssertEqual(reconciled, "new-id")
+
+        let legacyFallback = PairingClient.reconcileActiveMacId(
+            currentActiveId: "gone-id",
+            previousHosts: [],
+            mergedHosts: merged,
+            fallbackTlsSha256: "AA:BB:CC"
+        )
+        XCTAssertEqual(legacyFallback, "new-id")
+        XCTAssertNil(PairingClient.reconcileActiveMacId(currentActiveId: "x", previousHosts: [], mergedHosts: []))
+    }
+
+    func testDeterministicSha256ResumeKey() throws {
+        let url1 = try XCTUnwrap(URL(string: "https://192.168.1.5:8766/api/mac/fs/download?path=movies%2Fa.mp4&media_token=tok1"))
+        let url2 = try XCTUnwrap(URL(string: "https://192.168.1.5:8766/api/mac/fs/download?path=movies%2Fa.mp4&media_token=tok2"))
+        let e1 = NBiOSMediaEntry(url: url1, title: "a.mp4", fileExtension: "mp4", isAudio: false, tlsCertSha256: "aa", vpath: "movies/a.mp4")
+        let e2 = NBiOSMediaEntry(url: url2, title: "a.mp4", fileExtension: "mp4", isAudio: false, tlsCertSha256: "aa", vpath: "movies/a.mp4")
+        let e3 = NBiOSMediaEntry(url: url2, title: "b.mp4", fileExtension: "mp4", isAudio: false, tlsCertSha256: "aa", vpath: "movies/b.mp4")
+
+        let k1 = NBiOSMediaCore.resumeKey(for: e1)
+        let k2 = NBiOSMediaCore.resumeKey(for: e2)
+        let k3 = NBiOSMediaCore.resumeKey(for: e3)
+
+        XCTAssertEqual(k1, k2)
+        XCTAssertNotEqual(k1, k3)
+        XCTAssertTrue(k1.hasPrefix("nb.ios.resume."))
+        XCTAssertEqual(k1.count, "nb.ios.resume.".count + 64)
+    }
+
+    func testExternalURLValidatorAndRemoteFileEntryAndLimits() {
+        XCTAssertNotNil(ExternalURLValidator.safeHttpsURL(from: "https://github.com/devshub37/NoBorders/releases"))
+        XCTAssertNil(ExternalURLValidator.safeHttpsURL(from: "http://example.com/notes"))
+        XCTAssertNil(ExternalURLValidator.safeHttpsURL(from: "javascript:alert(1)"))
+        XCTAssertNil(ExternalURLValidator.safeHttpsURL(from: "file:///etc/passwd"))
+        XCTAssertNil(ExternalURLValidator.safeHttpsURL(from: "https://"))
+        XCTAssertNil(ExternalURLValidator.safeHttpsURL(from: "   "))
+        XCTAssertNil(ExternalURLValidator.safeHttpsURL(from: nil))
+
+        XCTAssertEqual(NoBordersLimits.maxClipboardTextChars, 2_000_000)
+        XCTAssertEqual(NoBordersLimits.maxClipboardImageBytes, 1_500_000)
+        XCTAssertEqual(NoBordersLimits.maxReadTextBytes, 5 * 1024 * 1024)
+
+        let entry = RemoteFileEntry(dict: [
+            "name": "photo.png",
+            "path": "home/photo.png",
+            "is_dir": false,
+            "size": 4096,
+            "mime": "image/png",
+            "has_thumb": true,
+            "editable": false,
+            "readonly": true,
+            "is_root": false
+        ])
+        XCTAssertEqual(entry?.id, "home/photo.png")
+        XCTAssertEqual(entry?.size, 4096)
+        XCTAssertEqual(entry?.hasThumb, true)
+        XCTAssertNil(RemoteFileEntry(dict: [:]))
+    }
+
+    func testResolvedTlsShaForAuthMetadataIgnoresRelayAndDoesNotOverwriteExistingPin() {
+        XCTAssertNil(
+            PairingClient.resolvedTlsShaForAuthMetadata(
+                existing: nil,
+                incoming: "AA:BB:CC",
+                transportMode: "relay"
+            )
+        )
+        XCTAssertNil(
+            PairingClient.resolvedTlsShaForAuthMetadata(
+                existing: "aa:bb:cc",
+                incoming: "dd:ee:ff",
+                transportMode: "lan"
+            )
+        )
+        XCTAssertEqual(
+            PairingClient.resolvedTlsShaForAuthMetadata(
+                existing: nil,
+                incoming: "AA:BB:CC",
+                transportMode: "lan"
+            ),
+            "aabbcc"
+        )
+        XCTAssertNil(
+            PairingClient.resolvedTlsShaForAuthMetadata(
+                existing: "   ",
+                incoming: "   ",
+                transportMode: "lan"
+            )
+        )
+    }
+
+    func testUploadViaRpcResumableRejectsShortReadBeforeMove() async throws {
+        var calledMethods: [String] = []
+        do {
+            try await StreamTransfer.uploadViaRpcResumable(
+                totalSize: 100,
+                destDirVpath: "home/docs",
+                fileName: "sample.bin",
+                callMac: { method, _ in
+                    calledMethods.append(method)
+                    if method == "fs.stat" {
+                        throw NSError(domain: "NoBorders", code: 404, userInfo: nil)
+                    }
+                    return [:]
+                },
+                readChunk: { offset, _ in
+                    offset == 0 ? Data([1, 2, 3]) : Data()
+                }
+            )
+            XCTFail("Expected short read to throw before fs.move")
+        } catch {
+            XCTAssertFalse(calledMethods.contains("fs.move"))
+            XCTAssertTrue(calledMethods.contains("fs.write_chunk"))
+        }
+
+        var okMethods: [String] = []
+        try await StreamTransfer.uploadViaRpcResumable(
+            totalSize: 4,
+            destDirVpath: "home/docs",
+            fileName: "ok.bin",
+            callMac: { method, _ in
+                okMethods.append(method)
+                if method == "fs.stat" {
+                    throw NSError(domain: "NoBorders", code: 404, userInfo: nil)
+                }
+                return [:]
+            },
+            readChunk: { offset, len in
+                let payload = Data([10, 20, 30, 40])
+                let start = Int(offset)
+                let end = min(start + len, payload.count)
+                return payload.subdata(in: start..<end)
+            }
+        )
+        XCTAssertEqual(okMethods.last, "fs.move")
+    }
 }

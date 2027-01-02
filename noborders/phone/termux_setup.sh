@@ -9,7 +9,7 @@ pkg install -y python libjpeg-turbo zlib openssl termux-api
 termux-setup-storage || true
 
 python3 -m pip install --upgrade pip
-python3 -m pip install aiohttp cryptography pillow
+python3 -m pip install aiohttp cryptography pillow qrcode
 
 echo ""
 echo "Setup complete! Copy the 'noborders' folder or install this package, then run:"

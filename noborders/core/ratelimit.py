@@ -54,8 +54,9 @@ class SlidingWindowRateLimiter:
             dq.popleft()
 
     def _evict_if_needed(self, cutoff: float) -> None:
-        if len(self._buckets) < self.max_keys:
-            return
+        # Prune only expired / empty buckets. Never evict active non-expired keys
+        # to make room for new flood keys; when still at capacity, new keys are
+        # rejected by allow() instead.
         stale_keys = [
             k
             for k, dq in self._buckets.items()
@@ -63,8 +64,6 @@ class SlidingWindowRateLimiter:
         ]
         for k in stale_keys:
             del self._buckets[k]
-        while len(self._buckets) >= self.max_keys:
-            self._buckets.popitem(last=False)
 
     def allow(self, key: str, *, now: Optional[float] = None) -> tuple[bool, int]:
         """Record a request for `key` if allowed.
@@ -103,6 +102,10 @@ class SlidingWindowRateLimiter:
 
             if dq is None:
                 self._evict_if_needed(cutoff)
+                if len(self._buckets) >= self.max_keys:
+                    # At capacity with only active keys; refuse new flood keys
+                    # instead of evicting legitimate active entries.
+                    return False, max(1, math.ceil(self.window_seconds))
                 dq = deque()
                 self._buckets[norm_key] = dq
             dq.append(current)

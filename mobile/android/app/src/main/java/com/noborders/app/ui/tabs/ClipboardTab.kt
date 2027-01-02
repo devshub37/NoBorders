@@ -54,6 +54,10 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -129,14 +133,22 @@ fun ClipboardTab(
                 NbPulseButton(
                     text = "Send",
                     confirmedText = "Sent",
+                    enabled = connState.connected && draft.isNotBlank(),
                     containerColor = NbBrown,
                     contentColor = NbWhite,
                     shape = RoundedCornerShape(9.dp)
                 ) {
                     if (draft.isNotBlank()) {
-                        manager.pushClipboard(draft)
-                        draft = ""
-                        Toast.makeText(ctx, "Sent to device", Toast.LENGTH_SHORT).show()
+                        val ok = manager.pushClipboard(draft)
+                        if (ok) {
+                            draft = ""
+                            Toast.makeText(ctx, "Sent to device", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(ctx, "Unable to send — check connection or length", Toast.LENGTH_SHORT).show()
+                        }
+                        ok
+                    } else {
+                        false
                     }
                 }
             }
@@ -251,6 +263,10 @@ fun ClipboardTab(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .scale(cardScale)
+                                .semantics {
+                                    role = Role.Button
+                                    contentDescription = "Copy clipboard item: ${item.text.take(80)}"
+                                }
                                 .clickable {
                                     val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                     cm.setPrimaryClip(ClipData.newPlainText("NoBorders", item.text))

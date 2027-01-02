@@ -61,6 +61,9 @@ internal fun VlcPlayerGestureLayer(
     val currentIsAudioMode by rememberUpdatedState(isAudioMode)
     val currentIsSeekable by rememberUpdatedState(isSeekable)
     val currentDurationMs by rememberUpdatedState(durationMs)
+    val currentSafetyMarginPx by rememberUpdatedState(safetyMarginPx)
+    val currentXdpi by rememberUpdatedState(xdpi)
+    val currentYRangePx by rememberUpdatedState(yRangePx)
 
     val latestOnToggleControls by rememberUpdatedState(onToggleControls)
     val latestOnHideControls by rememberUpdatedState(onHideControls)
@@ -85,8 +88,8 @@ internal fun VlcPlayerGestureLayer(
                     val downY = down.position.y
                     val w = size.width.toFloat().coerceAtLeast(1f)
                     val h = size.height.toFloat().coerceAtLeast(1f)
-                    val inSafeBounds = downX in safetyMarginPx..(w - safetyMarginPx) &&
-                        downY in safetyMarginPx..(h - safetyMarginPx)
+                    val inSafeBounds = downX in currentSafetyMarginPx..(w - currentSafetyMarginPx) &&
+                        downY in currentSafetyMarginPx..(h - currentSafetyMarginPx)
 
                     var gestureMode = VlcGestureMode.NONE
                     var lastX = downX
@@ -199,16 +202,16 @@ internal fun VlcPlayerGestureLayer(
 
                         when (gestureMode) {
                             VlcGestureMode.BRIGHTNESS -> {
-                                latestOnAdjustBrightness(delta.y, yRangePx)
+                                latestOnAdjustBrightness(delta.y, currentYRangePx)
                                 p.consume()
                             }
                             VlcGestureMode.VOLUME -> {
-                                latestOnAdjustVolume(delta.y, yRangePx)
+                                latestOnAdjustVolume(delta.y, currentYRangePx)
                                 p.consume()
                             }
                             VlcGestureMode.SEEK -> {
-                                val gestureSizeCm = totalDx / xdpi * 2.54f
-                                val vCoef = (((abs(downY - lastY) / xdpi) + 0.5f) * 2f).toInt().coerceAtLeast(1)
+                                val gestureSizeCm = totalDx / currentXdpi * 2.54f
+                                val vCoef = (((abs(downY - lastY) / currentXdpi) + 0.5f) * 2f).toInt().coerceAtLeast(1)
                                 pendingSeekJumpMs = VlcPlayerCore.computeSwipeSeekJumpMs(
                                     gestureSizeCm = gestureSizeCm,
                                     verticalCoef = vCoef,

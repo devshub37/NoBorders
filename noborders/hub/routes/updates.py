@@ -94,7 +94,12 @@ def register_updates_routes(app: web.Application, hub: "MacHubServer") -> None:
                 {"error": "forbidden", "message": "Only the local host device can download app updates"},
                 status=403,
             )
-        body = await request.json() if request.can_read_body else {}
+        try:
+            body = await request.json() if request.can_read_body else {}
+        except Exception:
+            return web.json_response({"error": "invalid_json", "message": "Invalid JSON body"}, status=400)
+        if not isinstance(body, dict):
+            return web.json_response({"error": "invalid_json", "message": "JSON object required"}, status=400)
         url = str(body.get("url") or "").strip()
         filename = Path(str(body.get("filename") or "update.bin")).name
         expected_sha = str(body.get("sha256") or "").strip().lower()
@@ -138,9 +143,12 @@ def register_updates_routes(app: web.Application, hub: "MacHubServer") -> None:
             return web.json_response({"error": "forbidden"}, status=403)
         from ..server import WEB_STATIC_DIR
 
-        body = await request.json() if request.can_read_body else {}
+        try:
+            body = await request.json() if request.can_read_body else {}
+        except Exception:
+            return web.json_response({"error": "invalid_json", "message": "Invalid JSON body"}, status=400)
         if not isinstance(body, dict):
-            body = {}
+            return web.json_response({"error": "invalid_json", "message": "JSON object required"}, status=400)
         manifest_url = hub.config.web_ota_manifest_url or os.environ.get("NOBORDERS_WEB_OTA_MANIFEST_URL") or None
         try:
             check = await check_web_bundle_update(
@@ -161,7 +169,7 @@ def register_updates_routes(app: web.Application, hub: "MacHubServer") -> None:
                 )
                 check = {**check, "update_available": False, "updated": True, "active": res["active"]}
                 hub._web_ota_last_check = check
-                await hub._broadcast_browser_event("web_ota.updated", {"active": res["active"]})
+                await hub._broadcast_browser_event("web_ota.updated", {"active": res["active"]}, admin_only=True)
             except Exception as exc:
                 return web.json_response({"error": "web_ota_apply_failed", "message": str(exc)}, status=400)
         return web.json_response(check)
@@ -186,7 +194,7 @@ def register_updates_routes(app: web.Application, hub: "MacHubServer") -> None:
             return web.json_response({"error": "web_ota_apply_failed", "message": str(exc)}, status=400)
         if hub._web_ota_last_check is not None:
             hub._web_ota_last_check = {**hub._web_ota_last_check, "update_available": False, "active": res["active"]}
-        await hub._broadcast_browser_event("web_ota.updated", {"active": res["active"]})
+        await hub._broadcast_browser_event("web_ota.updated", {"active": res["active"]}, admin_only=True)
         return web.json_response(res)
 
     async def handle_web_ota_reset(request: web.Request) -> web.Response:
@@ -200,7 +208,7 @@ def register_updates_routes(app: web.Application, hub: "MacHubServer") -> None:
 
         res = reset_web_bundle_to_bundled(hub.config.state_dir, WEB_STATIC_DIR)
         hub._web_ota_last_check = None
-        await hub._broadcast_browser_event("web_ota.updated", {"active": res["active"]})
+        await hub._broadcast_browser_event("web_ota.updated", {"active": res["active"]}, admin_only=True)
         return web.json_response(res)
 
     app.router.add_get("/api/health", handle_health)

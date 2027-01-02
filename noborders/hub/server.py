@@ -21,7 +21,7 @@ from typing import Any, Callable, Optional
 
 from aiohttp import web, web_fileresponse
 
-from ..core.config import MacConfig
+from ..core.config import MacConfig, RootSpec
 from ..core.crypto import (
     cert_sha256_fingerprint,
     derive_session_key,
@@ -138,6 +138,9 @@ class MacHubServer:
         # Preserve direct attribute references for callers and test seams
         self.connected_peers = self._peer_manager.connected_peers
         self._relay_sessions = self._peer_manager.relay_sessions
+        self._relay_auth_tasks: dict[str, asyncio.Task[None]] = {}
+        self._bg_tasks: set[asyncio.Task[Any]] = set()
+        self._logging_closed = False
         self._mounted_finder_paths = self._mount_manager.mounted_finder_paths
         self._finder_opened_once = self._mount_manager.finder_opened_once
         self._finder_unmount_tasks = self._mount_manager.finder_unmount_tasks
@@ -145,7 +148,7 @@ class MacHubServer:
         self._finder_mount_lock = self._mount_manager.finder_mount_lock
         self._pending_streams = self._transfer_manager.pending_streams
 
-        self._browser_clients: set[web.WebSocketResponse] = set()
+        self._browser_clients: dict[web.WebSocketResponse, dict[str, Any]] = {}
         self._active_challenge = self.pair_store.create_pairing_challenge(ttl_seconds=600)
         self._mkv_hls_cache = MkvHlsCache(max_entries=16)
         self.tls_cert_sha256: Optional[str] = None
@@ -213,7 +216,7 @@ class MacHubServer:
                     manifest_url=manifest_url,
                 )
                 self._web_ota_last_check = {**check, "update_available": False, "active": res["active"]}
-                await self._broadcast_browser_event("web_ota.updated", {"active": res["active"]})
+                await self._broadcast_browser_event("web_ota.updated", {"active": res["active"]}, admin_only=True)
                 logger.info("Applied Web OTA bundle version=%s", res["active"].get("version"))
         except asyncio.CancelledError:
             raise
@@ -239,9 +242,27 @@ class MacHubServer:
             return
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(raw, dict) and "allow_permanent_delete" in raw:
-                if not self.config.allow_permanent_delete:
-                    self.config.allow_permanent_delete = bool(raw["allow_permanent_delete"])
+            if isinstance(raw, dict):
+                if "allow_permanent_delete" in raw:
+                    if not self.config.allow_permanent_delete:
+                        self.config.allow_permanent_delete = bool(raw["allow_permanent_delete"])
+                roots_raw = raw.get("roots")
+                if isinstance(roots_raw, list):
+                    restored: list[RootSpec] = []
+                    for entry in roots_raw:
+                        if not isinstance(entry, dict):
+                            continue
+                        rid = str(entry.get("id") or "").strip()
+                        name = str(entry.get("name") or rid or "Folder").strip()
+                        p = entry.get("path")
+                        if not rid or not p:
+                            continue
+                        target = Path(p).expanduser()
+                        if target.exists() and target.is_dir():
+                            restored.append(RootSpec(id=rid, name=name, path=target.resolve()))
+                    if restored:
+                        self.config.roots = restored
+                        self.storage.set_roots(self.config.roots)
         except Exception as exc:
             logger.warning("Failed to load hub_settings.json: %s", exc)
 
@@ -250,7 +271,12 @@ class MacHubServer:
         tmp_path = path.with_name(f".{path.name}.tmp.{os.getpid()}.{secrets.token_hex(4)}")
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            payload = {"allow_permanent_delete": bool(self.config.allow_permanent_delete)}
+            payload = {
+                "allow_permanent_delete": bool(self.config.allow_permanent_delete),
+                "roots": [
+                    {"id": r.id, "name": r.name, "path": str(r.path)} for r in self.config.roots
+                ],
+            }
             tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
             os.chmod(tmp_path, 0o600)
             os.replace(tmp_path, path)
@@ -349,6 +375,23 @@ class MacHubServer:
         if self._should_auto_check_web_ota():
             self._web_ota_bg_task = asyncio.create_task(self._auto_check_web_ota())
 
+    def _spawn_bg_task(self, coro: Any) -> asyncio.Task[Any]:
+        task = asyncio.create_task(coro)
+        self._bg_tasks.add(task)
+
+        def _done(t: asyncio.Task[Any]) -> None:
+            self._bg_tasks.discard(t)
+            if not t.cancelled():
+                try:
+                    exc = t.exception()
+                    if exc is not None:
+                        logger.debug("Hub background task error: %s", exc)
+                except Exception:
+                    pass
+
+        task.add_done_callback(_done)
+        return task
+
     async def stop(self) -> None:
         if self._web_ota_bg_task is not None:
             self._web_ota_bg_task.cancel()
@@ -357,6 +400,20 @@ class MacHubServer:
             except (asyncio.CancelledError, Exception):
                 pass
             self._web_ota_bg_task = None
+        auth_tasks = list(self._relay_auth_tasks.values())
+        self._relay_auth_tasks.clear()
+        for task in auth_tasks:
+            if not task.done():
+                task.cancel()
+        if auth_tasks:
+            await asyncio.gather(*auth_tasks, return_exceptions=True)
+        bg_tasks = list(self._bg_tasks)
+        self._bg_tasks.clear()
+        for task in bg_tasks:
+            if not task.done():
+                task.cancel()
+        if bg_tasks:
+            await asyncio.gather(*bg_tasks, return_exceptions=True)
         if self.relay_client is not None:
             await self.relay_client.stop()
         if self._udp_discovery is not None:
@@ -368,9 +425,7 @@ class MacHubServer:
             await bws.close()
         self._browser_clients.clear()
 
-        for task in list(self._finder_unmount_tasks.values()):
-            task.cancel()
-        self._finder_unmount_tasks.clear()
+        await self._mount_manager.stop()
         for pid in list(self._mounted_finder_paths.keys()):
             await self.unmount_peer_from_finder(pid)
 
@@ -386,7 +441,9 @@ class MacHubServer:
             await self._tls_runner.cleanup()
         if self._runner is not None:
             await self._runner.cleanup()
-        close_logging("hub")
+        if not self._logging_closed:
+            self._logging_closed = True
+            close_logging("hub", state_dir=self.config.state_dir)
 
     @staticmethod
     def _site_port(site: web.TCPSite, fallback: int) -> int:
@@ -1038,15 +1095,30 @@ class MacHubServer:
             dev_info = raw_dev_info if isinstance(raw_dev_info, dict) else {}
             static_key = peer_obj.shared_key()
             e2ee_requested = auth_msg.get("e2ee", True) is True
+            is_via_relay = bool(
+                self._internal_relay_secret
+                and hmac.compare_digest(
+                    request.headers.get("X-NoBorders-Via-Relay", ""),
+                    self._internal_relay_secret,
+                )
+            )
 
             if static_key is not None:
                 if not e2ee_requested:
                     await ws.send_str(json.dumps({"type": "peer_auth_error", "error": "e2ee_required"}))
                     await ws.close(code=4003, message=b"E2EE required")
                     return ws
+                if is_via_relay:
+                    eph_pub_b64 = auth_msg.get("ephemeral_pub_b64")
+                    if not isinstance(eph_pub_b64, str) or not eph_pub_b64.strip():
+                        await ws.send_str(json.dumps({"type": "peer_auth_error", "error": "e2ee_v2_required"}))
+                        await ws.close(code=4003, message=b"E2EE v2 required")
+                        return ws
             else:
-                is_web_bridge = peer_obj.client_type == "web" or dev_info.get("browser_bridge") is True
-                if request.secure or not is_web_bridge:
+                stored_ct = (peer_obj.client_type or "").strip().lower()
+                claimed_ct = str(dev_info.get("client_type") or "").strip().lower()
+                is_web_bridge = stored_ct == "web" and claimed_ct in {"", "web"}
+                if is_via_relay or request.secure or not is_web_bridge:
                     await ws.send_str(json.dumps({"type": "peer_auth_error", "error": "e2ee_required"}))
                     await ws.close(code=4003, message=b"E2EE required")
                     return ws
@@ -1057,6 +1129,11 @@ class MacHubServer:
                 logger.warning("E2EE key negotiation failed for peer=%s: %s", peer_obj.peer_id, exc)
                 await ws.send_str(json.dumps({"type": "peer_auth_error", "error": "invalid_ephemeral_key"}))
                 await ws.close(code=4003, message=b"Invalid ephemeral key")
+                return ws
+
+            if is_via_relay and ack_payload.get("e2ee_v") != 2:
+                await ws.send_str(json.dumps({"type": "peer_auth_error", "error": "e2ee_v2_required"}))
+                await ws.close(code=4003, message=b"E2EE v2 required")
                 return ws
 
             async def _close_ws() -> None:
@@ -1073,10 +1150,11 @@ class MacHubServer:
                 device_fingerprint=dev_info.get("device_fingerprint"),
                 ip=request.remote,
             )
+            peer_obj = self.pair_store.get_peer(peer_obj.peer_id) or peer_obj
             await self._activate_peer_connection(
                 peer_obj,
                 rpc,
-                transport="lan",
+                transport="relay" if is_via_relay else "lan",
                 device_info=dev_info,
                 close_fn=_close_ws,
                 ack_payload=ack_payload,
@@ -1112,55 +1190,103 @@ class MacHubServer:
     async def handle_ws_client(self, request: web.Request) -> web.WebSocketResponse:
         ws = web.WebSocketResponse(max_msg_size=4 * 1024 * 1024, heartbeat=25.0)
         await ws.prepare(request)
-        self._browser_clients.add(ws)
+        principal = request.get(PRINCIPAL_KEY) or {}
+        self._browser_clients[ws] = principal
         try:
             latest = self.clipboard.latest()
-            await ws.send_str(
-                json.dumps(
+            init_data: dict[str, Any] = {
+                "clipboard": {
+                    "auto_sync": self.clipboard.auto_sync,
+                    "latest": latest.to_dict() if latest else None,
+                    "history": self.clipboard.list_history()[:15],
+                },
+                "relay_connected": bool(self.relay_client and self.relay_client.connected),
+            }
+            if principal.get("role") == "mac_admin":
+                init_data.update(
                     {
-                        "event": "init",
-                        "data": {
-                            "peers": self._peers_payload(),
-                            "clipboard": {
-                                "auto_sync": self.clipboard.auto_sync,
-                                "latest": latest.to_dict() if latest else None,
-                                "history": self.clipboard.list_history()[:15],
-                            },
-                            "relay_connected": bool(self.relay_client and self.relay_client.connected),
-                            "auto_mount_finder": self.config.auto_mount_finder,
-                            "allow_permanent_delete": bool(self.config.allow_permanent_delete),
-                            "roots": self.storage.list_roots_entries(),
-                            "default_access_policy": dict(self.pair_store.default_access_policy),
-                        },
+                        "peers": self._peers_payload(),
+                        "auto_mount_finder": self.config.auto_mount_finder,
+                        "allow_permanent_delete": bool(self.config.allow_permanent_delete),
+                        "roots": self.storage.list_roots_entries(),
+                        "default_access_policy": dict(self.pair_store.default_access_policy),
                     }
                 )
-            )
+            else:
+                pid = str(principal.get("id") or "")
+                init_data.update(
+                    {
+                        "peers": [p for p in self._peers_payload() if p.get("peer_id") == pid],
+                        "roots": self._scoped_storage_for_peer(pid).list_roots_entries(),
+                    }
+                )
+            await ws.send_str(json.dumps({"event": "init", "data": init_data}))
             async for msg in ws:
                 if msg.type in (web.WSMsgType.CLOSE, web.WSMsgType.ERROR):
                     break
         finally:
-            self._browser_clients.discard(ws)
+            self._browser_clients.pop(ws, None)
         return ws
 
-    async def _broadcast_browser_event(self, event: str, data: dict[str, Any]) -> None:
+    async def _broadcast_browser_event(
+        self,
+        event: str,
+        data: dict[str, Any],
+        *,
+        admin_only: bool = False,
+        peer_id: Optional[str] = None,
+    ) -> None:
         if not self._browser_clients:
             return
-        payload = json.dumps({"event": event, "data": data})
+        base_payload = json.dumps({"event": event, "data": data})
         dead: list[web.WebSocketResponse] = []
-        for ws in list(self._browser_clients):
+        for ws, principal in list(self._browser_clients.items()):
             if ws.closed:
                 dead.append(ws)
                 continue
+            role = principal.get("role")
+            pid = str(principal.get("id") or "")
+            if admin_only and role != "mac_admin":
+                continue
+            if peer_id is not None and role != "mac_admin" and pid != peer_id:
+                continue
+            payload = base_payload
+            if event == "peers.changed" and role != "mac_admin":
+                # Peer clients only ever see their own session; never omit entirely.
+                scoped = {"peers": [p for p in data.get("peers", []) if p.get("peer_id") == pid]}
+                payload = json.dumps({"event": event, "data": scoped})
             try:
                 await ws.send_str(payload)
             except Exception:
                 dead.append(ws)
         for ws in dead:
-            self._browser_clients.discard(ws)
+            self._browser_clients.pop(ws, None)
 
     async def _on_relay_peer_open(self, session_id: str, transport: RelayTunnelTransport) -> None:
+        # Cap total active relay sessions so one peer cannot exhaust the tunnel.
+        if len(self._relay_sessions) >= 256:
+            await transport.close()
+            return
         rpc = RpcPeer(transport.send_text, e2ee_key=None, peer_id="")
         self._relay_sessions[session_id] = (transport, rpc, None)
+
+        async def _auth_timeout() -> None:
+            try:
+                await asyncio.sleep(15.0)
+            except asyncio.CancelledError:
+                return
+            entry = self._relay_sessions.get(session_id)
+            if entry is None:
+                return
+            _, _, active_peer_id = entry
+            if active_peer_id is None:
+                logger.warning("Relay session %s did not authenticate in time; closing", session_id)
+                await transport.close()
+                self._relay_sessions.pop(session_id, None)
+
+        task = asyncio.create_task(_auth_timeout())
+        self._relay_auth_tasks[session_id] = task
+        task.add_done_callback(lambda _t: self._relay_auth_tasks.pop(session_id, None))
 
     async def _on_relay_peer_frame(self, session_id: str, raw_payload: str) -> None:
         entry = self._relay_sessions.get(session_id)
@@ -1187,6 +1313,12 @@ class MacHubServer:
                 await transport.close()
                 self._relay_sessions.pop(session_id, None)
                 return
+            eph_pub_b64 = auth_msg.get("ephemeral_pub_b64")
+            if not isinstance(eph_pub_b64, str) or not eph_pub_b64.strip():
+                await transport.send_text(json.dumps({"type": "peer_auth_error", "error": "e2ee_v2_required"}))
+                await transport.close()
+                self._relay_sessions.pop(session_id, None)
+                return
 
             try:
                 negotiated_rpc, ack_payload = self._negotiate_e2ee_rpc(peer, auth_msg, transport.send_text)
@@ -1205,6 +1337,9 @@ class MacHubServer:
             )
             rpc.peer_id = peer.peer_id
             self._relay_sessions[session_id] = (transport, rpc, peer.peer_id)
+            auth_task = self._relay_auth_tasks.pop(session_id, None)
+            if auth_task is not None:
+                auth_task.cancel()
 
             raw_dev_info = auth_msg.get("device_info")
             dev_info = raw_dev_info if isinstance(raw_dev_info, dict) else {}
@@ -1217,6 +1352,7 @@ class MacHubServer:
                 client_type=dev_info.get("client_type") or ("web" if dev_info.get("browser_bridge") else None),
                 device_fingerprint=dev_info.get("device_fingerprint"),
             )
+            peer = self.pair_store.get_peer(peer.peer_id) or peer
             await self._activate_peer_connection(
                 peer,
                 rpc,
@@ -1228,9 +1364,17 @@ class MacHubServer:
             )
             return
 
-        await rpc.handle_raw(raw_payload)
+        try:
+            await rpc.handle_raw(raw_payload)
+        except Exception as exc:
+            logger.warning("Relay RPC frame error for peer=%s session=%s: %s", active_peer_id, session_id, exc)
+            await self._on_relay_peer_close(session_id)
+            await transport.close()
 
     async def _on_relay_peer_close(self, session_id: str) -> None:
+        auth_task = self._relay_auth_tasks.pop(session_id, None)
+        if auth_task is not None and not auth_task.done():
+            auth_task.cancel()
         entry = self._relay_sessions.pop(session_id, None)
         if entry is None:
             return

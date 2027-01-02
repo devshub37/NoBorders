@@ -94,6 +94,12 @@ class PeerLifecycleManager:
             out.append(item)
         return out
 
+    async def peers_payload_async(self) -> list[dict[str, Any]]:
+        hub = self._hub
+        if any(pid in hub._mounted_finder_paths for pid in self.connected_peers):
+            await hub._mount_manager.refresh_webdav_mounts_async()
+        return self.peers_payload()
+
     async def disconnect_and_revoke_peer(self, peer_id: str, *, notify_peer: bool = True) -> bool:
         """Revoke pairing token, notify peer, and immediately close its live transport."""
         hub = self._hub
@@ -118,7 +124,7 @@ class PeerLifecycleManager:
                     logger.debug("Error closing transport for peer=%s: %s", peer_id, exc)
         hub._finder_opened_once.discard(peer_id)
         await hub.unmount_peer_from_finder(peer_id)
-        await hub._broadcast_browser_event("peers.changed", {"peers": self.peers_payload()})
+        await hub._broadcast_browser_event("peers.changed", {"peers": await self.peers_payload_async()})
         return ok
 
     async def close_duplicate_live_peers(self, canonical_peer_id: str) -> None:
@@ -168,39 +174,45 @@ class PeerLifecycleManager:
         async def clip_set(params: dict[str, Any]) -> Any:
             kind = str(params.get("kind") or "text")
             image_b64 = params.get("image_b64")
-            entry = await hub.clipboard.set_clipboard(
-                str(params.get("text", "[Image]" if kind == "image" else "")),
-                kind=kind,
-                image_b64=image_b64 if isinstance(image_b64, str) and kind == "image" else None,
-                source_id=peer.peer_id,
-                source_name=peer.name,
-                update_system=True,
-                broadcast=True,
-            )
+            try:
+                entry = await hub.clipboard.set_clipboard(
+                    str(params.get("text", "[Image]" if kind == "image" else "")),
+                    kind=kind,
+                    image_b64=image_b64 if isinstance(image_b64, str) and kind == "image" else None,
+                    source_id=peer.peer_id,
+                    source_name=peer.name,
+                    update_system=True,
+                    broadcast=True,
+                )
+            except ValueError as exc:
+                raise RpcError("payload_too_large", str(exc), status=413) from exc
             return {"entry": entry.to_dict()}
 
         async def on_clip_notify(params: dict[str, Any]) -> None:
             kind = str(params.get("kind") or "text")
             image_b64 = params.get("image_b64")
             text = params.get("text")
-            if kind == "image" and isinstance(image_b64, str) and image_b64:
-                await hub.clipboard.set_clipboard(
-                    str(text or "[Image]"),
-                    kind="image",
-                    image_b64=image_b64,
-                    source_id=peer.peer_id,
-                    source_name=peer.name,
-                    update_system=True,
-                    broadcast=True,
-                )
-            elif text is not None:
-                await hub.clipboard.set_clipboard(
-                    str(text),
-                    source_id=peer.peer_id,
-                    source_name=peer.name,
-                    update_system=True,
-                    broadcast=True,
-                )
+            try:
+                if kind == "image" and isinstance(image_b64, str) and image_b64:
+                    await hub.clipboard.set_clipboard(
+                        str(text or "[Image]"),
+                        kind="image",
+                        image_b64=image_b64,
+                        source_id=peer.peer_id,
+                        source_name=peer.name,
+                        update_system=True,
+                        broadcast=True,
+                    )
+                elif text is not None:
+                    await hub.clipboard.set_clipboard(
+                        str(text),
+                        source_id=peer.peer_id,
+                        source_name=peer.name,
+                        update_system=True,
+                        broadcast=True,
+                    )
+            except ValueError as exc:
+                logger.warning("Rejected clipboard notify from peer=%s: %s", peer.peer_id, exc)
 
         async def peer_ping(params: dict[str, Any]) -> Any:
             _ = params
@@ -209,7 +221,7 @@ class PeerLifecycleManager:
         async def on_peer_files_changed(params: dict[str, Any]) -> None:
             _ = params
             hub.webdav_bridge._invalidate_cache(peer.peer_id)
-            await hub._broadcast_browser_event("peer.files_changed", {"peer_id": peer.peer_id})
+            await hub._broadcast_browser_event("peer.files_changed", {"peer_id": peer.peer_id}, admin_only=True)
 
         async def on_peer_unlinked(params: dict[str, Any]) -> None:
             _ = params
@@ -288,7 +300,7 @@ class PeerLifecycleManager:
                             peer.peer_id,
                             exc,
                         )
-        await hub._broadcast_browser_event("peers.changed", {"peers": self.peers_payload()})
+        await hub._broadcast_browser_event("peers.changed", {"peers": await self.peers_payload_async()})
         if hub.config.auto_mount_finder and hub.bound_webdav_port and sys.platform in {"darwin", "win32"}:
-            asyncio.create_task(hub._auto_mount_peer_task(peer.peer_id))
+            hub._spawn_bg_task(hub._auto_mount_peer_task(peer.peer_id))
         return conn

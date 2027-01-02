@@ -2,6 +2,7 @@ package com.noborders.app.ui
 
 import android.Manifest
 import android.animation.ValueAnimator
+import android.app.ForegroundServiceStartNotAllowedException
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -12,6 +13,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.PowerManager
 import android.provider.Settings
+import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -80,6 +82,10 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -148,12 +154,12 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState != null) {
             shareDismissed = savedInstanceState.getBoolean("share_dismissed", false)
             if (!shareDismissed) {
-                val restoredUris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val restoredUris = (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     savedInstanceState.getParcelableArrayList("share_uris", Uri::class.java)
                 } else {
                     @Suppress("DEPRECATION")
                     savedInstanceState.getParcelableArrayList<Uri>("share_uris")
-                } ?: emptyList()
+                } ?: emptyList()).filter { it.scheme.equals("content", ignoreCase = true) }
                 val restoredText = savedInstanceState.getString("share_text")?.takeIf { it.isNotBlank() }
                 val restoredMime = savedInstanceState.getString("share_mime")
                 if (restoredUris.isNotEmpty() || restoredText != null) {
@@ -277,7 +283,9 @@ class MainActivity : ComponentActivity() {
                 ?.getItemAt(0)?.coerceToText(this)?.toString()
 
         val cleanText = sharedText?.takeIf { it.isNotBlank() }
-        val distinctUris = uris.distinct()
+        val distinctUris = uris
+            .filter { it.scheme.equals("content", ignoreCase = true) }
+            .distinct()
         if (distinctUris.isEmpty() && cleanText == null) return null
         return PendingShare(uris = distinctUris, text = cleanText, mimeType = intent.type)
     }
@@ -285,12 +293,11 @@ class MainActivity : ComponentActivity() {
     private fun startSyncServiceSafely() {
         try {
             val svc = Intent(this, NoBordersForegroundService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                startForegroundService(svc)
-            } else {
-                startService(svc)
+            startForegroundService(svc)
+        } catch (e: Exception) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && e is ForegroundServiceStartNotAllowedException) {
+                Log.w("MainActivity", "Foreground service start deferred until user foreground interaction", e)
             }
-        } catch (_: Exception) {
         }
     }
 }
@@ -331,7 +338,7 @@ fun NoBordersApp(
         )
     }
     // 0 = Connect, 1 = Clipboard, 2 = Play (Files/Media), 3 = Settings
-    var tab by remember { mutableIntStateOf(0) }
+    var tab by rememberSaveable { mutableIntStateOf(0) }
     var tabSwitchCount by remember { mutableIntStateOf(0) }
     var shareBusy by remember { mutableStateOf(false) }
     var showInitialPermDialog by remember { mutableStateOf(false) }
@@ -401,10 +408,12 @@ fun NoBordersApp(
     DisposableEffect(lifecycleOwner) {
         val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         val syncClipFromSystem = {
-            try {
-                val txt = cm?.primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString().orEmpty()
-                if (txt.isNotBlank()) manager.pushClipboardIfNew(txt)
-            } catch (_: Exception) {}
+            if (manager.isAutoClipboardSyncEnabled()) {
+                try {
+                    val txt = cm?.primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString().orEmpty()
+                    if (txt.isNotBlank()) manager.pushClipboardIfNew(txt)
+                } catch (_: Exception) {}
+            }
         }
         val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
             syncClipFromSystem()
@@ -524,7 +533,12 @@ fun NoBordersApp(
                         fontSize = 13.5.sp,
                         color = NbMuted
                     )
-                    val notesUrl = updateState.releaseNotesUrl?.takeIf { it.isNotBlank() }
+                    val notesUrl = updateState.releaseNotesUrl?.takeIf { raw ->
+                        runCatching {
+                            val parsed = Uri.parse(raw.trim())
+                            parsed.scheme.equals("https", ignoreCase = true) && !parsed.host.isNullOrBlank()
+                        }.getOrDefault(false)
+                    }
                     if (notesUrl != null) {
                         TextButton(
                             onClick = {
@@ -649,15 +663,20 @@ fun NoBordersApp(
         )
     }
 
+    val animatorsEnabled = remember { ValueAnimator.areAnimatorsEnabled() }
     val hasOverlayModal = showUpdateDialog || showInitialPermDialog || accessDialogTarget != null
     val focusScale by animateFloatAsState(
-        targetValue = if (hasOverlayModal) 0.975f else 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+        targetValue = if (hasOverlayModal && animatorsEnabled) 0.975f else 1f,
+        animationSpec = if (animatorsEnabled) {
+            spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
+        } else {
+            tween(0)
+        },
         label = "focusStageScale"
     )
     val focusBlur by animateDpAsState(
-        targetValue = if (hasOverlayModal) 3.dp else 0.dp,
-        animationSpec = tween(200),
+        targetValue = if (hasOverlayModal && animatorsEnabled) 3.dp else 0.dp,
+        animationSpec = tween(if (animatorsEnabled) 200 else 0),
         label = "focusStageBlur"
     )
     val selectTab: (Int) -> Unit = { next ->
@@ -669,8 +688,13 @@ fun NoBordersApp(
     val displayLaunchOverlay = showLaunchOverlay && pendingShare == null && !openUpdateRequested
 
     Box(modifier = Modifier.fillMaxSize()) {
+        val stageModifier = if (focusBlur > 0.dp || focusScale != 1f) {
+            Modifier.scale(focusScale).blur(focusBlur)
+        } else {
+            Modifier
+        }
         Scaffold(
-            modifier = Modifier.scale(focusScale).blur(focusBlur),
+            modifier = stageModifier,
         containerColor = NbIvory,
         topBar = {
             TopAppBar(
@@ -704,6 +728,10 @@ fun NoBordersApp(
                                     border = BorderStroke(1.dp, Color(0xFF3A3027)),
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
+                                        .semantics {
+                                            role = Role.Button
+                                            contentDescription = "App version ${updateState.currentVersion}. Tap to check for updates."
+                                        }
                                         .clickable {
                                             if (updateState.updateAvailable && !updateState.downloading) {
                                                 manager.openUpdatePrompt()
@@ -774,7 +802,12 @@ fun NoBordersApp(
                         shape = RoundedCornerShape(8.dp),
                         color = NbCharcoal,
                         border = BorderStroke(1.dp, Color(0xFF473A2E)),
-                        modifier = Modifier.padding(end = 10.dp)
+                        modifier = Modifier
+                            .padding(end = 10.dp)
+                            .semantics {
+                                role = Role.Button
+                                contentDescription = "Open setup guide"
+                            }
                     ) {
                         Text(
                             "?",
@@ -821,7 +854,13 @@ fun NoBordersApp(
                     selected = tab == 3,
                     onClick = { selectTab(3) },
                     label = { Text("Settings") },
-                    icon = { Text("⚙", fontSize = 17.sp) },
+                    icon = {
+                        Text(
+                            "⚙",
+                            fontSize = 17.sp,
+                            modifier = Modifier.semantics { contentDescription = "Settings" }
+                        )
+                    },
                     colors = navColors
                 )
             }
@@ -954,10 +993,13 @@ fun NoBordersApp(
                                 } else if (!pendingShare.text.isNullOrBlank()) {
                                     OutlinedButton(
                                         onClick = {
-                                            manager.pushClipboard(pendingShare.text)
-                                            Toast.makeText(ctx, "Sent to clipboard", Toast.LENGTH_SHORT).show()
-                                            onDismissPendingShare()
-                                            selectTab(1)
+                                            if (manager.pushClipboard(pendingShare.text)) {
+                                                Toast.makeText(ctx, "Sent to clipboard", Toast.LENGTH_SHORT).show()
+                                                onDismissPendingShare()
+                                                selectTab(1)
+                                            } else {
+                                                Toast.makeText(ctx, "Could not send to clipboard", Toast.LENGTH_SHORT).show()
+                                            }
                                         },
                                         enabled = connState.connected && !shareBusy,
                                         shape = RoundedCornerShape(9.dp),
@@ -969,10 +1011,13 @@ fun NoBordersApp(
                             } else if (!pendingShare.text.isNullOrBlank()) {
                                 Button(
                                     onClick = {
-                                        manager.pushClipboard(pendingShare.text)
-                                        Toast.makeText(ctx, "Sent to clipboard", Toast.LENGTH_SHORT).show()
-                                        onDismissPendingShare()
-                                        selectTab(1)
+                                        if (manager.pushClipboard(pendingShare.text)) {
+                                            Toast.makeText(ctx, "Sent to clipboard", Toast.LENGTH_SHORT).show()
+                                            onDismissPendingShare()
+                                            selectTab(1)
+                                        } else {
+                                            Toast.makeText(ctx, "Could not send to clipboard", Toast.LENGTH_SHORT).show()
+                                        }
                                     },
                                     enabled = connState.connected && !shareBusy,
                                     shape = RoundedCornerShape(9.dp),
