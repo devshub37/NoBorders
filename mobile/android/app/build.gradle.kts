@@ -14,10 +14,10 @@ android {
         targetSdk = 35
         versionCode = System.getenv("NOBORDERS_VERSION_CODE")?.toIntOrNull()
             ?: System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull()
-            ?: 608
+            ?: 609
         versionName = System.getenv("NOBORDERS_VERSION_NAME")?.takeIf { it.isNotBlank() }
             ?: System.getenv("ANDROID_VERSION_NAME")?.takeIf { it.isNotBlank() }
-            ?: "0.6.8"
+            ?: "0.6.9"
     }
 
     splits {

@@ -57,7 +57,7 @@
 
 ---
 
-## What's New in `v0.6.8`
+## What's New in `v0.6.9`
 
 - **Peer & View-Only Isolation**: Non-admin peers on `/api/network/status`, `/api/pair/qr.svg`, and `/ws/client` only see their own session and scoped storage roots (`docs/PROTOCOL.md`).
 - **Stronger Secrets, Encryption & Trash Safety**: Fail-closed E2EE v2 + pinned TLS enforcement across mobile/agent/relay, Android Keystore & iOS Keychain-only secret storage, clipboard sensitive-item & pause controls, and loud errors if **Move to Trash** fails instead of silent permanent deletion.

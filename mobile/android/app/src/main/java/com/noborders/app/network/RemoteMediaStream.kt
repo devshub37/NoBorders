@@ -368,15 +368,21 @@ class MediaStreamBlockSession(
         val isSeq: Boolean
         synchronized(fetchLock) {
             prevDemand = lastDemandBlock
-            isSeq = prevDemand >= 0 && (blockIndex == prevDemand + 1 || blockIndex == prevDemand)
-            sequentialStreak = if (isSeq) (sequentialStreak + 1).coerceAtMost(100) else 0
+            val isNextBlock = prevDemand >= 0 && blockIndex == prevDemand + 1
+            val isSameBlock = prevDemand >= 0 && blockIndex == prevDemand
+            isSeq = isNextBlock || isSameBlock
+            sequentialStreak = when {
+                isNextBlock -> (sequentialStreak + 1).coerceAtMost(100)
+                isSameBlock -> sequentialStreak
+                else -> 0
+            }
             lastDemandBlock = blockIndex
         }
 
         repeat(3) { attempt ->
             currentCoroutineContext().ensureActive()
             getCachedBlock(blockIndex, expectedLen)?.let { cached ->
-                if (isSeq || sequentialStreak >= 1) {
+                if (sequentialStreak >= 1) {
                     maybeSchedulePrefetch(blockIndex + 1, size)
                 }
                 return cached
